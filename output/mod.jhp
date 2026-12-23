@@ -1,0 +1,14 @@
+// One linear XRGB8888 plane. The server owns the fd. An importer may
+// associate a resource with the plane until release, without retaining
+// the transient destination or using the client's shared file offset.
+pub struct Plane {
+    fd: i64, offset: i64, width: i64, height: i64, stride: i64
+    image: *u8
+}
+
+pub struct Importer {
+    context: *u8
+    acquire: fn(*u8, *Plane) -> bool
+    read: fn(*u8, *Plane, *u8) -> bool
+    release: fn(*u8, *Plane)
+}

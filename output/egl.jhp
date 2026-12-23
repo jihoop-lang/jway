@@ -1,0 +1,132 @@
+// Independent EGL consumer. No Vulkan code or producer-side buffer mapping.
+import std.ffi
+import "mod.jhp" { Plane, Importer }
+
+struct Api {
+    display: cfn(u32, *u8, *i64) -> *u8
+    initialize: cfn(*u8, *i32, *i32) -> u32
+    choose: cfn(*u8, *i32, **u8, i32, *i32) -> u32
+    create: cfn(*u8, *u8, *u8, *i32) -> *u8
+    current: cfn(*u8, *u8, *u8, *u8) -> u32
+    destroy: cfn(*u8, *u8) -> u32
+    terminate: cfn(*u8) -> u32
+    address: cfn(*u8) -> *u8
+    image: cfn(*u8, *u8, u32, *u8, *i32) -> *u8
+    release: cfn(*u8, *u8) -> u32
+    target: cfn(u32, *u8)
+    texture: cfn(i32, *u32)
+    bind_texture: cfn(u32, u32)
+    framebuffer: cfn(i32, *u32)
+    bind_framebuffer: cfn(u32, u32)
+    attach: cfn(u32, u32, u32, u32, i32)
+    status: cfn(u32) -> u32
+    read: cfn(i32, i32, i32, i32, u32, u32, *u8)
+    error: cfn() -> u32
+}
+
+fn load(a: *Api, egl: *u8, gl: *u8) -> bool {
+    if !ffi.bind(egl, "eglGetPlatformDisplay", &a.display) ||
+       !ffi.bind(egl, "eglInitialize", &a.initialize) ||
+       !ffi.bind(egl, "eglChooseConfig", &a.choose) ||
+       !ffi.bind(egl, "eglCreateContext", &a.create) ||
+       !ffi.bind(egl, "eglMakeCurrent", &a.current) ||
+       !ffi.bind(egl, "eglDestroyContext", &a.destroy) ||
+       !ffi.bind(egl, "eglTerminate", &a.terminate) ||
+       !ffi.bind(egl, "eglGetProcAddress", &a.address) { return false }
+    a.image = a.address("eglCreateImageKHR") as cfn(*u8, *u8, u32, *u8, *i32) -> *u8
+    a.release = a.address("eglDestroyImageKHR") as cfn(*u8, *u8) -> u32
+    a.target = a.address("glEGLImageTargetTexture2DOES") as cfn(u32, *u8)
+    a.image != null && a.release != null && a.target != null &&
+    ffi.bind(gl, "glGenTextures", &a.texture) && ffi.bind(gl, "glBindTexture", &a.bind_texture) &&
+    ffi.bind(gl, "glGenFramebuffers", &a.framebuffer) && ffi.bind(gl, "glBindFramebuffer", &a.bind_framebuffer) &&
+    ffi.bind(gl, "glFramebufferTexture2D", &a.attach) && ffi.bind(gl, "glCheckFramebufferStatus", &a.status) &&
+    ffi.bind(gl, "glReadPixels", &a.read) && ffi.bind(gl, "glGetError", &a.error)
+}
+
+pub struct Context {
+    egl: *u8, gl: *u8, api: Api, display: *u8, ctx: *u8
+    texture: u32, fbo: u32
+}
+
+pub fn close(c: *Context) {
+    let a = &c.api
+    if c.ctx != null {
+        a.current(c.display, null, null, null)
+        a.destroy(c.display, c.ctx)
+    }
+    if c.display != null { a.terminate(c.display) }
+    if c.gl != null { ffi.close(c.gl) }
+    if c.egl != null { ffi.close(c.egl) }
+    *c = zeroed(Context)
+}
+
+fn initialize(c: *Context) -> bool {
+    let a = &c.api
+    if c.egl == null || c.gl == null || !load(a, c.egl, c.gl) { return false }
+    let d = a.display(0x31dd, null, null) // EGL_PLATFORM_SURFACELESS_MESA
+    if d == null || a.initialize(d, null, null) == 0 { return false }
+    c.display = d
+    var opts: [5]i32 = [0x3033, 1, 0x3040, 4, 0x3038]
+    var config: *u8 = null
+    var count = 0i32
+    if a.choose(d, &opts[0], &config, 1, &count) == 0 || count == 0 { return false }
+    var version: [3]i32 = [0x3098, 2, 0x3038]
+    c.ctx = a.create(d, config, null, &version[0])
+    if c.ctx == null || a.current(d, null, null, c.ctx) == 0 { return false }
+    a.texture(1, &c.texture)
+    a.framebuffer(1, &c.fbo)
+    c.texture != 0 && c.fbo != 0 && a.error() == 0
+}
+
+pub fn open(c: *Context) -> bool {
+    if c == null || c.egl != null { return false }
+    c.egl = ffi.open("libEGL.so.1")
+    c.gl = ffi.open("libGLESv2.so.2")
+    if initialize(c) { return true }
+    close(c)
+    false
+}
+
+fn acquire(state: *u8, p: *Plane) -> bool {
+    let c = state as *Context
+    if c.ctx == null || p.image != null || p.fd < 0 || p.fd > 0x7fffffff || p.width < 1 || p.height < 1 ||
+       p.width > 8192 || p.height > 8192 || p.offset < 0 || p.offset > 0x7fffffff ||
+       p.stride < p.width * 4 || p.stride > 0x7fffffff { return false }
+    // EGL_LINUX_DMA_BUF_EXT, XRGB8888, single plane with linear modifier.
+    var attrs: [17]i32 = [0x3057, p.width as i32, 0x3056, p.height as i32, 0x3271, 0x34325258,
+                           0x3272, p.fd as i32, 0x3273, p.offset as i32, 0x3274, p.stride as i32,
+                           0x3443, 0, 0x3444, 0, 0x3038]
+    p.image = c.api.image(c.display, null, 0x3270, null, &attrs[0])
+    p.image != null
+}
+
+fn read(state: *u8, p: *Plane, pixels: *u8) -> bool {
+    let c = state as *Context
+    if p.image == null || pixels == null { return false }
+    let a = &c.api
+    a.bind_texture(0x0de1, c.texture)
+    a.target(0x0de1, p.image)
+    a.bind_framebuffer(0x8d40, c.fbo)
+    a.attach(0x8d40, 0x8ce0, 0x0de1, c.texture, 0)
+    if a.status(0x8d40) != 0x8cd5 { return false }
+    a.read(0, 0, p.width as i32, p.height as i32, 0x1908, 0x1401, pixels)
+    if a.error() != 0 { return false }
+    // GLES guarantees RGBA. Compositor snapshots are little-endian BGRA.
+    var i = 0
+    while i < p.width * p.height * 4 {
+        let red = pixels[i]
+        pixels[i] = pixels[i + 2]
+        pixels[i + 2] = red
+        i += 4
+    }
+    true
+}
+
+fn release(state: *u8, p: *Plane) {
+    let c = state as *Context
+    if p.image != null { c.api.release(c.display, p.image); p.image = null }
+}
+
+pub fn importer(c: *Context) -> Importer {
+    Importer { context: c as *u8, acquire: acquire, read: read, release: release }
+}

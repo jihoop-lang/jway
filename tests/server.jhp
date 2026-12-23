@@ -31,7 +31,7 @@ fn bind(fd: i64, name: *u8, kind: i64, id: i64) -> bool {
     data[2] = kind as u32
     data[3] = n as u32
     copy_bytes((&data[4]) as *u8, name, n)
-    data[i] = 1
+    data[i] = if kind == 8 { 3 } else { 1 }
     data[i + 1] = id as u32
     socket.send_all(fd, (&data) as *u8, size, -1) == size
 }
@@ -180,5 +180,48 @@ pub fn scene() -> i64 {
     os_close(fd)
     os_close(fd2)
     way.close(&s)
+    0
+}
+
+fn import_plane(state: *u8, p: *way.Plane) -> bool {
+    if p.width != 2 || p.height != 2 || p.stride != 12 || p.offset != 4 { return false }
+    state[0] = 1
+    true
+}
+
+fn read_plane(state: *u8, p: *way.Plane, pixels: *u8) -> bool {
+    if state[0] != 1 { return false }
+    state[0] = 2
+    os_read_at(p.fd, pixels, 8, p.offset) == 8 && os_read_at(p.fd, pixels + 8, 8, p.offset + p.stride) == 8
+}
+
+fn release_plane(state: *u8, p: *way.Plane) { state[0] += 1 }
+
+pub fn dma() -> i64 {
+    var state = 0u8
+    var source = way.Importer { context: &state, acquire: import_plane, read: read_plane, release: release_plane }
+    var s = zeroed(way.Server)
+    if !way.open(&s, null, 2, 2) { return 1 }
+    s.importer = &source
+    let fd = connect(&s)
+    let serial = configure(&s, fd)
+    let file = backing(9)
+    if serial < 1 || !send(fd, [7, 4, serial], -1) || !bind(fd, "zwp_linux_dmabuf_v1", 8, 9) ||
+       !send(fd, [9, 1, 10], -1) || !send(fd, [10, 1, 0, 4, 12, 0, 1], file) ||
+       !send(fd, [10, 2, 2, 2, 0x34325258, 0], -1) || way.poll(&s, 100, -1) != 1 ||
+       receive(fd, 10, 1) != 0 || state != 0 { return 2 }
+    if !send(fd, [10, 0], -1) || !send(fd, [9, 1, 11], -1) ||
+       !send(fd, [11, 1, 0, 4, 12, 0, 0], file) || !send(fd, [11, 2, 2, 2, 0x34325258, 0], -1) ||
+       way.poll(&s, 100, -1) != 1 || state != 1 { return 3 }
+    let id = receive(fd, 11, 0)
+    if id < 0xff000000 || !send(fd, [11, 0], -1) || !send(fd, [6, 1, id, 0, 0], -1) ||
+       !send(fd, [6, 6], -1) || way.poll(&s, 100, -1) != 1 || state != 2 { return 4 }
+    let w = way.find(&s, null, 0)
+    if w == null || !w.dma || (w.pixels as *u32)[0] != 0xff000009 { return 5 }
+    os_close(file)
+    os_close(fd)
+    if way.poll(&s, 100, -1) != 1 || state != 3 { return 6 }
+    way.close(&s)
+    if state != 3 { return 7 }
     0
 }

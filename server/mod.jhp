@@ -7,6 +7,7 @@ import std.arena as mem
 import std.bytes { copy_bytes, equal, length }
 import std.io { put, put_int, write_all }
 import std.utf8
+pub import "../output/mod.jhp" { Plane, Importer }
 
 const CLIENTS = 16
 const WINDOWS = 32
@@ -21,7 +22,7 @@ pub struct Server {
     arena: *mem.Arena, path: *u8, listener: i64, width: i64, height: i64
     clients: *Client, windows: *Window, focused: *Window
     serial: i64, last_window: i64, depth: i64, keymap: i64, keymap_size: i64
-    auto_focus: bool, trace: bool, dma: bool
+    auto_focus: bool, trace: bool, importer: *Importer
     selection: Selection, keys: [256]bool
 }
 
@@ -45,7 +46,7 @@ struct Client {
 struct Object {
     kind: i64, version: i64, window: *Window
     fd: i64, size: i64, offset: i64, width: i64, height: i64, stride: i64, format: i64
-    dma: bool, generation: i64, mime: *u8
+    dma: bool, plane: Plane, generation: i64, mime: *u8
 }
 
 include "wire.jhp"
@@ -98,7 +99,7 @@ fn disconnect(c: *Client) {
     }
     i = 0
     while i < OBJECTS + SERVER_IDS {
-        if c.objects[i].kind != 0 && c.objects[i].fd >= 0 { os_close(c.objects[i].fd) }
+        if c.objects[i].kind != 0 { discard(c, c.objects + i) }
         i += 1
     }
     stream.close(&c.link)

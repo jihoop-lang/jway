@@ -44,7 +44,7 @@ fn version(kind: i64) -> i64 {
     1
 }
 
-fn globals(s: *Server) -> i64 { if s.dma { DMA } else { TEXT_MANAGER } }
+fn globals(s: *Server) -> i64 { if s.importer != null { DMA } else { TEXT_MANAGER } }
 
 fn output(c: *Client, id: i64, v: i64) -> bool {
     let s = c.server

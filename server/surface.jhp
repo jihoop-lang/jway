@@ -125,7 +125,8 @@ fn present(w: *Window, b: *Object) -> bool {
         w.size = size
     }
     if b.dma {
-        if !read_dma(b, w.pixels) { return false }
+        let importer = w.client.server.importer
+        if !importer.read(importer.context, &b.plane, w.pixels) { return false }
     } else if !read_rows(b, w.pixels) { return false }
     if b.format != 0 {
         let pixels = w.pixels as *u32

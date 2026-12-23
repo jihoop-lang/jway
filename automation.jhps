@@ -50,7 +50,8 @@ fn stop(d) {
 // Allocate a fresh runtime directory and socket on every invocation.
 // The compositor receives one endpoint. Applications inherit neither.
 pub fn session(body: fn, width=1280, height=960, dma=false, executable=null) {
-    let program = if executable == null { env("JWAY", "jway") } else { executable }
+    let base = env("JWAY", "jway")
+    let program = if executable != null { executable } else if dma { env("JWAY_EGL", base + "-egl") } else { base }
     with_cleanup(fn(defer) {
         let dir = tempdir("/tmp")
         let socket = dir + "/display"
