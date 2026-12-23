@@ -16,6 +16,7 @@ group protocol "Embedded Wayland clients and buffers" {
     case isolation "Handle a split header and a bad serial without stalling or dropping a second client" "isolation" diagnostic "opcode 4"
     case bounds "Reject an undersized pool and a file truncated before commit" "bounds" diagnostic "opcode 6"
     case scene "Composite overlapping clients and raise a focused window" "scene"
+    case scale "Apply the buffer scale on commit and reject fractional surface sizes" "scale" diagnostic "opcode 6"
     case dmabuf "Reject an unsupported modifier and release an imported buffer on disconnect" "dma"
 }
 

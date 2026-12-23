@@ -156,6 +156,9 @@ fn drain(c: *Client) -> bool {
                           words: (stream.data(link) + HEADER) as *u32, n: (size - HEADER) / 4 }
         if c.server.trace { log_request(c, &r) }
         if !dispatch(c, &r) {
+            // A client can close after its last commit without reading the
+            // release event. A failed write is a transport disconnect.
+            if link.failed { return false }
             if !c.server.trace { log_request(c, &r) }
             begin(c, 1, 0)
             word(c, r.id)

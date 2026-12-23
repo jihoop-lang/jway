@@ -31,7 +31,7 @@ fn bind(fd: i64, name: *u8, kind: i64, id: i64) -> bool {
     data[2] = kind as u32
     data[3] = n as u32
     copy_bytes((&data[4]) as *u8, name, n)
-    data[i] = if kind == 8 { 3 } else { 1 }
+    data[i] = if kind == 8 || kind == 1 { 3 } else { 1 }
     data[i + 1] = id as u32
     socket.send_all(fd, (&data) as *u8, size, -1) == size
 }
@@ -155,6 +155,27 @@ pub fn bounds() -> i64 {
     if receive(next, 1, 0) != 6 || way.find(&s, null, 0) != null { return 5 }
     os_close(file)
     os_close(next)
+    way.close(&s)
+    0
+}
+
+pub fn scale() -> i64 {
+    var s = zeroed(way.Server)
+    if !way.open(&s, null, 2, 2) { return 1 }
+    let file = backing(5)
+    let fd = connect(&s)
+    if !prepare(&s, fd, file, 12) || !submit(&s, fd) { return 2 }
+    let w = way.find(&s, null, 0)
+    var pixels = zeroed([4]u32)
+    if w == null || !send(fd, [6, 8, 2], -1) || way.poll(&s, 100, -1) != 1 ||
+       w.scale != 1 || !way.render(&s, (&pixels) as *u8, 16) || pixels[3] != 0xff000004 { return 3 }
+    if !send(fd, [6, 6], -1) || way.poll(&s, 100, -1) != 1 || w.scale != 2 ||
+       w.width != 1 || w.height != 1 || !way.render(&s, (&pixels) as *u8, 16) ||
+       pixels[0] != 0xff000005 || pixels[1] != 0xff000000 { return 4 }
+    if !send(fd, [6, 8, 3], -1) || !send(fd, [6, 6], -1) || way.poll(&s, 100, -1) != 1 ||
+       receive(fd, 1, 0) != 6 || way.find(&s, null, 0) != null { return 5 }
+    os_close(file)
+    os_close(fd)
     way.close(&s)
     0
 }

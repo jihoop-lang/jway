@@ -30,7 +30,7 @@ pub struct Window {
     id: i64, client: *Client, pid: i64, title: *u8
     surface: i64, shell: i64, top: i64, configured: bool, acknowledged: bool
     configs: [32]u32, count: i64
-    x: i64, y: i64, z: i64, width: i64, height: i64, scale: i64
+    x: i64, y: i64, z: i64, width: i64, height: i64, scale: i64, pending_scale: i64
     min_w: i64, min_h: i64, restore_w: i64, restore_h: i64, fullscreen: bool
     attached: bool, pending: i64, pixels: *u8, size: i64, frame: i64, dma: bool
 }

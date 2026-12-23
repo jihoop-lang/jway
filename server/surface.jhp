@@ -16,6 +16,7 @@ fn new_surface(c: *Client, id: i64, v: i64) -> bool {
     w.pid = c.pid
     w.surface = id
     w.scale = 1
+    w.pending_scale = 1
     w.id = s.last_window + 1
     s.last_window = w.id
     obj.window = w
@@ -156,6 +157,19 @@ fn callbacks(w: *Window) -> bool {
 fn commit(w: *Window) -> bool {
     let c = w.client
     let s = c.server
+    // set_buffer_scale is double-buffered. Until this commit, render()
+    // must still sample the old snapshot with the old stride.
+    if w.scale != w.pending_scale {
+        if !w.attached && w.pixels != null {
+            let wide = w.width * w.scale
+            let high = w.height * w.scale
+            if wide % w.pending_scale != 0 || high % w.pending_scale != 0 { return false }
+            w.width = wide / w.pending_scale
+            w.height = high / w.pending_scale
+            w.frame += 1
+        }
+        w.scale = w.pending_scale
+    }
     if w.attached {
         w.attached = false
         if w.pending == 0 { unmap(w); return callbacks(w) }
@@ -165,10 +179,9 @@ fn commit(w: *Window) -> bool {
         if w.top != 0 {
             if !present(w, buffer) { return false }
             if first {
-                s.depth += 1
-                w.z = s.depth
                 if c.output != 0 { event(c, w.surface, 0, [c.output]) }
-                if s.auto_focus { focus(w) }
+                if s.auto_focus { if !focus(w) { return false } }
+                else { s.depth += 1; w.z = s.depth }
             }
         }
         if !empty(c, w.pending, 0) { return false }
@@ -209,7 +222,7 @@ fn wl_surface(c: *Client, obj: *Object, r: *Request) -> bool {
     if r.op == 8 && obj.version >= 3 && r.n == 1 {
         let scale = signed(r, 0)
         if scale < 1 || scale > 8 { return false }
-        w.scale = scale
+        w.pending_scale = scale
         return true
     }
     // Full redraws also cover wl_surface.damage and damage_buffer.
