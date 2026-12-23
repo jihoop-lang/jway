@@ -41,6 +41,7 @@ struct Client {
     wm: i64, output: i64, pointer: i64, keyboard: i64, text: i64, device: i64
     text_serial: i64, enabled: bool, next_enabled: bool, pong: i64
     last_input: i64, serials: [32]u32, cursor: i64
+    pointer_x: i64, pointer_y: i64, press: i64, moving: bool, origin_x: i64, origin_y: i64
 }
 
 struct Object {
@@ -243,6 +244,10 @@ pub fn blur(s: *Server) {
     c.next_enabled = false
     c.last_input = 0
     c.serials = zeroed([32]u32)
+    c.press = 0
+    c.moving = false
+    c.pointer_x = 0
+    c.pointer_y = 0
     s.keys = zeroed([256]bool)
 }
 
@@ -300,6 +305,13 @@ pub fn chord(s: *Server, keys: *u8, count: i64) -> bool {
 pub fn motion(s: *Server, x: i64, y: i64) -> bool {
     if s.focused == null || x < -LIMIT || y < -LIMIT || x > LIMIT || y > LIMIT { return false }
     let c = s.focused.client
+    // During a compositor grab, input stays relative to the surface's
+    // initial position. The client keeps the same point under the pointer.
+    if c.moving {
+        return move(s.focused, c.origin_x + x - c.pointer_x, c.origin_y + y - c.pointer_y)
+    }
+    c.pointer_x = x
+    c.pointer_y = y
     c.pointer != 0 && event(c, c.pointer, 2, [os_millis(), x * 256, y * 256]) && pointer_frame(c)
 }
 
@@ -308,6 +320,10 @@ pub fn button(s: *Server, code: i64, down: bool) -> bool {
     let c = s.focused.client
     if c.pointer == 0 { return false }
     remember(c)
+    if code == 0x110 {
+        c.press = if down { c.last_input } else { 0 }
+        c.moving = false
+    }
     event(c, c.pointer, 3, [c.last_input, os_millis(), code, down as i64]) && pointer_frame(c)
 }
 

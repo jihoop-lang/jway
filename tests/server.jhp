@@ -186,6 +186,31 @@ pub fn chord() -> i64 {
     0
 }
 
+pub fn drag() -> i64 {
+    var s = zeroed(way.Server)
+    if !way.open(&s, null, 320, 200) { return 1 }
+    let file = backing(5)
+    let fd = connect(&s)
+    if !prepare(&s, fd, file, 12) || !submit(&s, fd) ||
+       !bind(fd, "wl_seat", 5, 12) || !send(fd, [12, 0, 13], -1) ||
+       way.poll(&s, 100, -1) != 1 || receive(fd, 13, 0) < 0 { return 2 }
+    let w = way.find(&s, null, 0)
+    if w == null || !way.move(w, 30, 40) || !way.motion(&s, 1, 1) ||
+       !way.button(&s, 0x110, true) { return 3 }
+    let serial = receive(fd, 13, 3)
+    if serial <= 0 || !send(fd, [8, 5, 12, serial + 1], -1) || way.poll(&s, 100, -1) != 1 ||
+       !way.motion(&s, 2, 5) || w.x != 30 || w.y != 40 { return 4 }
+    if !send(fd, [8, 5, 12, serial], -1) || way.poll(&s, 100, -1) != 1 ||
+       !way.motion(&s, 6, 7) || !way.motion(&s, 12, 15) || w.x != 40 || w.y != 50 ||
+       !way.button(&s, 0x110, false) { return 5 }
+    if !send(fd, [8, 5, 12, serial], -1) || way.poll(&s, 100, -1) != 1 ||
+       !way.motion(&s, 0, 0) || w.x != 40 || w.y != 50 { return 6 }
+    os_close(file)
+    os_close(fd)
+    way.close(&s)
+    0
+}
+
 pub fn scale() -> i64 {
     var s = zeroed(way.Server)
     if !way.open(&s, null, 2, 2) { return 1 }

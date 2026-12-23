@@ -243,7 +243,16 @@ fn toplevel(c: *Client, w: *Window, r: *Request) -> bool {
         return true
     }
     if r.op == 4 { return r.n == 4 }
-    if r.op == 5 { return r.n == 2 }
+    if r.op == 5 {
+        if r.n != 2 || !is_object(c, argument(r, 0), SEAT) { return false }
+        if c.server.focused == w && !w.fullscreen && c.pointer != 0 &&
+           c.press != 0 && c.press == argument(r, 1) && !c.moving {
+            c.moving = true
+            c.origin_x = w.x
+            c.origin_y = w.y
+        }
+        return true
+    }
     if r.op == 6 { return r.n == 3 }
     if r.op == 7 || r.op == 8 {
         if r.n != 2 || signed(r, 0) < 0 || signed(r, 1) < 0 { return false }

@@ -181,10 +181,14 @@ pub fn button(w, name, down) {
     call(w.display, "button", w.id, codes[name], if down { 1 } else { 0 })
 }
 pub fn click(w, name="left") { button(w, name, true); button(w, name, false) }
-pub fn drag(w, x1, y1, x2, y2, name="left") {
+pub fn drag(w, x1, y1, x2, y2, name="left", steps=1) {
+    assert(type(steps) == "int" && steps >= 1 && steps <= 256, "drag requires 1..256 steps")
     motion(w, x1, y1)
     button(w, name, true)
-    motion(w, x2, y2)
+    sync(w)
+    for i in range(1, steps+1) {
+        motion(w, x1 + (x2-x1)*i/steps, y1 + (y2-y1)*i/steps)
+    }
     button(w, name, false)
 }
 pub fn scroll(w, dy, dx=0) { call(w.display, "scroll", w.id, dx, dy) }

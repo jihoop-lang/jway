@@ -73,7 +73,7 @@ fn seat_request(c: *Client, obj: *Object, r: *Request) -> bool {
     if obj.kind == POINTER {
         if r.op == 0 && r.n == 4 { return argument(r, 1) == 0 || is_object(c, argument(r, 1), SURFACE) }
         if r.op == 1 && r.n == 0 {
-            if c.pointer == r.id { c.pointer = 0 }
+            if c.pointer == r.id { c.pointer = 0; c.press = 0; c.moving = false }
             return retire(c, r.id)
         }
     }
