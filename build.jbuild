@@ -16,6 +16,8 @@ group protocol "Embedded Wayland clients and buffers" {
     case isolation "Handle a split header and a bad serial without stalling or dropping a second client" "isolation" diagnostic "opcode 4"
     case bounds "Reject an undersized pool and a file truncated before commit" "bounds" diagnostic "opcode 6"
     case scene "Composite overlapping clients and raise a focused window" "scene"
+    case blend "Blend premultiplied ARGB over XRGB and uncover the original pixels on disconnect" "blend"
+    case selection "Drain a full-size clipboard through a pipe and reject stale offers without mixing owners" "selection"
     case scale "Apply the buffer scale on commit and reject fractional surface sizes" "scale" diagnostic "opcode 6"
     case chord "Send modifiers and release a shortcut in reverse order without changing held keys on rejection" "chord"
     case drag "Honor a move only for the active pointer press and end the grab on release" "drag"

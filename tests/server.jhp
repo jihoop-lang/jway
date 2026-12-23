@@ -256,6 +256,96 @@ pub fn scene() -> i64 {
     0
 }
 
+pub fn blend() -> i64 {
+    var s = zeroed(way.Server)
+    if !way.open(&s, null, 2, 2) { return 1 }
+    let base = backing(5)
+    let fd = connect(&s)
+    if !prepare(&s, fd, base, 12) || !submit(&s, fd) { return 2 }
+    let overlay = os_memfd("argb")
+    var rgba: [4]u32 = [0x80400000, 0, 0xff55aa88, 0x80008000]
+    if overlay < 0 || os_write(overlay, (&rgba) as *u8, 16) != 16 { return 3 }
+    let peer = connect(&s)
+    let serial = configure(&s, peer)
+    if serial <= 0 || !send(peer, [7, 4, serial], -1) || !send(peer, [4, 0, 9, 16], overlay) ||
+       !send(peer, [9, 0, 10, 0, 2, 2, 8, 0], -1) || !submit(&s, peer) { return 4 }
+    var output = zeroed([4]u32)
+    if !way.render(&s, (&output) as *u8, 16) || output[0] != 0xff400002 || output[1] != 0xff000002 ||
+        output[2] != 0xff55aa88 || output[3] != 0xff008002 { return 5 }
+    os_close(overlay)
+    os_close(peer)
+    if way.poll(&s, 100, -1) != 1 || !way.render(&s, (&output) as *u8, 16) ||
+       output[0] != 0xff000005 || output[2] != 0xff000003 { return 6 }
+    os_close(base)
+    os_close(fd)
+    way.close(&s)
+    0
+}
+
+fn request_selection(s: *way.Server, fd: i64, offer: i64) -> i64 {
+    let mime = "text/plain;charset=utf-8"
+    let n = length(mime) + 1
+    let size = 12 + ((n + 3) & -4)
+    var request = zeroed([12]u32)
+    request[0] = offer as u32
+    request[1] = ((size << 16) + 1) as u32
+    request[2] = n as u32
+    copy_bytes((&request[3]) as *u8, mime, n)
+    var pair = zeroed(Pipe)
+    if os_pipe(&pair) != 0 || os_nonblocking(pair.read_fd, true) != 0 ||
+       socket.send_all(fd, (&request) as *u8, size, pair.write_fd) != size { return -1 }
+    os_close(pair.write_fd)
+    if way.poll(s, 100, -1) != 1 { return -1 }
+    pair.read_fd
+}
+
+pub fn selection() -> i64 {
+    var s = zeroed(way.Server)
+    if !way.open(&s, null, 2, 2) { return 1 }
+    let file = backing(1)
+    let fd = connect(&s)
+    if !prepare(&s, fd, file, 12) || !submit(&s, fd) ||
+       !bind(fd, "wl_seat", 5, 12) || !bind(fd, "wl_data_device_manager", 6, 13) ||
+       !send(fd, [13, 1, 14, 12], -1) || way.poll(&s, 100, -1) != 1 ||
+       receive(fd, 14, 5) != 0 { return 2 }
+    let size = way.CLIPBOARD_LIMIT
+    let mapped = os_map(size)
+    if mapped < 0 { return 3 }
+    let data = mapped as *u8
+    var i = 0
+    while i < size { data[i] = (65 + i % 26) as u8; i += 1 }
+    if way.set_selection(&s, data, size + 1) || !way.set_selection(&s, data, size) { return 4 }
+    let offer = receive(fd, 14, 0)
+    let reader = request_selection(&s, fd, offer)
+    // Replacing the selection while the pipe is full must not splice the
+    // new bytes into the first transfer or expose them via an old offer.
+    if reader < 0 || !way.set_selection(&s, "second", 6) { return 5 }
+    let next = receive(fd, 14, 0)
+    let stale = request_selection(&s, fd, offer)
+    if next == offer || stale < 0 || os_read(stale, data, 1) != 0 { return 6 }
+    os_close(stale)
+    i = 0
+    let end = os_millis() + 2000
+    while i < size && os_millis() < end {
+        let n = os_read(reader, data + i, size - i)
+        if n == -11 { way.poll(&s, 100, reader); }
+        else if n <= 0 { return 7 }
+        else { i += n }
+    }
+    if i != size || os_read(reader, data, 1) != 0 { return 8 }
+    os_close(reader)
+    i = 0
+    while i < size { if data[i] != (65 + i % 26) as u8 { return 9 }; i += 1 }
+    let last = request_selection(&s, fd, next)
+    if last < 0 || os_read(last, data, size) != 6 || data[0] != 's' || data[5] != 'd' { return 10 }
+    os_close(last)
+    os_unmap(data, size)
+    os_close(file)
+    os_close(fd)
+    way.close(&s)
+    0
+}
+
 fn import_plane(state: *u8, p: *way.Plane) -> bool {
     if p.width != 2 || p.height != 2 || p.stride != 12 || p.offset != 4 { return false }
     state[0] = 1
