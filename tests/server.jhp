@@ -159,6 +159,33 @@ pub fn bounds() -> i64 {
     0
 }
 
+fn stroke(fd: i64, code: i64, down: bool) -> bool {
+    var body = zeroed([6]u32)
+    read(fd, (&body) as *u8, 24) && body[0] == 13 && body[1] == 0x180003 &&
+        body[4] as i64 == code && body[5] as i64 == down as i64
+}
+
+pub fn chord() -> i64 {
+    var s = zeroed(way.Server)
+    if !way.open(&s, null, 2, 2) { return 1 }
+    let file = backing(5)
+    let fd = connect(&s)
+    if !prepare(&s, fd, file, 12) || !submit(&s, fd) ||
+       !bind(fd, "wl_seat", 5, 12) || !send(fd, [12, 1, 13], -1) ||
+       way.poll(&s, 100, -1) != 1 || receive(fd, 13, 4) < 0 { return 2 }
+    var keys: [2]u8 = [42, 42]
+    if way.chord(&s, &keys[0], 2) || way.chord(&s, &keys[0], 0) { return 3 }
+    keys[1] = 46
+    if !way.chord(&s, &keys[0], 2) || !stroke(fd, 42, true) || receive(fd, 13, 4) < 0 ||
+       !stroke(fd, 46, true) || !stroke(fd, 46, false) || !stroke(fd, 42, false) ||
+       receive(fd, 13, 4) < 0 { return 4 }
+    if !way.key(&s, 42, true) || way.chord(&s, &keys[0], 2) || !way.key(&s, 42, false) { return 5 }
+    os_close(file)
+    os_close(fd)
+    way.close(&s)
+    0
+}
+
 pub fn scale() -> i64 {
     var s = zeroed(way.Server)
     if !way.open(&s, null, 2, 2) { return 1 }

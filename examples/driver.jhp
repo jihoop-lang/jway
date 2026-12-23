@@ -111,6 +111,7 @@ fn request(s: *way.Server, arena: *mem.Arena) -> bool {
     if s.focused != w { return failure("input requires focus") }
     if equal(cmd, "blur") { way.blur(s); return done(true) }
     if equal(cmd, "key") { return done(way.key(s, a, b != 0)) }
+    if equal(cmd, "chord") { return done(way.chord(s, data, n)) }
     if equal(cmd, "motion") { return done(way.motion(s, a, b)) }
     if equal(cmd, "button") { return done(way.button(s, a, b != 0)) }
     if equal(cmd, "scroll") { return done(way.scroll(s, a, b)) }

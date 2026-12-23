@@ -163,19 +163,14 @@ fn code(name) {
 pub fn key_down(w, name) { raw_key(w, code(name), true) }
 pub fn key_up(w, name) { raw_key(w, code(name), false) }
 pub fn key(w, shortcut) {
-    let codes = [code(name) for name in shortcut.split("+")]
-    for k in codes { raw_key(w, k, true) }
-    for k in codes[::-1] { raw_key(w, k, false) }
+    let codes = bytes([code(name) for name in shortcut.split("+")])
+    call(w.display, "chord", w.id, data=codes)
 }
 pub fn type_text(w, value: str) {
     for ch in value {
-        if ch in plain { key_down(w, ch); key_up(w, ch) }
-        else if ch in shifted {
-            key_down(w, "Shift")
-            raw_key(w, shifted[ch], true)
-            raw_key(w, shifted[ch], false)
-            key_up(w, "Shift")
-        } else if ch == "\n" { key(w, "Return") }
+        if ch in plain { call(w.display, "chord", w.id, data=bytes([plain[ch]])) }
+        else if ch in shifted { call(w.display, "chord", w.id, data=bytes([42, shifted[ch]])) }
+        else if ch == "\n" { key(w, "Return") }
         else if ch == "\t" { key(w, "Tab") }
         else { text(w, commit=ch) }
     }

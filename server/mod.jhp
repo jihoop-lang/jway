@@ -37,7 +37,7 @@ pub struct Window {
 
 struct Client {
     server: *Server, arena: *mem.Arena, link: stream.Stream, pid: i64
-    objects: *Object, outgoing: *u8, used: i64, pending: bool
+    objects: *Object, outgoing: *u8, used: i64, pending: bool, batching: bool, queued: i64
     wm: i64, output: i64, pointer: i64, keyboard: i64, text: i64, device: i64
     text_serial: i64, enabled: bool, next_enabled: bool, pong: i64
     last_input: i64, serials: [32]u32, cursor: i64
@@ -271,6 +271,30 @@ pub fn key(s: *Server, code: i64, down: bool) -> bool {
     remember(c)
     if !event(c, c.keyboard, 3, [c.last_input, os_millis(), code, down as i64]) { return false }
     old == mods(s) || modifiers(c)
+}
+
+// A client can exit on press. Send the releases in the same write, in
+// reverse order. Check every key before changing the seat's held state.
+pub fn chord(s: *Server, keys: *u8, count: i64) -> bool {
+    if s == null || s.focused == null || keys == null || count < 1 || count > 8 { return false }
+    let c = s.focused.client
+    if c.keyboard == 0 || c.link.failed { return false }
+    var seen = s.keys
+    var i = 0
+    while i < count {
+        let code = keys[i] as i64
+        if code == 0 || seen[code] { return false }
+        seen[code] = true
+        i += 1
+    }
+    c.batching = true
+    i = 0
+    while i < count { key(s, keys[i] as i64, true); i += 1 }
+    while i > 0 { i -= 1; key(s, keys[i] as i64, false); }
+    let size = c.queued
+    c.queued = 0
+    c.batching = false
+    stream.send(&c.link, c.outgoing, size, -1)
 }
 
 pub fn motion(s: *Server, x: i64, y: i64) -> bool {

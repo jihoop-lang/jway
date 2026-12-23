@@ -23,10 +23,10 @@ fn string_arg(r: *Request, index: i64, tail: i64) -> *u8 {
 }
 
 fn begin(c: *Client, id: i64, op: i64) {
-    let h = c.outgoing as *Header
+    let h = (c.outgoing + c.queued) as *Header
     h.object = id as u32
     h.opcode = op as u16
-    c.used = HEADER
+    c.used = c.queued + HEADER
 }
 
 fn word(c: *Client, value: i64) {
@@ -45,7 +45,8 @@ fn string(c: *Client, value: *u8) {
 }
 
 fn finish(c: *Client, fd: i64) -> bool {
-    (c.outgoing as *Header).size = c.used as u16
+    ((c.outgoing + c.queued) as *Header).size = (c.used - c.queued) as u16
+    if c.batching { c.queued = c.used; return !c.link.failed }
     stream.send(&c.link, c.outgoing, c.used, fd)
 }
 
