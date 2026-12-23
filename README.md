@@ -1,6 +1,6 @@
 # jway
 
-[한국어](README.ko.md) · [Jihoop API](mod.jhp) · [Script API](automation.jhps)
+[한국어](README.ko.md) · [Jihoop API](mod.jhp) · [Script API](automation.jhps) · [Apache-2.0](LICENSE)
 
 Build a small Wayland compositor in Jihoop or run a real Wayland client on a
 private, headless Linux output. The default server is a static executable

@@ -1,6 +1,6 @@
 # jway
 
-[English](README.md) · [Jihoop API](mod.jhp) · [Script API](automation.jhps)
+[English](README.md) · [Jihoop API](mod.jhp) · [Script API](automation.jhps) · [Apache-2.0](LICENSE)
 
 Jihoop으로 작은 Wayland 컴포지터를 만들거나 Linux에서 데스크톱을 띄우지
 않고 전용 화면에 실제 Wayland 클라이언트를 실행할 수 있습니다. 기본 서버는
