@@ -63,7 +63,6 @@ pub fn environment(d, vars=null) {
     }
     e.XDG_RUNTIME_DIR = d.dir
     e.WAYLAND_DISPLAY = "display"
-    e.JIHOOP_GUI_BACKEND = "wayland"
     e
 }
 
