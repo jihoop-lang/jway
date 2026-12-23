@@ -1,0 +1,22 @@
+// Compiled outside the jway tree as a consumer of the public package.
+import jway as way
+import libjihoop.linux { os_close }
+import libjihoop.socket
+
+fn main() -> i64 {
+    var server = zeroed(way.Server)
+    if !way.open(&server, null, 64, 40) { return 1 }
+    var pair = zeroed([2]i32)
+    if socket.pair(&pair) != 0 || !way.attach(&server, pair[0] as i64) { return 2 }
+    if way.poll(&server, 0, -1) != 0 || way.find(&server, null, 0) != null { return 3 }
+    if !way.set_selection(&server, "hi", 2) { return 4 }
+    var data = zeroed([2]u8)
+    if way.read_selection(&server, &data[0], 1, 0) != -1 ||
+       way.read_selection(&server, &data[0], 2, 0) != 2 || data[1] != 'i' { return 5 }
+    way.clear_selection(&server)
+    if way.selection_ready(&server) { return 6 }
+    os_close(pair[1] as i64)
+    if way.poll(&server, 100, -1) != 1 { return 7 }
+    way.close(&server)
+    0
+}

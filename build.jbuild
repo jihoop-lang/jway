@@ -78,6 +78,64 @@ group control "Private headless sessions" {
     }
 }
 
+group package "Public imports and builds" {
+    test library "Use the server from a separate Jihoop package without a display" {
+        exec "cp" "tests/consumer.jhp" "${tmp}/main.jhp"
+        write "${tmp}/jihoop.jihoop" `package "consumer" { entry "main.jhp" }
+dep jway path "../../.."
+`
+        exec "${jihoop}" "run" "--offline" "-O3" "${tmp}/main.jhp"
+    }
+    test linux "Build the static compositor for both Linux architectures" {
+        exec "${jihoop}" "build" "--offline" "-O3" "--target" "x86_64" "-o" "${tmp}/jway-x86_64"
+        exec "${jihoop}" "build" "--offline" "-O3" "--target" "aarch64" "-o" "${tmp}/jway-aarch64"
+        script `
+            import "@std/testing.jhps" { check_linux_image }
+            for arch in ["x86_64", "aarch64"] {
+                check_linux_image(read_bytes(env("JBUILD_TMP") + "/jway-" + arch), arch)
+            }
+        `
+    }
+}
+
+group example "Real Wayland client with Vulkan" optional {
+    before {
+        needs build
+        exec "${self}" "-C" "../gui" "build"
+        env "JWAY" "${bin}"
+        env "JIHOOP_GUI_ASSETS" "${root}/../gui/assets"
+    }
+    test hello "Run the documented example in Script and as a standalone binary" {
+        exec "${script}" "run" "--offline" "examples/hello.jhps" "--" "${root}/../gui/out/hello" "${tmp}/hello.bmp"
+        exec "${script}" "build" "--offline" "examples/hello.jhps" "-o" "${tmp}/standalone"
+        env "PATH" ""
+        exec "${tmp}/standalone" "${root}/../gui/out/hello" "${tmp}/standalone.bmp"
+        script `
+            let dir = env("JBUILD_TMP")
+            let image = read_bytes(dir + "/hello.bmp")
+            assert(len(image) == 54 + 960 * 640 * 4 && image[:2] == b"BM")
+            assert(image == read_bytes(dir + "/standalone.bmp"))
+        `
+    }
+    test manual "Run the matching English and Korean Script snippets as a separate package" {
+        script `
+            let fence = "\x60" * 3
+            let en = read_text("README.md").split(fence)
+            let ko = read_text("README.ko.md").split(fence)
+            assert(len(en) == 7 && en[1::2] == ko[1::2])
+            let code = en[3]
+            assert(code.starts_with("text\n"))
+            write_text(env("JBUILD_TMP") + "/main.jhps", code[5:])
+        `
+        cwd "${tmp}"
+        write "jihoop.jihoop" `package "consumer" { entry "main.jhps" }
+dep jway path "../../.."
+`
+        exec "${script}" "run" "--offline" "main.jhps" "--" "${root}/../gui/out/hello"
+        exec "test" "-s" "output.bmp"
+    }
+}
+
 target egl "Build the optional hardware DMA-BUF importer" {
     needs build
     exec "${jihoop}" "build" "--offline" "-O3" "examples/egl.jhp" "-o" "out/jway-egl"

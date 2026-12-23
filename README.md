@@ -1,14 +1,116 @@
 # jway
 
-[한국어](README.ko.md)
+[한국어](README.ko.md) · [Jihoop API](mod.jhp) · [Script API](automation.jhps)
 
-A small Linux Wayland server library in Jihoop. The [headless compositor](examples/headless.jhp)
-uses a private Unix socket and publishes no input control protocol to clients.
-Build it from the workspace with `jbuild -C jway build`. Use the current
-sibling Jihoop checkout for Unix listeners and buffered socket reads.
+Build a small Wayland compositor in Jihoop or run a real Wayland client on a
+private, headless Linux output. The default server is a static executable
+for x86-64 and AArch64. It uses Unix sockets, shared memory and file
+descriptor passing through Jihoop. It needs no C compiler, libwayland,
+wlroots, GPU or desktop session.
 
-The default executable only needs Linux. To accept a single linear XR24
-DMA-BUF plane as well, build `jbuild -C jway build egl` and select
-`out/jway-egl` with `--dma`. This optional build uses surfaceless EGL and
-GLES 2. An embedded server can supply its own [importer](output/mod.jhp)
-before any client connects.
+## Try it
+
+Run these commands at the workspace root with the current sibling
+`jihoop`, `jihoop-script` and `jbuild` checkouts built. The [GUI example](examples/hello.jhps)
+also needs the sibling `gui` checkout and a working Vulkan driver.
+A software Vulkan driver works for shared memory.
+
+```sh
+export PATH="$PWD/jbuild/out:$PWD/jihoop-script/out:$PWD/jihoop/out:$PATH"
+jbuild -C jway build
+jbuild -C gui build
+export JWAY="$PWD/jway/out/jway"
+export JIHOOP_GUI_ASSETS="$PWD/gui/assets"
+jihoop-script run --offline jway/examples/hello.jhps -- "$PWD/gui/out/hello" jway/out/hello.bmp
+```
+
+The script waits for the first frame, changes the theme, resizes the
+window, drags its title bar and writes the entire 960×640 output to a BMP.
+`jbuild -C jway test example/hello` also compiles the script, runs the
+binary with an empty `PATH` and compares both captures.
+
+## Script sessions
+
+Add `dep jway path "../jway"` to the consuming package's `jihoop.jihoop`.
+Set `JWAY` to the absolute path to `out/jway`, or put `jway` on `PATH`.
+This example takes the path to a Wayland application as its first argument.
+
+```text
+import "@jway/automation.jhps" as way
+
+way.session(fn(d) {
+    let app = way.launch(d, [args[0]])
+    let w = way.window(d, app=app)
+    let frame = way.resize(w, 773, 491)
+    assert(frame.width == 773 && frame.height == 491)
+    way.screenshot(d, "output.bmp")
+    way.request_close(w)
+    assert(way.wait(app) == 0)
+})
+```
+
+Each `session` creates a private runtime directory and passes a separate
+control socket to the compositor. Clients see only the Wayland socket.
+`launch` takes an argument list and optional `vars` and `directory`.
+It replaces the display variables and clears inherited desktop and input
+method connections. Set a temporary `HOME` in `vars` when testing apps that
+write configuration. Return from the callback to close the display, reap
+remaining direct children and remove the socket. Exceptions also run cleanup.
+
+| Operation | What to expect |
+| --- | --- |
+| `window(d, title="", app=null, timeout=5000)` | Wait for a mapped top-level by exact title and/or the connecting process ID. |
+| `info(w, after=0, width=0, height=0, timeout=4000)` | Wait for a newer frame, optionally with matching logical dimensions. Inspect position, size, frame number, PID, focus, scale, fullscreen and DMA-BUF state. |
+| `sync(w)`, `wait_pixels(w, predicate)` | A pong confirms dispatch. Use a pixel predicate for asynchronous drawing. Deadlines are in milliseconds. |
+| `focus(w)`, `blur(w)`, `move(w,x,y)`, `resize(w,width,height)`, `fullscreen(w,true)` | Raise, unfocus or configure a window. Use `info` to wait for fullscreen dimensions. |
+| `key(w,"Ctrl+Shift+c")`, `key_down`, `key_up`, `raw_key` | Send a shortcut or individual Linux key events to the focused window. The US keymap uses the client's XKB data. |
+| `type_text(w,"hello 한글")`, `text(w,commit="한",preedit="글",first=3,last=3)` | ASCII uses keys. Other characters require text-input-v3. Preedit cursor positions are UTF-8 byte offsets or both −1. |
+| `motion(w,x,y)`, `click(w)`, `button(w,"left",true)`, `drag(w,x1,y1,x2,y2,steps=8)`, `scroll(w,-10)` | Coordinates are logical and relative to the window at gesture start. A client can request a move using the current press serial. |
+| `clipboard_set(d,value)`, `clipboard_get(d)`, `clipboard_clear(d)` | Exchange UTF-8 selections with the focused client, up to 256 KiB. |
+| `pixels(w)`, `output(d)`, `screenshot(d,path)` | Read tightly packed top-down BGRA buffer pixels, the composed output, or a 32-bit BMP. |
+
+## Embed the server
+
+Use `import jway as way` in Jihoop. Start with a zeroed `way.Server` and
+call `way.open(&server, path, width, height)`. Use an absolute, unused path
+in a private directory. For an embedded connection, pass `null` and use
+`way.attach(&server, fd)`. A successful attach transfers ownership of the
+connected Unix socket. See [the external consumer](tests/consumer.jhp).
+
+- Drive `way.poll(&server, timeout_ms, extra_fd)` in one thread. Use −1 for
+  an infinite wait or for an unused descriptor. Its result is 2 for caller
+  input, 1 for server activity, 0 for timeout and −1 for a server error.
+- The server focuses each new top-level by default. Set `server.auto_focus`
+  to `false` to choose focus yourself. `way.find` returns a mapped window.
+  Keep its `id` and resolve it with `way.window` after polling. A client can
+  close or reuse a slot while handling a request.
+- `way.render` writes `width * height * 4` bytes in stacking order and clips
+  to the output. Each window keeps its own snapshot after releasing the
+  client's buffer. `way.close` releases the snapshots, descriptors and listener.
+- The [headless driver](examples/driver.jhp) is one policy and control loop.
+  Run `out/jway /absolute/private/socket WIDTH HEIGHT` for a server without
+  an input controller. `--control` requires an inherited local socket on
+  standard input. Set `JWAY_TRACE=1` to trace incoming requests.
+
+## Scope and checks
+
+This single-output server supports xdg-shell top-level windows, ARGB8888
+and XRGB8888 SHM, keyboard and pointer input, UTF-8 selections and
+text-input-v3. It accepts up to 16 clients and 32 surfaces, with dimensions
+up to 8192×8192. Popups, subsurfaces, drag-and-drop, hardware input and
+physical display output are outside its scope.
+
+For a single linear XR24 DMA-BUF plane, build `jbuild -C jway build egl`
+and request `way.session(body, dma=true)`. This selects `JWAY_EGL` or
+`$JWAY-egl` with `--dma` and needs surfaceless EGL, GLES 2 and a compatible
+GPU. An embedded server can install an [importer](output/mod.jhp) before
+clients connect. Keep its context alive until the server closes.
+
+```sh
+jbuild -C jway test --groups
+jbuild -C jway test --show protocol/drag
+jbuild -C jway test protocol/pixels protocol/isolation protocol/scale
+jbuild -C jway test control/stream control/isolation package/library
+jbuild -C gui test headless/shm
+jbuild -C jterm test headless/mouse wayland/composition wayland/resize
+```

@@ -1,15 +1,116 @@
 # jway
 
-[English](README.md)
+[English](README.md) · [Jihoop API](mod.jhp) · [Script API](automation.jhps)
 
-Jihoop으로 만든 작은 Linux Wayland 서버 라이브러리입니다.
-[헤드리스 컴포지터](examples/headless.jhp)는 전용 유닉스 소켓을 쓰며
-클라이언트에 입력 제어 프로토콜을 공개하지 않습니다. 작업 공간에서
-`jbuild -C jway build`로 빌드하세요. 유닉스 리스너와 버퍼를 지원하는
-최신 형제 Jihoop 저장소를 사용합니다.
+Jihoop으로 작은 Wayland 컴포지터를 만들거나 Linux에서 데스크톱을 띄우지
+않고 전용 화면에 실제 Wayland 클라이언트를 실행할 수 있습니다. 기본 서버는
+x86-64와 AArch64용 정적 실행 파일입니다. Jihoop의 유닉스 소켓, 공유 메모리,
+파일 디스크립터 전달 기능을 사용합니다. C 컴파일러, libwayland, wlroots,
+GPU, 데스크톱 세션은 필요하지 않습니다.
 
-기본 실행 파일은 Linux만 있으면 됩니다. 선형 XR24 DMA-BUF 단일 평면도
-받으려면 `jbuild -C jway build egl`로 빌드하고 `out/jway-egl`에
-`--dma`를 넘기세요. 이 선택 빌드는 화면 없는 EGL과 GLES 2를 씁니다.
-서버를 내장할 때는 클라이언트가 연결하기 전에 직접 작성한
-[가져오기 구현](output/mod.jhp)을 연결할 수 있습니다.
+## 실행해 보기
+
+이웃한 `jihoop`, `jihoop-script`, `jbuild` 저장소의 현재 코드를 빌드한 뒤
+작업 공간 루트에서 다음 명령을 실행하세요. [GUI 예제](examples/hello.jhps)에는
+이웃한 `gui` 저장소와 Vulkan 드라이버도 필요합니다. 공유 메모리 경로에서는
+소프트웨어 Vulkan 드라이버도 쓸 수 있습니다.
+
+```sh
+export PATH="$PWD/jbuild/out:$PWD/jihoop-script/out:$PWD/jihoop/out:$PATH"
+jbuild -C jway build
+jbuild -C gui build
+export JWAY="$PWD/jway/out/jway"
+export JIHOOP_GUI_ASSETS="$PWD/gui/assets"
+jihoop-script run --offline jway/examples/hello.jhps -- "$PWD/gui/out/hello" jway/out/hello.bmp
+```
+
+첫 프레임이 도착하면 테마와 창 크기를 바꾸고 제목 표시줄을 끈 다음
+960×640 화면 전체를 BMP로 저장합니다. `jbuild -C jway test example/hello`는
+같은 스크립트를 독립 실행 파일로도 빌드하고 `PATH`를 비운 채 실행한 뒤
+두 캡처를 비교합니다.
+
+## Script 세션
+
+사용할 패키지의 `jihoop.jihoop`에 `dep jway path "../jway"`를 추가하세요.
+`JWAY`에 `out/jway`의 절대 경로를 지정하거나 `PATH`에 `jway`를 두세요.
+이 예제는 Wayland 앱의 경로를 첫 번째 인자로 받습니다.
+
+```text
+import "@jway/automation.jhps" as way
+
+way.session(fn(d) {
+    let app = way.launch(d, [args[0]])
+    let w = way.window(d, app=app)
+    let frame = way.resize(w, 773, 491)
+    assert(frame.width == 773 && frame.height == 491)
+    way.screenshot(d, "output.bmp")
+    way.request_close(w)
+    assert(way.wait(app) == 0)
+})
+```
+
+`session`은 전용 런타임 디렉터리를 만들고 컴포지터에 별도 제어 소켓을
+전달합니다. 클라이언트에는 Wayland 소켓만 보입니다. `launch`에는 인자
+목록을 넘기고 필요하면 `vars`와 `directory`를 지정할 수 있습니다. 화면
+환경 변수를 교체하고 상속된 데스크톱과 입력기 연결 설정을 지웁니다.
+설정 파일을 쓰는 앱에는 `vars`로 임시 `HOME`을 지정하세요. 콜백에서
+반환하거나 예외가 나면 화면을 닫고 남은 직계 자식 프로세스를 회수하며
+소켓을 지웁니다.
+
+| 동작 | 설명 |
+| --- | --- |
+| `window(d, title="", app=null, timeout=5000)` | 정확한 제목이나 연결한 프로세스 ID로 화면에 나타난 최상위 창을 기다립니다. 두 조건을 함께 써도 됩니다. |
+| `info(w, after=0, width=0, height=0, timeout=4000)` | 지정한 번호보다 새로운 프레임을 기다립니다. 논리 크기를 조건으로 줄 수 있고 위치, 크기, 프레임 번호, PID, 포커스, 배율, 전체 화면과 DMA-BUF 상태를 확인할 수 있습니다. |
+| `sync(w)`, `wait_pixels(w, predicate)` | pong으로 이벤트 처리를 확인합니다. 비동기 그리기가 끝날 때까지 기다리려면 픽셀 조건을 지정하세요. 제한 시간 단위는 밀리초입니다. |
+| `focus(w)`, `blur(w)`, `move(w,x,y)`, `resize(w,width,height)`, `fullscreen(w,true)` | 창을 앞으로 가져오거나 포커스를 해제하고 위치와 크기를 바꿉니다. 전체 화면 크기가 반영될 때까지 `info`로 기다릴 수 있습니다. |
+| `key(w,"Ctrl+Shift+c")`, `key_down`, `key_up`, `raw_key` | 포커스가 있는 창에 단축키나 개별 Linux 키 이벤트를 보냅니다. 미국식 키맵은 클라이언트의 XKB 데이터를 씁니다. |
+| `type_text(w,"hello 한글")`, `text(w,commit="한",preedit="글",first=3,last=3)` | ASCII는 키로 입력하며 다른 문자는 text-input-v3 지원이 필요합니다. 조합 커서 위치는 UTF-8 바이트 단위이며 둘 다 −1로 줄 수 있습니다. |
+| `motion(w,x,y)`, `click(w)`, `button(w,"left",true)`, `drag(w,x1,y1,x2,y2,steps=8)`, `scroll(w,-10)` | 동작을 시작한 시점의 창을 기준으로 한 논리 좌표를 씁니다. 클라이언트는 현재 누른 버튼의 일련번호로 창 이동을 요청할 수 있습니다. |
+| `clipboard_set(d,value)`, `clipboard_get(d)`, `clipboard_clear(d)` | 포커스가 있는 클라이언트와 최대 256 KiB의 UTF-8 선택 내용을 교환합니다. |
+| `pixels(w)`, `output(d)`, `screenshot(d,path)` | 위에서 아래 순서로 행 사이 빈칸 없이 저장한 BGRA 버퍼, 합성한 화면 또는 32비트 BMP를 얻습니다. |
+
+## Jihoop에 서버 내장하기
+
+Jihoop에서 `import jway as way`로 불러옵니다. `way.Server`를 0으로 초기화하고
+`way.open(&server, path, width, height)`를 호출하세요. 경로는 전용 디렉터리의
+사용하지 않는 절대 경로로 지정합니다. 직접 소켓을 넘길 때는 `null`로 열고
+`way.attach(&server, fd)`로 연결합니다. 성공하면 연결된 유닉스 소켓의 소유권이
+서버에 넘어갑니다. [외부 패키지 예제](tests/consumer.jhp)를 참고하세요.
+
+- 한 스레드에서 `way.poll(&server, timeout_ms, extra_fd)`를 호출합니다.
+  −1은 무한 대기 또는 추가 디스크립터 없음입니다. 반환값 2는 호출자 입력,
+  1은 서버 작업, 0은 시간 초과, −1은 서버 오류입니다.
+- 기본적으로 새 최상위 창에 포커스가 갑니다. 직접 선택하려면
+  `server.auto_focus`를 `false`로 설정하세요. `way.find`는 화면에 나타난
+  창을 반환합니다. 이벤트를 처리하는 동안 클라이언트가 창을 닫거나 같은
+  슬롯을 다시 쓸 수 있으므로 `id`를 보관하고 `way.window`로 다시 찾으세요.
+- `way.render`는 창을 쌓인 순서대로 합성하고 화면 영역으로 잘라
+  `width * height * 4`바이트를 씁니다. 클라이언트 버퍼를 반환한 뒤에도
+  창마다 독립된 프레임을 보관합니다. `way.close`가 프레임, 디스크립터와
+  수신 소켓을 정리합니다.
+- [헤드리스 드라이버](examples/driver.jhp)는 창 관리와 제어 루프의 예입니다.
+  `out/jway /absolute/private/socket WIDTH HEIGHT`로 입력 제어기 없이
+  서버를 실행할 수 있습니다. `--control`을 쓰려면 표준 입력으로 로컬 소켓을
+  상속해야 합니다. `JWAY_TRACE=1`을 설정하면 들어오는 요청을 기록합니다.
+
+## 지원 범위와 검사
+
+화면 하나에 xdg-shell 최상위 창, ARGB8888·XRGB8888 공유 메모리, 키보드와
+포인터, UTF-8 선택 내용, text-input-v3를 지원합니다. 최대 클라이언트 16개,
+표면 32개, 해상도 8192×8192까지 받습니다. 팝업, 하위 표면, 드래그 앤 드롭,
+물리 입력 장치와 실제 모니터 출력은 지원 범위 밖입니다.
+
+선형 XR24 DMA-BUF 단일 평면을 받으려면 `jbuild -C jway build egl`로 빌드하고
+`way.session(body, dma=true)`를 쓰세요. `JWAY_EGL` 또는 `$JWAY-egl`을
+`--dma`와 함께 실행합니다. 화면 없는 EGL, GLES 2와 호환 GPU가 필요합니다.
+내장 서버에는 클라이언트가 연결하기 전에 [가져오기 구현](output/mod.jhp)을
+등록할 수 있습니다. 서버를 닫을 때까지 해당 컨텍스트를 유지하세요.
+
+```sh
+jbuild -C jway test --groups
+jbuild -C jway test --show protocol/drag
+jbuild -C jway test protocol/pixels protocol/isolation protocol/scale
+jbuild -C jway test control/stream control/isolation package/library
+jbuild -C gui test headless/shm
+jbuild -C jterm test headless/mouse wayland/composition wayland/resize
+```
