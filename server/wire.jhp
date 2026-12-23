@@ -1,0 +1,173 @@
+// Native endian words, naturally aligned. File descriptors travel only
+// in SCM_RIGHTS, in request order, even when headers arrive in pieces.
+struct Header { object: u32, opcode: u16, size: u16 }
+struct Request { id: i64, op: i64, words: *u32, n: i64 }
+
+fn argument(r: *Request, index: i64) -> i64 { r.words[index] as i64 }
+fn signed(r: *Request, index: i64) -> i64 { r.words[index] as i32 as i64 }
+
+// Require exactly 'tail' words after the padded string.
+fn string_arg(r: *Request, index: i64, tail: i64) -> *u8 {
+    if index >= r.n { return null }
+    let n = argument(r, index)
+    if n < 1 || index + 1 + (n + 3) / 4 + tail != r.n { return null }
+    let data = (r.words + index + 1) as *u8
+    if data[n - 1] != 0 || length(data) != n - 1 { return null }
+    var pos = 0
+    while pos < n - 1 {
+        let ch = utf8.decode(data + pos, n - 1 - pos)
+        if !ch.valid { return null }
+        pos += ch.width
+    }
+    data
+}
+
+fn begin(c: *Client, id: i64, op: i64) {
+    let h = c.outgoing as *Header
+    h.object = id as u32
+    h.opcode = op as u16
+    c.used = HEADER
+}
+
+fn word(c: *Client, value: i64) {
+    if c.used > 65528 { c.link.failed = true; return }
+    (c.outgoing as *u32)[c.used / 4] = value as u32
+    c.used += 4
+}
+
+fn string(c: *Client, value: *u8) {
+    let n = length(value) + 1
+    if c.used + 4 + ((n + 3) & -4) > 65532 { c.link.failed = true; return }
+    word(c, n)
+    copy_bytes(c.outgoing + c.used, value, n)
+    c.used += n
+    while (c.used & 3) != 0 { c.outgoing[c.used] = 0; c.used += 1 }
+}
+
+fn finish(c: *Client, fd: i64) -> bool {
+    (c.outgoing as *Header).size = c.used as u16
+    stream.send(&c.link, c.outgoing, c.used, fd)
+}
+
+fn event(comptime T: type, c: *Client, id: i64, op: i64, args: T) -> bool {
+    begin(c, id, op)
+    var i = 0
+    while i < size_of(T) / 8 { word(c, args[i]); i += 1 }
+    finish(c, -1)
+}
+
+fn empty(c: *Client, id: i64, op: i64) -> bool {
+    begin(c, id, op)
+    finish(c, -1)
+}
+
+fn label(c: *Client, id: i64, op: i64, value: *u8) -> bool {
+    begin(c, id, op)
+    string(c, value)
+    finish(c, -1)
+}
+
+fn lookup(c: *Client, id: i64) -> *Object {
+    if id > 0 && id < OBJECTS { return c.objects + id }
+    if id >= HIGH && id < HIGH + SERVER_IDS { return c.objects + OBJECTS + (id - HIGH) }
+    null
+}
+
+fn is_object(c: *Client, id: i64, kind: i64) -> bool {
+    let obj = lookup(c, id)
+    obj != null && obj.kind == kind
+}
+
+fn create(c: *Client, id: i64, kind: i64, version: i64) -> *Object {
+    if id < 1 || id >= OBJECTS { return null }
+    let obj = c.objects + id
+    if obj.kind != 0 { return null }
+    obj.kind = kind
+    obj.version = version
+    obj.fd = -1
+    obj
+}
+
+fn server_object(c: *Client, kind: i64) -> i64 {
+    var i = 0
+    while i < SERVER_IDS {
+        let obj = c.objects + OBJECTS + i
+        if obj.kind == 0 {
+            obj.kind = kind
+            obj.version = 1
+            obj.fd = -1
+            return HIGH + i
+        }
+        i += 1
+    }
+    0
+}
+
+fn retire(c: *Client, id: i64) -> bool {
+    let obj = lookup(c, id)
+    if obj == null || obj.kind == 0 || id == 1 { return false }
+    if obj.fd >= 0 { os_close(obj.fd) }
+    *obj = zeroed(Object)
+    id >= HIGH || event(c, 1, 1, [id])
+}
+
+fn log_request(c: *Client, r: *Request) {
+    put(2, "jway client ")
+    put_int(2, c.pid)
+    put(2, " object ")
+    put_int(2, r.id)
+    put(2, " kind ")
+    let obj = lookup(c, r.id)
+    put_int(2, if obj == null { -1 } else { obj.kind })
+    put(2, " opcode ")
+    put_int(2, r.op)
+    put(2, " words ")
+    put_int(2, r.n)
+    put(2, "\n")
+}
+
+fn dispatch(c: *Client, r: *Request) -> bool {
+    let obj = lookup(c, r.id)
+    if obj == null || obj.kind == 0 { return false }
+    let kind = obj.kind
+    if kind == DISPLAY || kind == REGISTRY { return registry_request(c, obj, r) }
+    if kind == SEAT || kind == POINTER || kind == KEYBOARD || kind == TEXT || kind == TEXT_MANAGER {
+        return seat_request(c, obj, r)
+    }
+    if kind == DEVICE_MANAGER || kind == DEVICE || kind == OFFER || kind == SOURCE {
+        return clipboard_request(c, obj, r)
+    }
+    if kind == DMA || kind == PARAMS { return dma_request(c, obj, r) }
+    surface_request(c, obj, r)
+}
+
+fn drain(c: *Client) -> bool {
+    let link = &c.link
+    c.pending = false
+    var budget = 128
+    while budget > 0 {
+        let prefix = stream.need(link, HEADER, 0)
+        if prefix != 1 { return prefix == 0 }
+        let h = *(stream.data(link) as *Header)
+        let size = h.size as i64
+        if size < HEADER || (size & 3) != 0 { return false }
+        let complete = stream.need(link, size, 0)
+        if complete != 1 { return complete == 0 }
+        var r = Request { id: h.object as i64, op: h.opcode as i64,
+                          words: (stream.data(link) + HEADER) as *u32, n: (size - HEADER) / 4 }
+        if c.server.trace { log_request(c, &r) }
+        if !dispatch(c, &r) {
+            if !c.server.trace { log_request(c, &r) }
+            begin(c, 1, 0)
+            word(c, r.id)
+            word(c, 1)
+            string(c, "invalid or unsupported request")
+            finish(c, -1)
+            return false
+        }
+        stream.consume(link, size)
+        budget -= 1
+    }
+    c.pending = true
+    true
+}

@@ -1,0 +1,75 @@
+group cli "Private compositor startup" {
+    test help "Show the socket and output arguments" { run "--help" contains "/private/wayland-socket" }
+    test invalid "Refuse an invalid size before listening" {
+        run "${tmp}/bad" "0" "80" status 1 diagnostic "invalid output"
+        exec "test" "!" "-e" "${tmp}/bad"
+    }
+    test control "Refuse ordinary stdin as an input control channel" {
+        run "--control" "${tmp}/socket" "80" "80" status 2 diagnostic "private control socket"
+    }
+}
+
+group protocol "Embedded Wayland clients and buffers" {
+    matrix "-O0" "-O3"
+    each { native "tests/server.jhp" "${source}" "${variant}" expect }
+    case pixels "Acknowledge configure, read padded rows, release the buffer and preserve pixels after truncation" "pixels"
+    case isolation "Handle a split header and a bad serial without stalling or dropping a second client" "isolation" diagnostic "opcode 4"
+    case bounds "Reject an undersized pool and a file truncated before commit" "bounds" diagnostic "opcode 6"
+    case scene "Composite overlapping clients and raise a focused window" "scene"
+}
+
+group control "Private headless sessions" {
+    before {
+        needs build
+        env "JWAY" "${bin}"
+        prelude `import "automation.jhps" as way`
+    }
+    test output "Read all output pixels and write a top-down 32-bit BMP" {
+        script `
+            way.session(fn(d) {
+                let path = env("JBUILD_TMP") + "/output.bmp"
+                way.screenshot(d, path)
+                let image = read_bytes(path)
+                assert(image[:2] == b"BM" && len(image) == 54 + 84)
+                assert(int_from_bytes(image[22:26], "little", true) == -3)
+                assert(image[54:] == b"\0\0\0\xff" * 21)
+            }, width=7, height=3)
+        `
+    }
+    test isolation "Separate concurrent clipboard owners and clean up sockets on a Script failure" {
+        script `
+            var path = ""
+            let caught = try {
+                way.session(fn(a) {
+                    path = a.dir
+                    way.clipboard_set(a, "한글")
+                    way.session(fn(b) {
+                        assert(a.socket != b.socket)
+                        way.clipboard_set(b, "other")
+                        assert(way.clipboard_get(b) == "other" && way.clipboard_get(a) == "한글")
+                        way.clipboard_clear(b)
+                        assert(try { way.clipboard_get(b, 5); false } catch e { "selection" in e.message })
+                    })
+                    throw "cleanup"
+                })
+                false
+            } catch e { e.message == "cleanup" }
+            assert(caught && path != "" && !exists(path))
+        `
+    }
+    test stream "Accept a fragmented sync with no display or external commands" {
+        env "PATH" ""
+        unset "WAYLAND_DISPLAY"
+        unset "DISPLAY"
+        script `
+            way.session(fn(d) {
+                let peer = unix_connect(d.socket)
+                socket_send(peer, b"\x01\0\0")
+                assert(read_fd(peer, 8, 0) == null)
+                socket_send(peer, b"\0\0\0\x0c\0\x02\0\0\0")
+                assert(read_fd(peer, 8, 1000) == b"\x02\0\0\0\0\0\x0c\0")
+                fd_close(peer)
+            })
+        `
+    }
+}

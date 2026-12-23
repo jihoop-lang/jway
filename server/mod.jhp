@@ -1,0 +1,413 @@
+// Single-threaded Linux Wayland server. The caller drives the event loop.
+// Sessions, clients and snapshots have independent lifetimes.
+import libjihoop.linux *
+import libjihoop.socket
+import std.socket_stream as stream
+import std.arena as mem
+import std.bytes { copy_bytes, equal, length }
+import std.io { put, put_int, write_all }
+import std.utf8
+
+const CLIENTS = 16
+const WINDOWS = 32
+const OBJECTS = 4096
+const SERVER_IDS = 128
+const HIGH = 0xff000000
+const LIMIT = 8192
+pub const CLIPBOARD_LIMIT = 262144
+const HEADER = 8
+
+pub struct Server {
+    arena: *mem.Arena, path: *u8, listener: i64, width: i64, height: i64
+    clients: *Client, windows: *Window, focused: *Window
+    serial: i64, last_window: i64, depth: i64, keymap: i64, keymap_size: i64
+    auto_focus: bool, trace: bool, dma: bool
+    selection: Selection, keys: [256]bool
+}
+
+pub struct Window {
+    id: i64, client: *Client, pid: i64, title: *u8
+    surface: i64, shell: i64, top: i64, configured: bool, acknowledged: bool
+    configs: [32]u32, count: i64
+    x: i64, y: i64, z: i64, width: i64, height: i64, scale: i64
+    min_w: i64, min_h: i64, restore_w: i64, restore_h: i64, fullscreen: bool
+    attached: bool, pending: i64, pixels: *u8, size: i64, frame: i64, dma: bool
+}
+
+struct Client {
+    server: *Server, arena: *mem.Arena, link: stream.Stream, pid: i64
+    objects: *Object, outgoing: *u8, used: i64, pending: bool
+    wm: i64, output: i64, pointer: i64, keyboard: i64, text: i64, device: i64
+    text_serial: i64, enabled: bool, next_enabled: bool, pong: i64
+    last_input: i64, serials: [32]u32, cursor: i64
+}
+
+struct Object {
+    kind: i64, version: i64, window: *Window
+    fd: i64, size: i64, offset: i64, width: i64, height: i64, stride: i64, format: i64
+    dma: bool, generation: i64, mime: *u8
+}
+
+include "wire.jhp"
+include "registry.jhp"
+include "surface.jhp"
+include "seat.jhp"
+include "clipboard.jhp"
+include "dma.jhp"
+
+fn next_serial(s: *Server) -> i64 {
+    s.serial = (s.serial + 1) & 0xffffffff
+    if s.serial == 0 { s.serial = 1 }
+    s.serial
+}
+
+pub fn find(s: *Server, title: *u8, pid: i64) -> *Window {
+    if s == null || s.arena == null { return null }
+    var i = 0
+    while i < WINDOWS {
+        let w = s.windows + i
+        if w.client != null && w.top != 0 && w.pixels != null &&
+           (pid == 0 || pid == w.pid) && (title == null || equal(title, w.title)) { return w }
+        i += 1
+    }
+    null
+}
+
+pub fn window(s: *Server, id: i64) -> *Window {
+    if s == null || s.arena == null || id <= 0 { return null }
+    var i = 0
+    while i < WINDOWS {
+        if s.windows[i].id == id && s.windows[i].top != 0 { return s.windows + i }
+        i += 1
+    }
+    null
+}
+
+fn disconnect(c: *Client) {
+    if c.arena == null { return }
+    let s = c.server
+    if s.focused != null && s.focused.client == c {
+        s.focused = null
+        s.keys = zeroed([256]bool)
+    }
+    if s.selection.owner == c { clear_selection(s) }
+    var i = 0
+    while i < WINDOWS {
+        if s.windows[i].client == c { release_window(s.windows + i) }
+        i += 1
+    }
+    i = 0
+    while i < OBJECTS + SERVER_IDS {
+        if c.objects[i].kind != 0 && c.objects[i].fd >= 0 { os_close(c.objects[i].fd) }
+        i += 1
+    }
+    stream.close(&c.link)
+    mem.release(c.arena)
+    *c = zeroed(Client)
+}
+
+// Attach a connected local socket. The server takes ownership on success.
+pub fn attach(s: *Server, fd: i64) -> bool {
+    if s == null || s.arena == null || fd < 0 { return false }
+    var i = 0
+    while i < CLIENTS && s.clients[i].arena != null { i += 1 }
+    if i == CLIENTS { return false }
+    let pid = socket.peer_pid(fd)
+    if pid <= 0 || os_nonblocking(fd, true) < 0 { return false }
+    let c = s.clients + i
+    c.arena = mem.arena()
+    c.server = s
+    c.pid = pid
+    c.outgoing = mem.alloc(c.arena, 65536)
+    c.objects = mem.alloc_array(Object, c.arena, OBJECTS + SERVER_IDS)
+    stream.attach(c.arena, &c.link, fd, 131072)
+    c.link.rights = true
+    create(c, 1, DISPLAY, 1)
+    true
+}
+
+pub fn close(s: *Server) {
+    if s == null || s.arena == null { return }
+    if s.listener >= 0 {
+        os_close(s.listener)
+        os_unlink(s.path)
+    }
+    if s.keymap >= 0 { os_close(s.keymap) }
+    var i = 0
+    while i < CLIENTS { disconnect(s.clients + i); i += 1 }
+    close_transfers(s)
+    mem.release(s.arena)
+    *s = zeroed(Server)
+}
+
+// Pass null for an embedded session using attach() only.
+pub fn open(s: *Server, path: *u8, width: i64, height: i64) -> bool {
+    if s == null || s.arena != null || !dimensions(width, height) { return false }
+    s.arena = mem.arena()
+    s.clients = mem.alloc_array(Client, s.arena, CLIENTS)
+    s.windows = mem.alloc_array(Window, s.arena, WINDOWS)
+    s.width = width
+    s.height = height
+    s.auto_focus = true
+    s.listener = -1
+    s.keymap = -1
+    if path != null {
+        if path[0] != '/' { close(s); return false }
+        s.path = mem.substring(s.arena, path, length(path))
+        s.listener = socket.listen_local(path, length(path), CLIENTS)
+        if s.listener < 0 || os_nonblocking(s.listener, true) < 0 { close(s); return false }
+    }
+    true
+}
+
+// 2 means the caller's descriptor is ready, 1 means server work, 0 a
+// timeout and -1 a server error. A bad packet disconnects only its peer.
+pub fn poll(s: *Server, timeout: i64, extra: i64) -> i64 {
+    if s == null || s.arena == null { return -1 }
+    var fds = zeroed([32]PollFd)
+    fds[0] = poll_fd(extra, POLLIN)
+    fds[1] = poll_fd(s.listener, POLLIN)
+    var i = 0
+    var pending = false
+    while i < CLIENTS {
+        let c = s.clients + i
+        fds[2 + i] = poll_fd(if c.arena == null { -1 } else { c.link.fd }, POLLIN)
+        pending = pending || c.pending || c.link.failed
+        i += 1
+    }
+    let count = 2 + CLIENTS + transfer_watches(s, &fds[2 + CLIENTS])
+    let ready = os_poll_fds(&fds[0], count, if pending { 0 } else { timeout })
+    if ready == -4 { return 1 }
+    if ready < 0 { return -1 }
+    if ready == 0 && !pending { return 0 }
+    if poll_events(fds[1]) != 0 {
+        let fd = socket.accept_local(s.listener, true)
+        if fd < 0 && fd != -4 && fd != -11 { return -1 }
+        if fd >= 0 && !attach(s, fd) { os_close(fd) }
+    }
+    i = 0
+    while i < CLIENTS {
+        let c = s.clients + i
+        if c.arena != null && (c.link.failed || c.pending || poll_events(fds[2 + i]) != 0) {
+            if c.link.failed || !drain(c) { disconnect(c) }
+        }
+        i += 1
+    }
+    flush_transfers(s)
+    if poll_events(fds[0]) != 0 { return 2 }
+    1
+}
+
+pub fn resize(w: *Window, width: i64, height: i64) -> bool {
+    if w == null || !w.configured || !dimensions(width, height) ||
+       width < w.min_w || height < w.min_h || w.fullscreen { return false }
+    configure(w, width, height)
+}
+
+pub fn fullscreen(w: *Window, enabled: bool) -> bool {
+    if w == null || w.top == 0 { return false }
+    if w.fullscreen == enabled { return true }
+    let s = w.client.server
+    if enabled {
+        w.restore_w = w.width
+        w.restore_h = w.height
+    }
+    w.fullscreen = enabled
+    if !w.configured { return true }
+    if enabled { return configure(w, s.width, s.height) }
+    configure(w, w.restore_w, w.restore_h)
+}
+
+pub fn move(w: *Window, x: i64, y: i64) -> bool {
+    if w == null || w.top == 0 || x < -LIMIT || x > LIMIT || y < -LIMIT || y > LIMIT { return false }
+    w.x = x
+    w.y = y
+    true
+}
+
+pub fn request_close(w: *Window) -> bool {
+    w != null && w.top != 0 && empty(w.client, w.top, 1)
+}
+
+pub fn blur(s: *Server) {
+    let w = s.focused
+    if w == null { return }
+    let c = w.client
+    s.focused = null
+    let serial = next_serial(s)
+    if c.keyboard != 0 { event(c, c.keyboard, 2, [serial, w.surface]) }
+    if c.pointer != 0 { event(c, c.pointer, 1, [serial, w.surface]); pointer_frame(c) }
+    if c.text != 0 { event(c, c.text, 1, [w.surface]) }
+    c.enabled = false
+    c.next_enabled = false
+    c.last_input = 0
+    c.serials = zeroed([32]u32)
+    s.keys = zeroed([256]bool)
+}
+
+pub fn focus(w: *Window) -> bool {
+    if w == null || w.client == null || w.top == 0 || w.pixels == null { return false }
+    let c = w.client
+    let s = c.server
+    if s.focused == w { return true }
+    blur(s)
+    s.focused = w
+    s.depth += 1
+    w.z = s.depth
+    if c.keyboard != 0 { keyboard_enter(c, w) }
+    if c.pointer != 0 { pointer_enter(c, w) }
+    if c.text != 0 { event(c, c.text, 0, [w.surface]) }
+    offer_selection(c)
+    !c.link.failed
+}
+
+pub fn key(s: *Server, code: i64, down: bool) -> bool {
+    if s.focused == null || code < 1 || code > 255 || s.keys[code] == down { return false }
+    let c = s.focused.client
+    if c.keyboard == 0 { return false }
+    let old = mods(s)
+    s.keys[code] = down
+    remember(c)
+    if !event(c, c.keyboard, 3, [c.last_input, os_millis(), code, down as i64]) { return false }
+    old == mods(s) || modifiers(c)
+}
+
+pub fn motion(s: *Server, x: i64, y: i64) -> bool {
+    if s.focused == null || x < -LIMIT || y < -LIMIT || x > LIMIT || y > LIMIT { return false }
+    let c = s.focused.client
+    c.pointer != 0 && event(c, c.pointer, 2, [os_millis(), x * 256, y * 256]) && pointer_frame(c)
+}
+
+pub fn button(s: *Server, code: i64, down: bool) -> bool {
+    if s.focused == null || code < 0x110 || code > 0x11f { return false }
+    let c = s.focused.client
+    if c.pointer == 0 { return false }
+    remember(c)
+    event(c, c.pointer, 3, [c.last_input, os_millis(), code, down as i64]) && pointer_frame(c)
+}
+
+pub fn scroll(s: *Server, dx: i64, dy: i64) -> bool {
+    if s.focused == null || dx < -LIMIT || dy < -LIMIT || dx > LIMIT || dy > LIMIT { return false }
+    let c = s.focused.client
+    if c.pointer == 0 { return false }
+    let now = os_millis()
+    if dy != 0 { event(c, c.pointer, 4, [now, 0, dy * 256]) }
+    if dx != 0 { event(c, c.pointer, 4, [now, 1, dx * 256]) }
+    pointer_frame(c) && !c.link.failed
+}
+
+pub fn text_enabled(w: *Window) -> bool {
+    w != null && w.client != null && w.client.server.focused == w && w.client.enabled
+}
+
+// Commit and preedit form one transaction. Cursor positions are byte offsets.
+pub fn text(w: *Window, commit_text: *u8, preedit: *u8, first: i64, last: i64) -> bool {
+    if !text_enabled(w) { return false }
+    let c = w.client
+    if commit_text != null && length(commit_text) > 3999 { return false }
+    if preedit != null {
+        let size = length(preedit)
+        if size > 3999 || first < -1 || last < -1 || first > size || last > size ||
+           (first == -1) != (last == -1) { return false }
+        if first >= 0 && ((preedit[first] & 192) == 128 || (preedit[last] & 192) == 128) { return false }
+    }
+    if commit_text != null { label(c, c.text, 3, commit_text) }
+    if preedit != null {
+        begin(c, c.text, 2)
+        string(c, preedit)
+        word(c, first)
+        word(c, last)
+        finish(c, -1)
+    }
+    event(c, c.text, 5, [c.text_serial])
+}
+
+pub fn clear_selection(s: *Server) {
+    change_selection(s, null, 0, null)
+}
+
+pub fn set_selection(s: *Server, data: *u8, n: i64) -> bool {
+    if s == null || s.arena == null || n < 0 || n > CLIPBOARD_LIMIT || (data == null && n != 0) { return false }
+    let sel = &s.selection
+    if sel.data == null { sel.data = mem.alloc(s.arena, CLIPBOARD_LIMIT) }
+    copy_bytes(sel.data, data, n)
+    sel.size = n
+    change_selection(s, null, 0, "text/plain;charset=utf-8")
+    true
+}
+
+pub fn selection_ready(s: *Server) -> bool { s.selection.mime != null }
+
+// Read at most capacity bytes into caller storage. Wait on the pipe and
+// on the display together, including when the owner writes in chunks.
+pub fn read_selection(s: *Server, data: *u8, capacity: i64, timeout: i64) -> i64 {
+    if !selection_ready(s) || data == null || capacity < 0 || capacity > CLIPBOARD_LIMIT || timeout < 0 { return -1 }
+    if s.selection.owner == null {
+        if s.selection.size > capacity { return -1 }
+        copy_bytes(data, s.selection.data, s.selection.size)
+        return s.selection.size
+    }
+    var pair = zeroed(Pipe)
+    if os_pipe(&pair) != 0 { return -1 }
+    if os_nonblocking(pair.read_fd, true) != 0 { os_close_pipe(&pair); return -1 }
+    let until = stream.deadline(timeout)
+    var used = 0
+    var result = -1
+    var extra = 0u8
+    if send_selection(s, pair.write_fd) {
+        while true {
+            let n = if used == capacity { os_read(pair.read_fd, &extra, 1) }
+                    else { os_read(pair.read_fd, data + used, capacity - used) }
+            if n == 0 { result = used; break }
+            if n == -4 { continue }
+            if n == -11 {
+                let ms = until - os_millis()
+                if ms <= 0 || poll(s, ms, pair.read_fd) <= 0 { break }
+            } else if n < 0 || used == capacity { break }
+            else { used += n }
+        }
+    }
+    os_close(pair.read_fd)
+    result
+}
+
+
+// A pong confirms the client processed earlier events. A client may
+// disconnect while dispatching, so recheck its stable window number.
+pub fn sync(w: *Window, timeout: i64) -> bool {
+    if w == null || w.client == null || w.client.wm == 0 || timeout < 0 { return false }
+    let s = w.client.server
+    let serial = next_serial(s)
+    let id = w.id
+    let until = stream.deadline(timeout)
+    if !event(w.client, w.client.wm, 0, [serial]) { return false }
+    while w.id == id {
+        if w.client.pong == serial { return true }
+        let left = until - os_millis()
+        if left <= 0 || poll(s, left, -1) <= 0 { break }
+    }
+    false
+}
+
+// Composite mapped windows back to front in logical output coordinates.
+// Source ARGB pixels are premultiplied. The destination is opaque BGRA.
+pub fn render(s: *Server, data: *u8, capacity: i64) -> bool {
+    if s == null || s.arena == null || data == null || capacity < s.width * s.height * 4 { return false }
+    let pixels = data as *u32
+    var i = 0
+    while i < s.width * s.height { pixels[i] = 0xff000000u32; i += 1 }
+    var z = 0
+    while true {
+        var next: *Window = null
+        i = 0
+        while i < WINDOWS {
+            let w = s.windows + i
+            if w.pixels != null && w.z > z && (next == null || w.z < next.z) { next = w }
+            i += 1
+        }
+        if next == null { break }
+        z = next.z
+        composite(s, next, pixels)
+    }
+    true
+}

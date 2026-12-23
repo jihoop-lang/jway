@@ -1,0 +1,184 @@
+// Tiny independent client. The wire constants here are the public Wayland
+// object names, opcodes and layouts. No access to private server objects.
+import "../mod.jhp" as way
+import libjihoop.socket
+import libjihoop.linux *
+import std.bytes { length, copy_bytes }
+
+fn connect(s: *way.Server) -> i64 {
+    var pair = zeroed([2]i32)
+    if socket.pair(&pair) != 0 || !way.attach(s, pair[0] as i64) { return -1 }
+    pair[1] as i64
+}
+
+fn send(comptime T: type, fd: i64, packet: T, passed: i64) -> bool {
+    let size = size_of(T) / 2
+    var words = zeroed([64]u32)
+    if size > 256 { return false }
+    var i = 0
+    while i < size / 4 { words[i] = packet[i] as u32; i += 1 }
+    words[1] = words[1] | ((size << 16) as u32)
+    socket.send_all(fd, (&words) as *u8, size, passed) == size
+}
+
+fn bind(fd: i64, name: *u8, kind: i64, id: i64) -> bool {
+    var data = zeroed([32]u32)
+    let n = length(name) + 1
+    let i = 4 + (n + 3) / 4
+    let size = (i + 2) * 4
+    data[0] = 2
+    data[1] = (size << 16) as u32
+    data[2] = kind as u32
+    data[3] = n as u32
+    copy_bytes((&data[4]) as *u8, name, n)
+    data[i] = 1
+    data[i + 1] = id as u32
+    socket.send_all(fd, (&data) as *u8, size, -1) == size
+}
+
+fn read(fd: i64, data: *u8, size: i64) -> bool {
+    var done = 0
+    while done < size {
+        if os_wait_fd(fd, POLLIN, 100) != 1 { return false }
+        let n = os_read(fd, data + done, size - done)
+        if n <= 0 { return false }
+        done += n
+    }
+    true
+}
+
+fn receive(fd: i64, object: i64, opcode: i64) -> i64 {
+    var packet = zeroed([128]u32)
+    while true {
+        if !read(fd, (&packet) as *u8, 8) { return -1 }
+        let n = (packet[1] as i64 >> 16) - 8
+        if n < 0 || n > 504 || !read(fd, (&packet[2]) as *u8, n) { return -1 }
+        if packet[0] as i64 == object && (packet[1] as i64 & 65535) == opcode {
+            return if n == 0 { 0 } else { packet[2] as i64 }
+        }
+    }
+    -1
+}
+
+fn configure(s: *way.Server, fd: i64) -> i64 {
+    if !send(fd, [1, 1, 2], -1) || !bind(fd, "wl_compositor", 1, 3) ||
+       !bind(fd, "wl_shm", 2, 4) || !bind(fd, "xdg_wm_base", 3, 5) ||
+       !send(fd, [3, 0, 6], -1) || !send(fd, [5, 2, 7, 6], -1) ||
+       !send(fd, [7, 1, 8], -1) || !send(fd, [6, 6], -1) ||
+       way.poll(s, 100, -1) != 1 { return -1 }
+    receive(fd, 7, 0)
+}
+
+fn prepare(s: *way.Server, fd: i64, file: i64, stride: i64) -> bool {
+    let serial = configure(s, fd)
+    return serial > 0 && send(fd, [7, 4, serial], -1) &&
+        send(fd, [4, 0, 9, 24], file) &&
+        send(fd, [9, 0, 10, 4, 2, 2, stride, 1], -1) && way.poll(s, 100, -1) == 1
+}
+
+fn submit(s: *way.Server, fd: i64) -> bool {
+    send(fd, [9, 1], -1) && send(fd, [6, 1, 10, 0, 0], -1) &&
+    send(fd, [6, 3, 11], -1) && send(fd, [6, 6], -1) && way.poll(s, 100, -1) == 1
+}
+
+fn backing(first: i64) -> i64 {
+    let file = os_memfd("padded")
+    var data: [6]u32 = [0, first as u32, 2, 0xdeadbeef, 3, 4]
+    if file < 0 || os_write(file, (&data) as *u8, 24) != 24 { return -1 }
+    file
+}
+
+pub fn pixels() -> i64 {
+    var s = zeroed(way.Server)
+    if !way.open(&s, null, 3, 3) { return 1 }
+    let fd = connect(&s)
+    let file = backing(1)
+    if fd < 0 || !prepare(&s, fd, file, 12) || !submit(&s, fd) { return 2 }
+    if receive(fd, 10, 0) != 0 || receive(fd, 11, 0) < 0 || receive(fd, 1, 1) != 11 { return 3 }
+    if os_resize_file(file, 0) != 0 { return 4 }
+    os_close(file)
+    let w = way.find(&s, "", os_id())
+    if w == null || w.width != 2 || w.height != 2 || w.frame != 1 || s.focused != w { return 5 }
+    var i = 0
+    while i < 4 {
+        if (w.pixels as *u32)[i] as i64 != 0xff000001 + i { return 6 }
+        i += 1
+    }
+    let id = w.id
+    var dst = zeroed([9]u32)
+    if way.render(&s, (&dst) as *u8, 35) || !way.move(w, -1, 1) ||
+       !way.render(&s, (&dst) as *u8, 36) || dst[3] != 0xff000002 || dst[6] != 0xff000004 ||
+       dst[4] != 0xff000000 { return 7 }
+    if way.resize(w, 0, 1) || !way.resize(w, 240, 120) || receive(fd, 8, 0) != 240 { return 8 }
+    if !way.request_close(w) || receive(fd, 8, 1) != 0 { return 9 }
+    os_close(fd)
+    if way.poll(&s, 100, -1) != 1 || way.window(&s, id) != null || s.focused != null { return 10 }
+    way.close(&s)
+    way.close(&s)
+    0
+}
+
+pub fn isolation() -> i64 {
+    var s = zeroed(way.Server)
+    if !way.open(&s, null, 32, 32) { return 1 }
+    let good = connect(&s)
+    let bad = connect(&s)
+    // A three-byte prefix cannot hold up another client's round trip.
+    var header: [2]u32 = [1, 0x00070000]
+    if socket.send_all(bad, (&header) as *u8, 3, -1) != 3 ||
+       !send(good, [1, 0, 2], -1) || way.poll(&s, 100, -1) != 1 ||
+       receive(good, 2, 0) < 0 || receive(good, 1, 1) != 2 { return 2 }
+    if socket.send_all(bad, ((&header) as *u8) + 3, 5, -1) != 5 || way.poll(&s, 100, -1) != 1 { return 3 }
+    if os_wait_fd(bad, POLLIN, 100) != 1 || os_read(bad, (&header) as *u8, 1) != 0 { return 4 }
+    os_close(bad)
+    let stale = connect(&s)
+    let serial = configure(&s, stale)
+    if serial <= 0 || !send(stale, [7, 4, serial + 1], -1) ||
+        way.poll(&s, 100, -1) != 1 || receive(stale, 1, 0) != 7 { return 5 }
+    os_close(stale)
+    if !send(good, [1, 0, 2], -1) || way.poll(&s, 100, -1) != 1 || receive(good, 2, 0) < 0 { return 6 }
+    os_close(good)
+    way.close(&s)
+    0
+}
+
+pub fn bounds() -> i64 {
+    var s = zeroed(way.Server)
+    if way.open(&s, "relative", 1, 1) || way.open(&s, null, 0, 1) || way.open(&s, null, 1, 8193) { return 1 }
+    if !way.open(&s, null, 32, 32) || way.open(&s, null, 32, 32) { return 2 }
+    let file = backing(1)
+    let fd = connect(&s)
+    if !prepare(&s, fd, file, 13) || receive(fd, 1, 0) != 9 { return 3 }
+    os_close(fd)
+    let next = connect(&s)
+    if !prepare(&s, next, file, 12) || os_resize_file(file, 1) != 0 || !submit(&s, next) { return 4 }
+    if receive(next, 1, 0) != 6 || way.find(&s, null, 0) != null { return 5 }
+    os_close(file)
+    os_close(next)
+    way.close(&s)
+    0
+}
+
+pub fn scene() -> i64 {
+    var s = zeroed(way.Server)
+    if !way.open(&s, null, 2, 2) { return 1 }
+    s.auto_focus = false
+    let file = backing(5)
+    let fd = connect(&s)
+    if !prepare(&s, fd, file, 12) || !submit(&s, fd) { return 2 }
+    let a = way.find(&s, null, 0)
+    if a == null || s.focused != null || !way.focus(a) { return 3 }
+    let other = backing(7)
+    let fd2 = connect(&s)
+    if !prepare(&s, fd2, other, 12) || !submit(&s, fd2) { return 4 }
+    var pixels = zeroed([4]u32)
+    if !way.render(&s, (&pixels) as *u8, 16) || pixels[0] != 0xff000007 { return 5 }
+    way.blur(&s)
+    if !way.focus(a) || !way.render(&s, (&pixels) as *u8, 16) || pixels[0] != 0xff000005 { return 6 }
+    os_close(file)
+    os_close(other)
+    os_close(fd)
+    os_close(fd2)
+    way.close(&s)
+    0
+}

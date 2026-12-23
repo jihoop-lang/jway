@@ -1,0 +1,174 @@
+// A headless compositor. The optional control socket is inherited on
+// stdin. No display client can access it or inject automation requests.
+import "../mod.jhp" as way
+import std.arena as mem
+import std.bytes { equal, length, ascii_digit }
+import std.io { put, println }
+import std.env
+import libjihoop.linux { os_read, os_millis }
+import libjihoop.socket
+
+struct Command { size: i32, window: i32, a: i32, b: i32, c: i32, timeout: i32 }
+
+fn read_exact(data: *u8, n: i64) -> bool {
+    var pos = 0
+    while pos < n {
+        let size = os_read(0, data + pos, n - pos)
+        if size == -4 { continue }
+        if size <= 0 { return false }
+        pos += size
+    }
+    true
+}
+
+fn send(data: *u8, n: i64) -> bool {
+    var size = n as i32
+    if socket.send_all(0, (&size) as *u8, 4, -1) != 4 { return false }
+    let bytes = if n < 0 { -n } else { n }
+    bytes == 0 || socket.send_all(0, data, bytes, -1) == bytes
+}
+
+fn failure(message: *u8) -> bool { send(message, -length(message)) }
+fn done(ok: bool) -> bool {
+    if !ok { return failure("request rejected") }
+    send(null, 0)
+}
+
+fn find(s: *way.Server, title: *u8, pid: i64, until: i64) -> bool {
+    let name = if title[0] == 0 { null } else { title }
+    while true {
+        let w = way.find(s, name, pid)
+        if w != null {
+            var id = w.id as i32
+            return send((&id) as *u8, 4)
+        }
+        let left = until - os_millis()
+        if left <= 0 || way.poll(s, left, -1) <= 0 { break }
+    }
+    failure("no mapped window before deadline")
+}
+
+fn inspect(s: *way.Server, w: *way.Window, after: i64, width: i64, height: i64, until: i64) -> bool {
+    let id = w.id
+    while w.id == id {
+        if w.pixels != null && w.frame > after && (width == 0 || w.width == width) &&
+           (height == 0 || w.height == height) {
+            var fields = [w.width, w.height, w.x, w.y, w.frame, w.pid, w.dma as i64,
+                          (s.focused == w) as i64, w.fullscreen as i64, w.scale]
+            return send((&fields) as *u8, 80)
+        }
+        let left = until - os_millis()
+        if left <= 0 || way.poll(s, left, -1) <= 0 { return failure("frame deadline expired") }
+    }
+    failure("window closed while waiting for a frame")
+}
+
+fn request(s: *way.Server, arena: *mem.Arena) -> bool {
+    var h = zeroed(Command)
+    if !read_exact((&h) as *u8, size_of(Command)) { return false }
+    let size = h.size as i64
+    if size < 2 || size > way.CLIPBOARD_LIMIT + 64 || h.timeout < 0 { return false }
+    let cmd = mem.alloc(arena, size + 1)
+    if !read_exact(cmd, size) { return false }
+    let start = length(cmd) + 1
+    if start > size { return false }
+    let data = cmd + start
+    let n = size - start
+    let a = h.a as i64
+    let b = h.b as i64
+    let timeout = h.timeout as i64
+    let until = os_millis() + timeout
+    if equal(cmd, "find") { return find(s, data, a, until) }
+    if equal(cmd, "set") { return done(way.set_selection(s, data, n)) }
+    if equal(cmd, "clear") { way.clear_selection(s); return done(true) }
+    if equal(cmd, "get") {
+        while !way.selection_ready(s) {
+            let left = until - os_millis()
+            if left <= 0 || way.poll(s, left, -1) <= 0 { return failure("no selection before deadline") }
+        }
+        let bytes = mem.alloc(arena, way.CLIPBOARD_LIMIT)
+        let count = way.read_selection(s, bytes, way.CLIPBOARD_LIMIT, until - os_millis())
+        if count < 0 { return failure("could not receive selection") }
+        return send(bytes, count)
+    }
+    if equal(cmd, "output") {
+        let count = s.width * s.height * 4
+        let pixels = mem.alloc(arena, count)
+        if !way.render(s, pixels, count) { return failure("composition failed") }
+        return send(pixels, count)
+    }
+    let w = way.window(s, h.window as i64)
+    if w == null { return failure("unknown or closed window") }
+    if equal(cmd, "info") { return inspect(s, w, a, b, h.c as i64, until) }
+    if equal(cmd, "title") { return send(w.title, length(w.title)) }
+    if equal(cmd, "pixels") { return send(w.pixels, w.size) }
+    if equal(cmd, "sync") { return done(way.sync(w, timeout)) }
+    if equal(cmd, "focus") { return done(way.focus(w)) }
+    if equal(cmd, "resize") { return done(way.resize(w, a, b)) }
+    if equal(cmd, "fullscreen") { return done(way.fullscreen(w, a != 0)) }
+    if equal(cmd, "move") { return done(way.move(w, a, b)) }
+    if equal(cmd, "close") { return done(way.request_close(w)) }
+    if s.focused != w { return failure("input requires focus") }
+    if equal(cmd, "blur") { way.blur(s); return done(true) }
+    if equal(cmd, "key") { return done(way.key(s, a, b != 0)) }
+    if equal(cmd, "motion") { return done(way.motion(s, a, b)) }
+    if equal(cmd, "button") { return done(way.button(s, a, b != 0)) }
+    if equal(cmd, "scroll") { return done(way.scroll(s, a, b)) }
+    if equal(cmd, "text") {
+        let id = w.id
+        while !way.text_enabled(w) {
+            let left = until - os_millis()
+            if w.id != id || left <= 0 || way.poll(s, left, -1) <= 0 { return failure("text input is disabled") }
+        }
+        let split = length(data) + 1
+        if split > n || split + length(data + split) != n { return failure("invalid text transaction") }
+        return done(way.text(w, data, data + split, a, b))
+    }
+    failure("unknown request")
+}
+
+fn number(value: *u8) -> i64 {
+    var n = 0
+    var i = 0
+    while value[i] != 0 {
+        if !ascii_digit(value[i]) || n > 8192 { return -1 }
+        n = n * 10 + value[i] as i64 - 48
+        i += 1
+    }
+    n
+}
+
+fn main(argc: i64, argv: **u8) -> i64 {
+    if argc == 2 && equal(argv[1], "--version") { println("jway 0.1.0"); return 0 }
+    let control = argc > 1 && equal(argv[1], "--control")
+    let i = if control { 2 } else { 1 }
+    let dma = argc == i + 4 && equal(argv[i + 3], "--dma")
+    if argc != i + 3 && !dma {
+        println("Usage: jway [--control] /private/wayland-socket WIDTH HEIGHT [--dma]")
+        if argc == 2 && equal(argv[1], "--help") { return 0 }
+        return 2
+    }
+    if control && socket.peer_pid(0) < 1 { put(2, "jway: expected a private control socket\n"); return 2 }
+    var s = zeroed(way.Server)
+    if !way.open(&s, argv[i], number(argv[i + 1]), number(argv[i + 2])) {
+        put(2, "jway: invalid output or unavailable socket\n")
+        return 1
+    }
+    s.dma = dma
+    s.trace = env.get(argv + argc + 1, "JWAY_TRACE") != null
+    let arena = mem.arena()
+    var status = 0
+    if !control || done(true) {
+        while true {
+            let rc = way.poll(&s, -1, if control { 0 } else { -1 })
+            if rc < 0 { status = 1; break }
+            if rc == 2 {
+                mem.reset_arena(arena)
+                if !request(&s, arena) { break }
+            }
+        }
+    }
+    mem.release(arena)
+    way.close(&s)
+    status
+}

@@ -1,0 +1,75 @@
+import libjihoop.numbers { LINUX_NR_MMAP }
+// Optional linux-dmabuf v3. Accept only a single linear XR24 plane that
+// Linux can synchronize and map on the CPU. Clients can fall back to SHM.
+fn sync_dma(fd: i64, flags: i64) -> bool {
+    var value = flags
+    var rc = os_ioctl(fd, 0x40086200, (&value) as *u8) // DMA_BUF_IOCTL_SYNC
+    while rc == -4 || rc == -11 { rc = os_ioctl(fd, 0x40086200, (&value) as *u8) }
+    rc == 0
+}
+
+fn read_dma(b: *Object, target: *u8) -> bool {
+    let address = syscall(LINUX_NR_MMAP, 0, b.size, 1, 1, b.fd, 0)
+    if address < 0 { return false }
+    var ok = sync_dma(b.fd, 1)
+    if ok {
+        let src = (address as *u8) + b.offset
+        let bytes = b.width * 4
+        var y = 0
+        while y < b.height {
+            copy_bytes(target + y * bytes, src + y * b.stride, bytes)
+            y += 1
+        }
+        ok = sync_dma(b.fd, 5)
+    }
+    os_unmap(address as *u8, b.size)
+    ok
+}
+
+fn dma_request(c: *Client, obj: *Object, r: *Request) -> bool {
+    if r.op == 0 && r.n == 0 { return retire(c, r.id) }
+    if obj.kind == DMA {
+        return r.op == 1 && r.n == 1 && create(c, argument(r, 0), PARAMS, obj.version) != null
+    }
+    if obj.generation != 0 { return false }
+    if r.op == 1 && r.n == 5 {
+        if obj.fd >= 0 || argument(r, 0) != 0 { return false }
+        obj.fd = stream.take_fd(&c.link)
+        obj.offset = argument(r, 1)
+        obj.stride = argument(r, 2)
+        obj.dma = argument(r, 3) == 0 && argument(r, 4) == 0
+        return obj.fd >= 0
+    }
+    let immediate = r.op == 3 && obj.version >= 2
+    if !(r.op == 2 && r.n == 4) && !(immediate && r.n == 5) { return false }
+    obj.generation = 1
+    let i = if immediate { 1 } else { 0 }
+    let w = signed(r, i)
+    let h = signed(r, i + 1)
+    let size = obj.offset + (h - 1) * obj.stride + w * 4
+    if !obj.dma || !dimensions(w, h) || argument(r, i + 2) != 0x34325258 || argument(r, i + 3) != 0 ||
+       obj.stride < w * 4 || size > 0x20000000 || os_fd_info(obj.fd).size < size ||
+       !sync_dma(obj.fd, 1) || !sync_dma(obj.fd, 5) {
+        return !immediate && empty(c, r.id, 1)
+    }
+    let address = syscall(LINUX_NR_MMAP, 0, size, 1, 1, obj.fd, 0)
+    if address < 0 { return !immediate && empty(c, r.id, 1) }
+    os_unmap(address as *u8, size)
+    var id = 0
+    if immediate {
+        id = argument(r, 0)
+        if create(c, id, BUFFER, 1) == null { return false }
+    } else { id = server_object(c, BUFFER) }
+    if id == 0 { return false }
+    let b = lookup(c, id)
+    b.dma = true
+    b.fd = obj.fd
+    obj.fd = -1
+    b.offset = obj.offset
+    b.size = size
+    b.stride = obj.stride
+    b.width = w
+    b.height = h
+    b.format = 1
+    immediate || event(c, r.id, 0, [id])
+}

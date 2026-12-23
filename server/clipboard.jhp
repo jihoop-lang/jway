@@ -1,0 +1,148 @@
+// Clipboard selections are versioned. An old offer can never read a new
+// owner's bytes. For two real clients the compositor passes the pipe directly.
+const WRITERS = 8
+struct Transfer { active: bool, fd: i64, data: *u8, size: i64, sent: i64 }
+struct Selection {
+    owner: *Client, source: i64, mime: *u8, generation: i64
+    data: *u8, size: i64, writers: [8]Transfer
+}
+
+fn finish_transfer(t: *Transfer) {
+    if t.active { os_close(t.fd) }
+    t.active = false
+}
+
+fn close_transfers(s: *Server) {
+    var i = 0
+    while i < WRITERS { finish_transfer(&s.selection.writers[i]); i += 1 }
+}
+
+fn transfer_watches(s: *Server, watches: *PollFd) -> i64 {
+    var n = 0
+    var i = 0
+    while i < WRITERS {
+        let t = &s.selection.writers[i]
+        if t.active { watches[n] = poll_fd(t.fd, POLLOUT); n += 1 }
+        i += 1
+    }
+    n
+}
+
+fn flush_transfers(s: *Server) {
+    var i = 0
+    while i < WRITERS {
+        let t = &s.selection.writers[i]
+        while t.active && t.sent < t.size {
+            let n = os_write_pipe(t.fd, t.data + t.sent, t.size - t.sent)
+            if n == -4 { continue }
+            if n == -11 { break }
+            if n <= 0 { finish_transfer(t); break }
+            t.sent += n
+        }
+        if t.active && t.sent == t.size { finish_transfer(t) }
+        i += 1
+    }
+}
+
+fn send_selection(s: *Server, fd: i64) -> bool {
+    let sel = &s.selection
+    if sel.owner != null {
+        let owner = sel.owner
+        begin(owner, sel.source, 1)
+        string(owner, sel.mime)
+        let sent = finish(owner, fd)
+        os_close(fd)
+        return sent
+    }
+    var i = 0
+    while i < WRITERS && sel.writers[i].active { i += 1 }
+    if i == WRITERS || os_nonblocking(fd, true) < 0 { os_close(fd); return false }
+    let t = &sel.writers[i]
+    if t.data == null { t.data = mem.alloc(s.arena, CLIPBOARD_LIMIT) }
+    t.active = true
+    t.fd = fd
+    t.size = sel.size
+    t.sent = 0
+    copy_bytes(t.data, sel.data, t.size)
+    flush_transfers(s)
+    true
+}
+
+fn offer_selection(c: *Client) {
+    if c.device == 0 { return }
+    let sel = &c.server.selection
+    if sel.mime == null { event(c, c.device, 5, [0]); return }
+    let id = server_object(c, OFFER)
+    if id == 0 { c.link.failed = true; return }
+    lookup(c, id).generation = sel.generation
+    event(c, c.device, 0, [id])
+    label(c, id, 0, sel.mime)
+    event(c, c.device, 5, [id])
+}
+
+fn change_selection(s: *Server, owner: *Client, source: i64, mime: *u8) {
+    let sel = &s.selection
+    if sel.owner != null && (sel.owner != owner || sel.source != source) {
+        empty(sel.owner, sel.source, 2) // cancelled
+    }
+    sel.generation += 1
+    sel.owner = owner
+    sel.source = source
+    sel.mime = mime
+    if s.focused != null { offer_selection(s.focused.client) }
+}
+
+fn clipboard_request(c: *Client, obj: *Object, r: *Request) -> bool {
+    let s = c.server
+    let sel = &s.selection
+    if obj.kind == DEVICE_MANAGER {
+        if r.op == 0 && r.n == 1 { return create(c, argument(r, 0), SOURCE, 1) != null }
+        if r.op == 1 && r.n == 2 && is_object(c, argument(r, 1), SEAT) {
+            c.device = argument(r, 0)
+            if create(c, c.device, DEVICE, 1) == null { return false }
+            if s.focused != null && s.focused.client == c { offer_selection(c) }
+            return !c.link.failed
+        }
+    }
+    if obj.kind == SOURCE {
+        if r.op == 0 {
+            let mime = string_arg(r, 0, 0)
+            if mime == null { return false }
+            if equal(mime, "text/plain;charset=utf-8") { obj.mime = "text/plain;charset=utf-8" }
+            if obj.mime == null && equal(mime, "text/plain") { obj.mime = "text/plain" }
+            if obj.mime == null && equal(mime, "UTF8_STRING") { obj.mime = "UTF8_STRING" }
+            return true
+        }
+        if r.op == 1 && r.n == 0 {
+            if sel.owner == c && sel.source == r.id {
+                sel.owner = null
+                clear_selection(s)
+            }
+            return retire(c, r.id)
+        }
+    }
+    if obj.kind == DEVICE && r.op == 1 && r.n == 2 {
+        let id = argument(r, 0)
+        let serial = argument(r, 1)
+        if s.focused == null || s.focused.client != c || !input_serial(c, serial) { return true }
+        if id == 0 { change_selection(s, null, 0, null); return true }
+        if !is_object(c, id, SOURCE) { return false }
+        change_selection(s, c, id, lookup(c, id).mime)
+        return true
+    }
+    if obj.kind == OFFER {
+        if r.op == 0 { return r.n >= 2 }
+        if r.op == 2 && r.n == 0 { return retire(c, r.id) }
+        if r.op == 1 {
+            let mime = string_arg(r, 0, 0)
+            if mime == null { return false }
+            let fd = stream.take_fd(&c.link)
+            if fd < 0 { return false }
+            if obj.generation != sel.generation || sel.mime == null || !equal(mime, sel.mime) ||
+               s.focused == null || s.focused.client != c { os_close(fd); return true }
+            send_selection(s, fd)
+            return true
+        }
+    }
+    false
+}

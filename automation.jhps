@@ -1,0 +1,193 @@
+// Synchronous control over a private socket pair. The Wayland socket is
+// entirely separate and lives for just one session.
+import "@std/testing.jhps" { with_cleanup }
+
+fn word(n) { to_bytes(n, 4, "little", true) }
+
+fn exact(fd, n, deadline) {
+    let chunks = []
+    var left = n
+    while left > 0 {
+        let ms = (deadline - monotonic_ns()) / 1000000
+        assert(ms >= 0, "jway response deadline expired")
+        let part = read_fd(fd, min([65536, left]), ms)
+        assert(part != null && len(part) > 0, "jway control connection closed or timed out")
+        chunks.push(part)
+        left -= len(part)
+    }
+    join(chunks, b"")
+}
+
+fn reply(d, name, timeout) {
+    let deadline = monotonic_ns() + (timeout + 1500) * 1000000
+    let n = int_from_bytes(exact(d.fd, 4, deadline), "little", true)
+    assert(n >= -4096 && n <= 268435456, "invalid jway response size")
+    let data = exact(d.fd, abs(n), deadline)
+    if n < 0 { throw "jway {name}: {data.decode()}" }
+    data
+}
+
+fn call(d, name, id=0, a=0, b=0, c=0, data=b"", timeout=4000) {
+    assert(!d.closed && timeout >= 0 && timeout <= 2147483647)
+    let payload = bytes(name) + b"\0" + data
+    assert(len(payload) <= 262208, "jway payload is too large")
+    let header = join([word(i) for i in [len(payload), id, a, b, c, timeout]], b"")
+    socket_send(d.fd, header + payload)
+    reply(d, name, timeout)
+}
+
+fn stop(d) {
+    d.closed = true
+    for app in d.apps {
+        if app.status == null { app.status = stop_process(app.pid) }
+    }
+    fd_close(d.fd)
+    let status = wait_process(d.pid, 2000)
+    if status == null { stop_process(d.pid) }
+    assert(status == 0, "jway exited with status {status}")
+}
+
+// Allocate a fresh runtime directory and socket on every invocation.
+// The compositor receives one endpoint. Applications inherit neither.
+pub fn session(body: fn, width=1280, height=960, dma=false, executable=null) {
+    let program = if executable == null { env("JWAY", "jway") } else { executable }
+    with_cleanup(fn(defer) {
+        let dir = tempdir("/tmp")
+        let socket = dir + "/display"
+        defer(rmdir, dir)
+        defer(fn() { if exists(socket) { unlink(socket) } })
+        let a, b = socket_pair()
+        let flags = if dma { ["--dma"] } else { [] }
+        let pid = spawn_process([program, "--control", socket, str(width), str(height), ...flags], {"stdin_fd": b})
+        fd_close(b)
+        let d = {"fd":a, "pid":pid, "dir":dir, "socket":socket, "width":width, "height":height,
+                 "closed":false, "apps":[]}
+        defer(stop, d)
+        reply(d, "start", 3000)
+        body(d)
+    })
+}
+
+pub fn environment(d, vars=null) {
+    let e = if vars == null { env() } else { {k:v for k,v in vars.items()} }
+    for name in ["DISPLAY", "XAUTHORITY", "WAYLAND_SOCKET", "SESSION_MANAGER", "XDG_SESSION_ID",
+                 "XMODIFIERS", "GTK_IM_MODULE", "QT_IM_MODULE", "IBUS_ADDRESS", "DBUS_SESSION_BUS_ADDRESS"] {
+        if name in e { e.pop(name) }
+    }
+    e.XDG_RUNTIME_DIR = d.dir
+    e.WAYLAND_DISPLAY = "display"
+    e.JIHOOP_GUI_BACKEND = "wayland"
+    e
+}
+
+pub fn launch(d, argv: list, vars=null, directory=null) {
+    assert(!d.closed)
+    let options = {"env":environment(d, vars)}
+    if directory != null { options.cwd = directory }
+    let app = {"pid":spawn_process(argv, options), "status":null}
+    d.apps.push(app)
+    app
+}
+
+pub fn wait(app, timeout=5000) {
+    if app.status == null { app.status = wait_process(app.pid, timeout) }
+    assert(app.status != null, "process {app.pid} did not exit")
+    app.status
+}
+
+pub fn window(d, title="", app=null, timeout=5000) {
+    let pid = if app == null { 0 } else { app.pid }
+    let id = call(d, "find", a=pid, data=bytes(title), timeout=timeout)
+    {"display":d, "id":int_from_bytes(id, "little")}
+}
+
+pub fn info(w, after=0, width=0, height=0, timeout=4000) {
+    let packet = call(w.display, "info", w.id, after, width, height, timeout=timeout)
+    let fields = [int_from_bytes(packet[i:i+8], "little", true) for i in range(0, 80, 8)]
+    let xsize, ysize, x, y, frame, pid, dma, focused, full, scale = fields
+    {"width":xsize, "height":ysize, "x":x, "y":y, "frame":frame, "pid":pid,
+     "dma":dma != 0, "focused":focused != 0, "fullscreen":full != 0, "scale":scale}
+}
+
+pub fn title(w) { call(w.display, "title", w.id).decode() }
+pub fn sync(w, timeout=4000) { call(w.display, "sync", w.id, timeout=timeout) }
+pub fn focus(w) { call(w.display, "focus", w.id) }
+pub fn blur(w) { call(w.display, "blur", w.id) }
+pub fn move(w, x, y) { call(w.display, "move", w.id, x, y) }
+pub fn resize(w, width, height) {
+    call(w.display, "resize", w.id, width, height)
+    info(w, width=width, height=height)
+}
+pub fn fullscreen(w, enabled) {
+    call(w.display, "fullscreen", w.id, if enabled { 1 } else { 0 })
+}
+pub fn request_close(w) { call(w.display, "close", w.id) }
+pub fn pixels(w) { call(w.display, "pixels", w.id) }
+pub fn output(d) { call(d, "output") }
+pub fn screenshot(d, path) {
+    let frame = output(d)
+    let header = b"BM" + word(54 + len(frame)) + word(0) + word(54) + word(40) +
+        word(d.width) + word(-d.height) + b"\x01\0\x20\0" + word(0) + word(len(frame)) + bytes(16)
+    write_bytes(path, header + frame)
+}
+pub fn clipboard_set(d, value: str) { call(d, "set", data=bytes(value)) }
+pub fn clipboard_get(d, timeout=4000) { call(d, "get", timeout=timeout).decode() }
+pub fn clipboard_clear(d) { call(d, "clear") }
+pub fn text(w, commit="", preedit="", first=-1, last=-1) {
+    assert(!("\0" in commit) && !("\0" in preedit))
+    call(w.display, "text", w.id, first, last, data=bytes(commit) + b"\0" + bytes(preedit))
+}
+
+pub fn raw_key(w, code, down) { call(w.display, "key", w.id, code, if down { 1 } else { 0 }) }
+
+let named = {"Escape":1, "BackSpace":14, "Tab":15, "Return":28, "Ctrl":29, "Shift":42,
+             "Alt":56, "Space":57, "Home":102, "Up":103, "PageUp":104, "Left":105, "Right":106,
+             "End":107, "Down":108, "PageDown":109, "Insert":110, "Delete":111, "Super":125}
+let plain = {}
+let shifted = {}
+for first, keys, upper in [[2, "1234567890-=", "!@#$%^&*()_+"], [16, "qwertyuiop[]", "QWERTYUIOP\x7b\x7d"],
+                            [30, "asdfghjkl;'","ASDFGHJKL:\""], [41, "\x60", "~"], [43, "\\", "|"],
+                            [44, "zxcvbnm,./","ZXCVBNM<>?"], [57, " ", " "]] {
+    for i in range(len(keys)) {
+        plain[keys[i]] = first + i
+        shifted[upper[i]] = first + i
+    }
+}
+fn code(name) {
+    if name in named { return named[name] }
+    if name in plain { return plain[name] }
+    throw "unknown key {name}"
+}
+pub fn key_down(w, name) { raw_key(w, code(name), true) }
+pub fn key_up(w, name) { raw_key(w, code(name), false) }
+pub fn key(w, shortcut) {
+    let codes = [code(name) for name in shortcut.split("+")]
+    for k in codes { raw_key(w, k, true) }
+    for k in codes[::-1] { raw_key(w, k, false) }
+}
+pub fn type_text(w, value: str) {
+    for ch in value {
+        if ch in plain { key_down(w, ch); key_up(w, ch) }
+        else if ch in shifted {
+            key_down(w, "Shift")
+            raw_key(w, shifted[ch], true)
+            raw_key(w, shifted[ch], false)
+            key_up(w, "Shift")
+        } else if ch == "\n" { key(w, "Return") }
+        else if ch == "\t" { key(w, "Tab") }
+        else { text(w, commit=ch) }
+    }
+}
+pub fn motion(w, x, y) { call(w.display, "motion", w.id, x, y) }
+pub fn button(w, name, down) {
+    let codes = {"left":0x110, "right":0x111, "middle":0x112}
+    call(w.display, "button", w.id, codes[name], if down { 1 } else { 0 })
+}
+pub fn click(w, name="left") { button(w, name, true); button(w, name, false) }
+pub fn drag(w, x1, y1, x2, y2, name="left") {
+    motion(w, x1, y1)
+    button(w, name, true)
+    motion(w, x2, y2)
+    button(w, name, false)
+}
+pub fn scroll(w, dy, dx=0) { call(w.display, "scroll", w.id, dx, dy) }

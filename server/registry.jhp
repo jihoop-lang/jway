@@ -1,0 +1,105 @@
+// Global names stay stable for the lifetime of a connection.
+const COMPOSITOR = 1
+const SHM = 2
+const WM = 3
+const OUTPUT = 4
+const SEAT = 5
+const DEVICE_MANAGER = 6
+const TEXT_MANAGER = 7
+const DMA = 8
+
+const DISPLAY = 10
+const REGISTRY = 11
+const CALLBACK = 12
+const SURFACE = 13
+const REGION = 14
+const POOL = 15
+const BUFFER = 16
+const SHELL = 17
+const TOP = 18
+const POINTER = 19
+const KEYBOARD = 20
+const TEXT = 21
+const SOURCE = 22
+const DEVICE = 23
+const OFFER = 24
+const PARAMS = 25
+
+fn interface(kind: i64) -> *u8 {
+    if kind == COMPOSITOR { return "wl_compositor" }
+    if kind == SHM { return "wl_shm" }
+    if kind == WM { return "xdg_wm_base" }
+    if kind == OUTPUT { return "wl_output" }
+    if kind == SEAT { return "wl_seat" }
+    if kind == DEVICE_MANAGER { return "wl_data_device_manager" }
+    if kind == TEXT_MANAGER { return "zwp_text_input_manager_v3" }
+    if kind == DMA { return "zwp_linux_dmabuf_v1" }
+    null
+}
+
+fn version(kind: i64) -> i64 {
+    if kind == COMPOSITOR { return 4 }
+    if kind == SEAT { return 5 }
+    if kind == OUTPUT || kind == DMA { return 3 }
+    1
+}
+
+fn globals(s: *Server) -> i64 { if s.dma { DMA } else { TEXT_MANAGER } }
+
+fn output(c: *Client, id: i64, v: i64) -> bool {
+    let s = c.server
+    c.output = id
+    begin(c, id, 0)
+    word(c, 0)
+    word(c, 0)
+    word(c, s.width * 254 / 960)
+    word(c, s.height * 254 / 960)
+    word(c, 0)
+    string(c, "Jihoop")
+    string(c, "Headless")
+    word(c, 0)
+    finish(c, -1)
+    event(c, id, 1, [3, s.width, s.height, 60000])
+    if v >= 2 { event(c, id, 3, [1]); empty(c, id, 2) }
+    !c.link.failed
+}
+
+fn registry_request(c: *Client, obj: *Object, r: *Request) -> bool {
+    if obj.kind == DISPLAY {
+        if r.n != 1 { return false }
+        let id = argument(r, 0)
+        if r.op == 0 {
+            return create(c, id, CALLBACK, 1) != null && event(c, id, 0, [next_serial(c.server)]) && retire(c, id)
+        }
+        if r.op != 1 || create(c, id, REGISTRY, 1) == null { return false }
+        var k = 1
+        while k <= globals(c.server) {
+            begin(c, id, 0)
+            word(c, k)
+            string(c, interface(k))
+            word(c, version(k))
+            finish(c, -1)
+            k += 1
+        }
+        return !c.link.failed
+    }
+    if r.op != 0 || r.n < 5 { return false }
+    let k = argument(r, 0)
+    let name = string_arg(r, 1, 2)
+    let v = argument(r, r.n - 2)
+    let id = argument(r, r.n - 1)
+    if k < 1 || k > globals(c.server) || name == null || !equal(name, interface(k)) ||
+       v < 1 || v > version(k) || create(c, id, k, v) == null { return false }
+    if k == SHM { event(c, id, 0, [0]); event(c, id, 0, [1]) }
+    if k == OUTPUT { return output(c, id, v) }
+    if k == WM { c.wm = id }
+    if k == SEAT {
+        if v >= 2 { label(c, id, 1, "seat0") }
+        event(c, id, 0, [3])
+    }
+    if k == DMA {
+        if v >= 3 { event(c, id, 1, [0x34325258, 0, 0]) }
+        else { event(c, id, 0, [0x34325258]) }
+    }
+    !c.link.failed
+}

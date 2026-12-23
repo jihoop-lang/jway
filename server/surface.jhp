@@ -1,0 +1,332 @@
+fn dimensions(w: i64, h: i64) -> bool {
+    w > 0 && h > 0 && w <= LIMIT && h <= LIMIT
+}
+
+fn new_surface(c: *Client, id: i64, v: i64) -> bool {
+    let s = c.server
+    var i = 0
+    while i < WINDOWS && s.windows[i].client != null { i += 1 }
+    if i == WINDOWS { return false }
+    let obj = create(c, id, SURFACE, v)
+    if obj == null { return false }
+    let w = s.windows + i
+    if w.title == null { w.title = mem.alloc(s.arena, 4096) }
+    w.title[0] = 0
+    w.client = c
+    w.pid = c.pid
+    w.surface = id
+    w.scale = 1
+    w.id = s.last_window + 1
+    s.last_window = w.id
+    obj.window = w
+    true
+}
+
+fn discard_pixels(w: *Window) {
+    if w.pixels != null { os_unmap(w.pixels, w.size) }
+    w.pixels = null
+    w.size = 0
+}
+
+fn release_window(w: *Window) {
+    let title = w.title
+    discard_pixels(w)
+    *w = zeroed(Window)
+    w.title = title
+}
+
+fn unmap(w: *Window) {
+    let c = w.client
+    if c.server.focused == w { blur(c.server) }
+    if w.pixels != null && c.output != 0 { event(c, w.surface, 1, [c.output]) }
+    discard_pixels(w)
+    w.configured = false
+    w.acknowledged = false
+    w.count = 0
+}
+
+fn configure(w: *Window, width: i64, height: i64) -> bool {
+    if w.top == 0 || w.count == 32 { return false }
+    let c = w.client
+    let n = next_serial(c.server)
+    w.configs[w.count] = n as u32
+    w.count += 1
+    w.configured = true
+    begin(c, w.top, 0)
+    word(c, width)
+    word(c, height)
+    word(c, if w.fullscreen { 8 } else { 4 })
+    word(c, 4) // activated
+    if w.fullscreen { word(c, 2) }
+    finish(c, -1) && event(c, w.shell, 0, [n])
+}
+
+fn acknowledge(w: *Window, serial: i64) -> bool {
+    var i = 0
+    while i < w.count && w.configs[i] as i64 != serial { i += 1 }
+    if i == w.count { return false }
+    let consumed = i + 1
+    w.count -= consumed
+    i = 0
+    while i < w.count { w.configs[i] = w.configs[i + consumed]; i += 1 }
+    w.acknowledged = true
+    true
+}
+
+// The buffer owns its fd independently of the pool. Bound every row
+// against the declared pool even if the backing file is larger.
+fn make_buffer(c: *Client, pool: *Object, r: *Request) -> bool {
+    if r.n != 6 { return false }
+    let offset = signed(r, 1)
+    let w = signed(r, 2)
+    let h = signed(r, 3)
+    let stride = signed(r, 4)
+    let format = argument(r, 5)
+    if offset < 0 || !dimensions(w, h) || stride < w * 4 || format > 1 ||
+       offset + (h - 1) * stride + w * 4 > pool.size { return false }
+    let b = create(c, argument(r, 0), BUFFER, 1)
+    if b == null { return false }
+    b.fd = os_duplicate(pool.fd)
+    b.width = w
+    b.height = h
+    b.offset = offset
+    b.stride = stride
+    b.format = format
+    b.fd >= 0
+}
+
+fn read_rows(b: *Object, data: *u8) -> bool {
+    // pread avoids SIGBUS if a peer truncates a pool during a commit.
+    let row = b.width * 4
+    let unit = if b.stride == row { row * b.height } else { row }
+    var pos = 0
+    while pos < row * b.height {
+        let base = b.offset + (pos / row) * b.stride
+        var copied = 0
+        while copied < unit {
+            let n = os_read_at(b.fd, data + pos + copied, unit - copied, base + copied)
+            if n == -4 { continue }
+            if n <= 0 { return false }
+            copied += n
+        }
+        pos += unit
+    }
+    true
+}
+
+fn present(w: *Window, b: *Object) -> bool {
+    if !w.acknowledged || b.width % w.scale != 0 || b.height % w.scale != 0 { return false }
+    let size = b.width * b.height * 4
+    if w.size != size {
+        discard_pixels(w)
+        let storage = os_map(size)
+        if storage < 0 { return false }
+        w.pixels = storage as *u8
+        w.size = size
+    }
+    if b.dma {
+        if !read_dma(b, w.pixels) { return false }
+    } else if !read_rows(b, w.pixels) { return false }
+    if b.format != 0 {
+        let pixels = w.pixels as *u32
+        var i = 0
+        while i < size / 4 { pixels[i] = pixels[i] | 0xff000000u32; i += 1 }
+    }
+    w.frame += 1
+    w.dma = b.dma
+    w.width = b.width / w.scale
+    w.height = b.height / w.scale
+    true
+}
+
+fn callbacks(w: *Window) -> bool {
+    let c = w.client
+    var i = 2
+    while i < OBJECTS {
+        let obj = c.objects + i
+        if obj.kind == CALLBACK && obj.window == w {
+            if !event(c, i, 0, [os_millis()]) || !retire(c, i) { return false }
+        }
+        i += 1
+    }
+    true
+}
+
+fn commit(w: *Window) -> bool {
+    let c = w.client
+    let s = c.server
+    if w.attached {
+        w.attached = false
+        if w.pending == 0 { unmap(w); return callbacks(w) }
+        if !is_object(c, w.pending, BUFFER) { return false }
+        let buffer = lookup(c, w.pending)
+        let first = w.pixels == null
+        if w.top != 0 {
+            if !present(w, buffer) { return false }
+            if first {
+                s.depth += 1
+                w.z = s.depth
+                if c.output != 0 { event(c, w.surface, 0, [c.output]) }
+                if s.auto_focus { focus(w) }
+            }
+        }
+        if !empty(c, w.pending, 0) { return false }
+        w.pending = 0
+    } else if w.top != 0 && !w.configured {
+        if !configure(w, if w.fullscreen { s.width } else { 0 }, if w.fullscreen { s.height } else { 0 }) { return false }
+    }
+    callbacks(w)
+}
+
+fn wl_surface(c: *Client, obj: *Object, r: *Request) -> bool {
+    let w = obj.window
+    if r.op == 0 && r.n == 0 {
+        if w.shell != 0 { return false }
+        unmap(w)
+        callbacks(w)
+        release_window(w)
+        return retire(c, r.id)
+    }
+    if r.op == 1 && r.n == 3 {
+        let id = argument(r, 0)
+        if id != 0 && !is_object(c, id, BUFFER) { return false }
+        w.attached = true
+        w.pending = id
+        return true
+    }
+    if r.op == 3 && r.n == 1 {
+        let callback = create(c, argument(r, 0), CALLBACK, 1)
+        if callback == null { return false }
+        callback.window = w
+        return true
+    }
+    if (r.op == 4 || r.op == 5) && r.n == 1 {
+        return argument(r, 0) == 0 || is_object(c, argument(r, 0), REGION)
+    }
+    if r.op == 6 && r.n == 0 { return commit(w) }
+    if r.op == 7 && obj.version >= 2 { return r.n == 1 && argument(r, 0) == 0 }
+    if r.op == 8 && obj.version >= 3 && r.n == 1 {
+        let scale = signed(r, 0)
+        if scale < 1 || scale > 8 { return false }
+        w.scale = scale
+        return true
+    }
+    // Full redraws also cover wl_surface.damage and damage_buffer.
+    r.n == 4 && (r.op == 2 || (r.op == 9 && obj.version >= 4))
+}
+
+fn toplevel(c: *Client, w: *Window, r: *Request) -> bool {
+    if r.op == 0 && r.n == 0 { unmap(w); w.top = 0; return retire(c, r.id) }
+    if r.op == 1 { return r.n == 1 && (argument(r, 0) == 0 || is_object(c, argument(r, 0), TOP)) }
+    if r.op == 2 || r.op == 3 {
+        let value = string_arg(r, 0, 0)
+        if value == null { return false }
+        if r.op == 2 {
+            let size = length(value) + 1
+            if size > 4096 { return false }
+            copy_bytes(w.title, value, size)
+        }
+        return true
+    }
+    if r.op == 4 { return r.n == 4 }
+    if r.op == 5 { return r.n == 2 }
+    if r.op == 6 { return r.n == 3 }
+    if r.op == 7 || r.op == 8 {
+        if r.n != 2 || signed(r, 0) < 0 || signed(r, 1) < 0 { return false }
+        if r.op == 8 { w.min_w = signed(r, 0); w.min_h = signed(r, 1) }
+        return true
+    }
+    if r.op == 11 && r.n == 1 { return fullscreen(w, true) }
+    if r.op == 12 && r.n == 0 { return fullscreen(w, false) }
+    // The headless shell has no minimize or maximize policy.
+    r.n == 0 && (r.op == 9 || r.op == 10 || r.op == 13)
+}
+
+fn surface_request(c: *Client, obj: *Object, r: *Request) -> bool {
+    let id = r.id
+    let op = r.op
+    let kind = obj.kind
+    if kind == SURFACE { return wl_surface(c, obj, r) }
+    if kind == COMPOSITOR && r.n == 1 {
+        if op == 0 { return new_surface(c, argument(r, 0), obj.version) }
+        if op == 1 { return create(c, argument(r, 0), REGION, 1) != null }
+    }
+    if kind == REGION {
+        if op == 0 && r.n == 0 { return retire(c, id) }
+        return (op == 1 || op == 2) && r.n == 4
+    }
+    if kind == OUTPUT && op == 0 && obj.version >= 3 && r.n == 0 {
+        if c.output == id { c.output = 0 }
+        return retire(c, id)
+    }
+    if kind == SHM && op == 0 && r.n == 2 {
+        let pool = create(c, argument(r, 0), POOL, 1)
+        if pool == null { return false }
+        pool.fd = stream.take_fd(&c.link)
+        pool.size = signed(r, 1)
+        return pool.fd >= 0 && pool.size > 0 && os_fd_info(pool.fd).size >= pool.size
+    }
+    if kind == POOL {
+        if op == 0 { return make_buffer(c, obj, r) }
+        if op == 1 && r.n == 0 { return retire(c, id) }
+        if op == 2 && r.n == 1 && signed(r, 0) > obj.size {
+            obj.size = signed(r, 0)
+            return os_fd_info(obj.fd).size >= obj.size
+        }
+    }
+    if kind == BUFFER && op == 0 && r.n == 0 { return retire(c, id) }
+    if kind == WM {
+        if op == 0 && r.n == 0 { c.wm = 0; return retire(c, id) }
+        if op == 3 && r.n == 1 { c.pong = argument(r, 0); return true }
+        if op == 2 && r.n == 2 && is_object(c, argument(r, 1), SURFACE) {
+            let w = lookup(c, argument(r, 1)).window
+            let shell = create(c, argument(r, 0), SHELL, 1)
+            if w.shell != 0 || shell == null { return false }
+            w.shell = argument(r, 0)
+            shell.window = w
+            return true
+        }
+    }
+    if kind == SHELL {
+        let w = obj.window
+        if op == 0 && r.n == 0 && w.top == 0 { w.shell = 0; return retire(c, id) }
+        if op == 1 && r.n == 1 {
+            let top = create(c, argument(r, 0), TOP, 1)
+            if w.top != 0 || top == null { return false }
+            w.top = argument(r, 0)
+            top.window = w
+            return true
+        }
+        if op == 3 && r.n == 4 { return signed(r, 2) > 0 && signed(r, 3) > 0 }
+        if op == 4 && r.n == 1 { return acknowledge(w, argument(r, 0)) }
+    }
+    if kind == TOP { return toplevel(c, obj.window, r) }
+    false
+}
+
+fn composite(s: *Server, w: *Window, pixels: *u32) {
+    let source = w.pixels as *u32
+    let left = if w.fullscreen { 0 } else { w.x }
+    let top = if w.fullscreen { 0 } else { w.y }
+    var y = if top < 0 { -top } else { 0 }
+    while y < w.height && top + y < s.height {
+        var x = if left < 0 { -left } else { 0 }
+        while x < w.width && left + x < s.width {
+            let offset = (top + y) * s.width + left + x
+            let color = source[(y * w.width * w.scale + x) * w.scale]
+            let inv = 255 - (color as i64 >> 24)
+            if inv == 0 { pixels[offset] = color }
+            else if inv < 255 {
+                let dst = (pixels + offset) as *u8
+                var shift = 0
+                while shift < 24 {
+                    let v = ((color as i64 >> shift) & 255) + (dst[shift / 8] as i64 * inv + 127) / 255
+                    dst[shift / 8] = (if v > 255 { 255 } else { v }) as u8
+                    shift += 8
+                }
+            }
+            x += 1
+        }
+        y += 1
+    }
+}

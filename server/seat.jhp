@@ -1,0 +1,122 @@
+// The compositor passes the keymap text via a private memfd. Parsing
+// belongs to the client. No desktop settings or physical input devices.
+fn keymap(s: *Server) -> bool {
+    if s.keymap >= 0 { return true }
+    let text = "xkb_keymap { xkb_keycodes { include \"evdev+aliases(qwerty)\" }; xkb_types { include \"complete\" }; xkb_compatibility { include \"complete\" }; xkb_symbols { include \"pc+us+inet(evdev)\" }; };"
+    s.keymap_size = length(text) + 1
+    s.keymap = os_memfd("jway-us")
+    if s.keymap < 0 { return false }
+    if write_all(s.keymap, text, s.keymap_size) { return true }
+    os_close(s.keymap)
+    s.keymap = -1
+    false
+}
+
+fn mods(s: *Server) -> i64 {
+    var mask = 0
+    if s.keys[42] || s.keys[54] { mask += 1 }
+    if s.keys[29] || s.keys[97] { mask += 4 }
+    if s.keys[56] || s.keys[100] { mask += 8 }
+    if s.keys[125] || s.keys[126] { mask += 64 }
+    mask
+}
+
+fn modifiers(c: *Client) -> bool {
+    event(c, c.keyboard, 4, [next_serial(c.server), mods(c.server), 0, 0, 0])
+}
+
+fn keyboard_enter(c: *Client, w: *Window) -> bool {
+    begin(c, c.keyboard, 1)
+    word(c, next_serial(c.server))
+    word(c, w.surface)
+    word(c, 0)
+    var i = 0
+    while i < 256 {
+        if c.server.keys[i] { word(c, i) }
+        i += 1
+    }
+    (c.outgoing as *u32)[4] = (c.used - 20) as u32
+    finish(c, -1) && modifiers(c)
+}
+
+fn pointer_frame(c: *Client) -> bool {
+    lookup(c, c.pointer).version < 5 || empty(c, c.pointer, 5)
+}
+
+fn pointer_enter(c: *Client, w: *Window) -> bool {
+    event(c, c.pointer, 0, [next_serial(c.server), w.surface, 0, 0]) && pointer_frame(c)
+}
+
+fn seat_request(c: *Client, obj: *Object, r: *Request) -> bool {
+    let s = c.server
+    let w = s.focused
+    let active = w != null && w.client == c
+    if obj.kind == SEAT {
+        if r.op == 3 && r.n == 0 && obj.version >= 5 { return retire(c, r.id) }
+        if r.n != 1 { return false }
+        let id = argument(r, 0)
+        if r.op == 0 && create(c, id, POINTER, obj.version) != null {
+            c.pointer = id
+            return !active || pointer_enter(c, w)
+        }
+        if r.op == 1 && create(c, id, KEYBOARD, obj.version) != null {
+            c.keyboard = id
+            if !keymap(s) { return false }
+            begin(c, id, 0)
+            word(c, 1)
+            word(c, s.keymap_size)
+            if !finish(c, s.keymap) { return false }
+            if obj.version >= 4 { event(c, id, 5, [25, 450]) }
+            return !active || keyboard_enter(c, w)
+        }
+    }
+    if obj.kind == POINTER {
+        if r.op == 0 && r.n == 4 { return argument(r, 1) == 0 || is_object(c, argument(r, 1), SURFACE) }
+        if r.op == 1 && r.n == 0 {
+            if c.pointer == r.id { c.pointer = 0 }
+            return retire(c, r.id)
+        }
+    }
+    if obj.kind == KEYBOARD && r.op == 0 && r.n == 0 {
+        if c.keyboard == r.id { c.keyboard = 0 }
+        return retire(c, r.id)
+    }
+    if obj.kind == TEXT_MANAGER {
+        if r.op == 0 && r.n == 0 { return retire(c, r.id) }
+        if r.op != 1 || r.n != 2 || !is_object(c, argument(r, 1), SEAT) || c.text != 0 { return false }
+        c.text = argument(r, 0)
+        c.text_serial = 0
+        return create(c, c.text, TEXT, 1) != null && (!active || event(c, c.text, 0, [w.surface]))
+    }
+    if obj.kind == TEXT {
+        if r.op == 0 && r.n == 0 { c.text = 0; c.enabled = false; c.next_enabled = false; return retire(c, r.id) }
+        if (r.op == 1 || r.op == 2) && r.n == 0 { c.next_enabled = active && r.op == 1; return true }
+        if r.op == 3 { return string_arg(r, 0, 2) != null }
+        if r.op == 4 { return r.n == 1 }
+        if r.op == 5 { return r.n == 2 }
+        if r.op == 6 { return r.n == 4 }
+        if r.op == 7 && r.n == 0 {
+            c.enabled = active && c.next_enabled
+            c.text_serial = (c.text_serial + 1) & 0xffffffff
+            return true
+        }
+    }
+    false
+}
+
+// set_selection can refer to the press even after we sent its release.
+fn remember(c: *Client) {
+    c.last_input = next_serial(c.server)
+    c.serials[c.cursor] = c.last_input as u32
+    c.cursor = (c.cursor + 1) % 32
+}
+
+fn input_serial(c: *Client, serial: i64) -> bool {
+    if serial <= 0 { return false }
+    var i = 0
+    while i < 32 {
+        if c.serials[i] as i64 == serial { return true }
+        i += 1
+    }
+    false
+}

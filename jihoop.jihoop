@@ -1,0 +1,4 @@
+package "jway" {
+    version "0.1.0"
+    entry "examples/headless.jhp"
+}
