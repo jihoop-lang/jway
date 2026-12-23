@@ -63,6 +63,36 @@ group control "Private headless sessions" {
             assert(caught && path != "" && !exists(path))
         `
     }
+    test lifecycle "Keep host settings out of clients, report early exits and reap children after exceptions" {
+        env "SCRIPT" "${script}"
+        script `
+            var client = null
+            var display = null
+            let original = {"WAYLAND_SOCKET":"0", "WAYLAND_DISPLAY":"host", "DISPLAY":":0",
+                            "DBUS_SESSION_BUS_ADDRESS":"host", "XAUTHORITY":"host", "HOME":"private"}
+            let caught = try {
+                way.session(fn(d) {
+                    display = d
+                    let vars = way.environment(d, original)
+                    assert(vars.XDG_RUNTIME_DIR == d.dir && vars.WAYLAND_DISPLAY == "display")
+                    assert(vars.HOME == "private" && original.WAYLAND_DISPLAY == "host")
+                    for key in ["WAYLAND_SOCKET", "DISPLAY", "DBUS_SESSION_BUS_ADDRESS", "XAUTHORITY"] {
+                        assert(!(key in vars) && key in original)
+                    }
+                    let program = env("SCRIPT")
+                    let gone = way.launch(d, [program, "-c", "exit(17)"], original)
+                    assert(way.wait(gone) == 17)
+                    assert(try { way.window(d, app=gone, timeout=2); false } catch e { "status 17" in e.message })
+                    client = way.launch(d, [program, "-c", "sleep_ms(30000)"], original)
+                    throw "done"
+                })
+                false
+            } catch e { e.message == "done" }
+            assert(caught && display.closed && !exists(display.dir))
+            assert(client.status == 143 && way.wait(client) == 143)
+            assert(try { way.environment(display); false } catch e { "closed" in e.message })
+        `
+    }
     test stream "Accept a fragmented sync with no display or external commands" {
         env "PATH" ""
         unset "WAYLAND_DISPLAY"

@@ -22,12 +22,9 @@ fn call(d, name, id=0, a=0, b=0, c=0, data=b"", timeout=4000) {
     reply(d, name, timeout)
 }
 
-fn stop(d) {
+fn stop(d, close_control) {
     d.closed = true
-    for app in d.apps {
-        if app.status == null { app.status = stop_process(app.pid, 500) }
-    }
-    fd_close(d.fd)
+    close_control()
     let status = wait_process(d.pid, 2000)
     if status == null { stop_process(d.pid) }
     assert(status == 0, "jway exited with status {status}")
@@ -44,18 +41,21 @@ pub fn session(body: fn, width=1280, height=960, dma=false, executable=null) {
         defer(rmdir, dir)
         defer(fn() { if exists(socket) { unlink(socket) } })
         let a, b = socket_pair()
+        let close_control = defer(fd_close, a)
+        let release = defer(fd_close, b)
         let flags = if dma { ["--dma"] } else { [] }
         let pid = spawn_process([program, "--control", socket, str(width), str(height), ...flags], {"stdin_fd": b})
-        fd_close(b)
         let d = {"fd":a, "pid":pid, "dir":dir, "socket":socket, "width":width, "height":height,
-                 "closed":false, "apps":[]}
-        defer(stop, d)
+                 "closed":false, "defer":defer}
+        defer(stop, d, close_control)
+        release()
         reply(d, "start", 3000)
         body(d)
     })
 }
 
 pub fn environment(d, vars=null) {
+    assert(!d.closed, "closed display")
     let e = if vars == null { env() } else { {k:v for k,v in vars.items()} }
     for name in ["DISPLAY", "XAUTHORITY", "WAYLAND_SOCKET", "SESSION_MANAGER", "XDG_SESSION_ID",
                  "XMODIFIERS", "GTK_IM_MODULE", "QT_IM_MODULE", "IBUS_ADDRESS", "DBUS_SESSION_BUS_ADDRESS"] {
@@ -72,7 +72,10 @@ pub fn launch(d, argv: list, vars=null, directory=null) {
     let options = {"env":environment(d, vars)}
     if directory != null { options.cwd = directory }
     let app = {"pid":spawn_process(argv, options), "status":null}
-    d.apps.push(app)
+    // A failed client cleanup must not prevent reaping other clients or
+    // shutting down the compositor.
+    let defer = d.defer
+    defer(fn() { if app.status == null { app.status = stop_process(app.pid, 500) } })
     app
 }
 
@@ -83,8 +86,15 @@ pub fn wait(app, timeout=5000) {
 }
 
 pub fn window(d, title="", app=null, timeout=5000) {
+    assert(!("\0" in title), "invalid window title")
     let pid = if app == null { 0 } else { app.pid }
-    let id = call(d, "find", a=pid, data=bytes(title), timeout=timeout)
+    let id = try { call(d, "find", a=pid, data=bytes(title), timeout=timeout) } catch err {
+        if app != null && "status" in app {
+            if app.status == null { app.status = wait_process(pid, 0) }
+            if app.status != null { throw "client {pid} exited with status {app.status} before mapping {title}" }
+        }
+        throw err.message
+    }
     {"display":d, "id":int_from_bytes(id, "little")}
 }
 
