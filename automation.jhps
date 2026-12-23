@@ -1,28 +1,14 @@
 // Synchronous control over a private socket pair. The Wayland socket is
 // entirely separate and lives for just one session.
 import "@std/testing.jhps" { with_cleanup }
+import "@std/io.jhps" { read_exact }
 
 fn word(n) { to_bytes(n, 4, "little", true) }
 
-fn exact(fd, n, deadline) {
-    let chunks = []
-    var left = n
-    while left > 0 {
-        let ms = (deadline - monotonic_ns()) / 1000000
-        assert(ms >= 0, "jway response deadline expired")
-        let part = read_fd(fd, min([65536, left]), ms)
-        assert(part != null && len(part) > 0, "jway control connection closed or timed out")
-        chunks.push(part)
-        left -= len(part)
-    }
-    join(chunks, b"")
-}
-
 fn reply(d, name, timeout) {
-    let deadline = monotonic_ns() + (timeout + 1500) * 1000000
-    let n = int_from_bytes(exact(d.fd, 4, deadline), "little", true)
+    let n = int_from_bytes(read_exact(d.fd, 4, min([timeout + 1500, 2147483647])), "little", true)
     assert(n >= -4096 && n <= 268435456, "invalid jway response size")
-    let data = exact(d.fd, abs(n), deadline)
+    let data = read_exact(d.fd, abs(n), 4000)
     if n < 0 { throw "jway {name}: {data.decode()}" }
     data
 }
@@ -39,7 +25,7 @@ fn call(d, name, id=0, a=0, b=0, c=0, data=b"", timeout=4000) {
 fn stop(d) {
     d.closed = true
     for app in d.apps {
-        if app.status == null { app.status = stop_process(app.pid) }
+        if app.status == null { app.status = stop_process(app.pid, 500) }
     }
     fd_close(d.fd)
     let status = wait_process(d.pid, 2000)
@@ -124,6 +110,21 @@ pub fn fullscreen(w, enabled) {
 }
 pub fn request_close(w) { call(w.display, "close", w.id) }
 pub fn pixels(w) { call(w.display, "pixels", w.id) }
+
+// A pong only means the client dispatched the ping. Rendering can still
+// be queued. Test the visible result and wait for commits between checks.
+pub fn wait_pixels(w, matches: fn, after=0, timeout=4000) {
+    let until = monotonic_ns() + timeout * 1000000
+    var last = after
+    while true {
+        let ms = (until - monotonic_ns()) / 1000000
+        assert(ms >= 0, "pixel deadline expired after frame {last}")
+        last = info(w, after=last, timeout=ms).frame
+        let image = pixels(w)
+        if matches(image) { return image }
+    }
+}
+
 pub fn output(d) { call(d, "output") }
 pub fn screenshot(d, path) {
     let frame = output(d)
