@@ -10,6 +10,10 @@ wlroots, GPU or desktop session.
 
 ## Try it
 
+`jpm install jway` installs the headless compositor from a matching GitHub
+release or builds it with jbuild. Install it separately when you need a
+Wayland server. Programs such as jterm only use it for display tests.
+
 Run these commands at the workspace root with the current sibling
 `jihoop`, `jihoop-script` and `jbuild` checkouts built. The [GUI example](examples/hello.jhps)
 also needs the sibling `gui` checkout and a working Vulkan driver.

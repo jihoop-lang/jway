@@ -10,6 +10,10 @@ GPU, 데스크톱 세션은 필요하지 않습니다.
 
 ## 실행해 보기
 
+`jpm install jway`는 GitHub 릴리스에서 헤드리스 컴포지터를 받거나
+jbuild로 빌드합니다. Wayland 서버가 필요할 때 따로 설치하세요.
+jterm 같은 프로그램은 화면 테스트에서만 jway를 사용합니다.
+
 이웃한 `jihoop`, `jihoop-script`, `jbuild` 저장소의 현재 코드를 빌드한 뒤
 작업 공간 루트에서 다음 명령을 실행하세요. [GUI 예제](examples/hello.jhps)에는
 이웃한 `gui` 저장소와 Vulkan 드라이버도 필요합니다. 공유 메모리 경로에서는
