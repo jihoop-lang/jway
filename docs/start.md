@@ -2,6 +2,8 @@
 
 Use sibling Jihoop, Jihoop Script, jbuild, gui and jway checkouts. Build the toolchain first and fetch the locked gui dependencies. This sample client needs Vulkan. Run from their parent directory.
 
+## Inspect the output
+
 ```sh
 export PATH="$PWD/jbuild/out:$PWD/jihoop-script/out:$PWD/jihoop/out:$PATH"
 jbuild -C jway build
@@ -12,5 +14,7 @@ jihoop-script run --offline jway/examples/hello.jhps -- "$PWD/gui/out/hello" jwa
 ```
 
 Open `jway/out/hello.bmp`. The 960 × 640 image shows the output after changing theme, resizing and dragging the window. Keep automated input inside this private session.
+
+![Full display after moving the example window](@/hello.png)
 
 [Troubleshooting](troubleshooting.md)

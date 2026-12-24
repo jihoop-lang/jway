@@ -1,0 +1,25 @@
+# Wayland 서버 내장하기
+
+Jihoop에서 `import jway as way`로 불러옵니다. `way.Server`를 0으로 초기화하고
+`way.open(&server, path, width, height)`를 호출하세요. 경로는 전용 디렉터리의
+사용하지 않는 절대 경로로 지정합니다. 직접 소켓을 넘길 때는 `null`로 열고
+`way.attach(&server, fd)`로 연결합니다. 성공하면 연결된 유닉스 소켓의 소유권이
+서버에 넘어갑니다. [외부 패키지 예제](../../tests/consumer.jhp)를 참고하세요.
+
+## 이벤트 처리와 화면 합성, 종료
+
+- 한 스레드에서 `way.poll(&server, timeout_ms, extra_fd)`를 호출합니다.
+  −1은 무한 대기 또는 추가 디스크립터 없음입니다. 반환값 2는 호출자 입력,
+  1은 서버 작업, 0은 시간 초과, −1은 서버 오류입니다.
+- 기본적으로 새 최상위 창에 포커스가 갑니다. 직접 선택하려면
+  `server.auto_focus`를 `false`로 설정하세요. `way.find`는 화면에 나타난
+  창을 반환합니다. 이벤트를 처리하는 동안 클라이언트가 창을 닫거나 같은
+  슬롯을 다시 쓸 수 있으므로 `id`를 보관하고 `way.window`로 다시 찾으세요.
+- `way.render`는 창을 쌓인 순서대로 합성하고 화면 영역으로 잘라
+  `width * height * 4`바이트를 씁니다. 클라이언트 버퍼를 반환한 뒤에도
+  창마다 독립된 프레임을 보관합니다. `way.close`가 프레임, 디스크립터와
+  수신 소켓을 정리합니다.
+- [헤드리스 드라이버](../../examples/driver.jhp)는 창 관리와 제어 루프의 예입니다.
+  `out/jway /absolute/private/socket WIDTH HEIGHT`로 입력 제어기 없이
+  서버를 실행할 수 있습니다. `--control`을 쓰려면 표준 입력으로 로컬 소켓을
+  상속해야 합니다. `JWAY_TRACE=1`을 설정하면 들어오는 요청을 기록합니다.
