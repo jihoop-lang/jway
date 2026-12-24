@@ -23,8 +23,11 @@ way.session(fn(d) {
 Each `session` creates a private runtime directory and passes a separate
 control socket to the compositor. Clients see only the Wayland socket.
 `launch` takes an argument list and optional `vars` and `directory`.
-It replaces the display variables and clears inherited desktop and input
-method connections. Set a temporary `HOME` in `vars` when testing apps that
+It sets `XDG_RUNTIME_DIR` and `WAYLAND_DISPLAY` for the private socket and
+clears inherited desktop and input method connections. Since 0.1.1,
+`launch` leaves `JIHOOP_GUI_BACKEND` unchanged. An explicit value in
+`vars` reaches the client. If the variable is missing, it stays unset.
+Set a temporary `HOME` in `vars` when testing apps that
 write configuration. Return from the callback to close the display, reap
 remaining direct children and remove the socket. Exceptions also run cleanup.
 

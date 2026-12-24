@@ -1,4 +1,8 @@
 group cli "Private compositor startup" {
+    test version "Report the package version without starting a display" {
+        run "--version" stdout "jway 0.1.1\n" stderr ""
+        script `assert('version "0.1.1"' in read_text("jihoop.jihoop"))`
+    }
     test help "Show the socket and output arguments" { run "--help" contains "/private/wayland-socket" }
     test invalid "Refuse an invalid size before listening" {
         run "${tmp}/bad" "0" "80" status 1 diagnostic "invalid output"
@@ -61,6 +65,21 @@ group control "Private headless sessions" {
                 false
             } catch e { e.message == "cleanup" }
             assert(caught && path != "" && !exists(path))
+        `
+    }
+    test launch "Let clients connect to the private display and keep their own backend choice" {
+        env "SCRIPT" "${script}"
+        env "WAYLAND_DISPLAY" "inherited"
+        env "WAYLAND_SOCKET" "0"
+        env "DISPLAY" ":99"
+        unset "JIHOOP_GUI_BACKEND"
+        script `
+            way.session(fn(d) {
+                let command = [env("SCRIPT"), "testing/launch.jhps", d.socket]
+                assert(way.wait(way.launch(d, command)) == 0)
+                let vars = {"JIHOOP_GUI_BACKEND": "custom"}
+                assert(way.wait(way.launch(d, command + ["custom"], vars)) == 0)
+            })
         `
     }
     test lifecycle "Keep host settings out of clients, report early exits and reap children after exceptions" {

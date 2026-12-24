@@ -140,7 +140,7 @@ fn number(value: *u8) -> i64 {
 }
 
 fn drive(argc: i64, argv: **u8, importer: *way.Importer) -> i64 {
-    if argc == 2 && equal(argv[1], "--version") { println("jway 0.1.0"); return 0 }
+    if argc == 2 && equal(argv[1], "--version") { println("jway 0.1.1"); return 0 }
     let control = argc > 1 && equal(argv[1], "--control")
     let i = if control { 2 } else { 1 }
     let dma = argc == i + 4 && equal(argv[i + 3], "--dma")

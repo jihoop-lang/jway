@@ -1,4 +1,4 @@
-# jway
+# jway 0.1.1
 
 [사용 설명서](https://jihoop-lang.github.io/jway/ko/) · [English](README.md) · [Jihoop API](mod.jhp) · [Script API](automation.jhps) · [Apache-2.0](LICENSE)
 
@@ -13,6 +13,7 @@ GPU, 데스크톱 세션은 필요하지 않습니다.
 `jpm install jway`는 GitHub 릴리스에서 헤드리스 컴포지터를 받거나
 jbuild로 빌드합니다. Wayland 서버가 필요할 때 따로 설치하세요.
 jterm 같은 프로그램은 화면 테스트에서만 jway를 사용합니다.
+`jway --version`으로 설치한 컴포지터의 버전을 확인하세요.
 
 이웃한 `jihoop`, `jihoop-script`, `jbuild` 저장소의 현재 코드를 빌드한 뒤
 작업 공간 루트에서 다음 명령을 실행하세요. [GUI 예제](examples/hello.jhps)에는
@@ -24,6 +25,7 @@ export PATH="$PWD/jbuild/out:$PWD/jihoop-script/out:$PWD/jihoop/out:$PATH"
 jbuild -C jway build
 jbuild -C gui build
 export JWAY="$PWD/jway/out/jway"
+"$JWAY" --version
 export JIHOOP_GUI_ASSETS="$PWD/gui/assets"
 jihoop-script run --offline jway/examples/hello.jhps -- "$PWD/gui/out/hello" jway/out/hello.bmp
 ```
@@ -55,8 +57,10 @@ way.session(fn(d) {
 
 `session`은 전용 런타임 디렉터리를 만들고 컴포지터에 별도 제어 소켓을
 전달합니다. 클라이언트에는 Wayland 소켓만 보입니다. `launch`에는 인자
-목록을 넘기고 필요하면 `vars`와 `directory`를 지정할 수 있습니다. 화면
-환경 변수를 교체하고 상속된 데스크톱과 입력기 연결 설정을 지웁니다.
+목록을 넘기고 필요하면 `vars`와 `directory`를 지정할 수 있습니다. 전용 소켓에
+맞게 `XDG_RUNTIME_DIR`과 `WAYLAND_DISPLAY`를 설정하고 상속된 데스크톱과
+입력기 연결 설정을 지웁니다. 0.1.1부터는 `launch`가 `JIHOOP_GUI_BACKEND`를
+그대로 두므로 클라이언트가 백엔드를 직접 선택할 수 있습니다.
 설정 파일을 쓰는 앱에는 `vars`로 임시 `HOME`을 지정하세요. 콜백에서
 반환하거나 예외가 나면 화면을 닫고 남은 직계 자식 프로세스를 회수하며
 소켓을 지웁니다.
@@ -112,6 +116,7 @@ Jihoop에서 `import jway as way`로 불러옵니다. `way.Server`를 0으로 �
 
 ```sh
 jbuild -C jway test --groups
+jbuild -C jway test cli/version control/launch package/linux
 jbuild -C jway test --show protocol/drag
 jbuild -C jway test protocol/pixels protocol/isolation protocol/scale
 jbuild -C jway test control/stream control/isolation package/library

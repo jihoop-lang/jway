@@ -1,4 +1,4 @@
-# jway
+# jway 0.1.1
 
 [Manual](https://jihoop-lang.github.io/jway/) · [한국어](README.ko.md) · [Jihoop API](mod.jhp) · [Script API](automation.jhps) · [Apache-2.0](LICENSE)
 
@@ -13,6 +13,7 @@ wlroots, GPU or desktop session.
 `jpm install jway` installs the headless compositor from a matching GitHub
 release or builds it with jbuild. Install it separately when you need a
 Wayland server. Programs such as jterm only use it for display tests.
+Run `jway --version` to check the installed compositor.
 
 Run these commands at the workspace root with the current sibling
 `jihoop`, `jihoop-script` and `jbuild` checkouts built. The [GUI example](examples/hello.jhps)
@@ -24,6 +25,7 @@ export PATH="$PWD/jbuild/out:$PWD/jihoop-script/out:$PWD/jihoop/out:$PATH"
 jbuild -C jway build
 jbuild -C gui build
 export JWAY="$PWD/jway/out/jway"
+"$JWAY" --version
 export JIHOOP_GUI_ASSETS="$PWD/gui/assets"
 jihoop-script run --offline jway/examples/hello.jhps -- "$PWD/gui/out/hello" jway/out/hello.bmp
 ```
@@ -56,8 +58,10 @@ way.session(fn(d) {
 Each `session` creates a private runtime directory and passes a separate
 control socket to the compositor. Clients see only the Wayland socket.
 `launch` takes an argument list and optional `vars` and `directory`.
-It replaces the display variables and clears inherited desktop and input
-method connections. Set a temporary `HOME` in `vars` when testing apps that
+It sets `XDG_RUNTIME_DIR` and `WAYLAND_DISPLAY` for the private socket and
+clears inherited desktop and input method connections. Since 0.1.1,
+`launch` leaves `JIHOOP_GUI_BACKEND` unchanged. Clients can choose their
+own backend. Set a temporary `HOME` in `vars` when testing apps that
 write configuration. Return from the callback to close the display, reap
 remaining direct children and remove the socket. Exceptions also run cleanup.
 
@@ -112,6 +116,7 @@ clients connect. Keep its context alive until the server closes.
 
 ```sh
 jbuild -C jway test --groups
+jbuild -C jway test cli/version control/launch package/linux
 jbuild -C jway test --show protocol/drag
 jbuild -C jway test protocol/pixels protocol/isolation protocol/scale
 jbuild -C jway test control/stream control/isolation package/library

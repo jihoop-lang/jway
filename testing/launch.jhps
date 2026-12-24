@@ -1,0 +1,8 @@
+// Verify the environment seen by a real child before connecting.
+let vars = env()
+let socket = vars.XDG_RUNTIME_DIR + "/" + vars.WAYLAND_DISPLAY
+assert(socket == args[0])
+assert(!("DISPLAY" in vars) && !("WAYLAND_SOCKET" in vars))
+if len(args) == 1 { assert(!("JIHOOP_GUI_BACKEND" in vars)) }
+else { assert(vars.JIHOOP_GUI_BACKEND == args[1]) }
+fd_close(unix_connect(socket))
