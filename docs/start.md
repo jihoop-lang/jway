@@ -1,0 +1,16 @@
+# Capture a private Wayland display
+
+Use sibling Jihoop, Jihoop Script, jbuild, gui and jway checkouts. Build the toolchain first and fetch the locked gui dependencies. This sample client needs Vulkan. Run from their parent directory.
+
+```sh
+export PATH="$PWD/jbuild/out:$PWD/jihoop-script/out:$PWD/jihoop/out:$PATH"
+jbuild -C jway build
+jbuild -C gui build
+export JWAY="$PWD/jway/out/jway"
+export JIHOOP_GUI_ASSETS="$PWD/gui/assets"
+jihoop-script run --offline jway/examples/hello.jhps -- "$PWD/gui/out/hello" jway/out/hello.bmp
+```
+
+Open `jway/out/hello.bmp`. The 960 × 640 image shows the output after changing theme, resizing and dragging the window. Keep automated input inside this private session.
+
+[Troubleshooting](troubleshooting.md)
