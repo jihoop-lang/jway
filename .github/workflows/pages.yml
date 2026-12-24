@@ -14,4 +14,4 @@ permissions:
 
 jobs:
   manual:
-    uses: jihoop-lang/folio/.github/workflows/pages.yml@51fedaa89d2666896a5a047d5c48de7a6ae2d07b
+    uses: jihoop-lang/folio/.github/workflows/pages.yml@95bc85d5b7b4deb5b82755b886fa41f9d9fc2953 # Folio 0.2.0
