@@ -193,7 +193,7 @@ fn drive(argc: i64, argv: **u8, imports: *Imports, renderer: *Renderer) -> i64 {
             println("Usage: jway-vulkan [--control] /private/wayland-socket WIDTH HEIGHT [--dma|--zero-copy]")
             println("       jway-vulkan --nested /private/wayland-socket WIDTH HEIGHT [--dma|--zero-copy]")
             println("       jway-vulkan --device [DRM_NODE]")
-            println("       jway-vulkan --outputs CARD")
+            println("       jway-vulkan (--outputs CARD|--outputs-fd FD)")
             println("       jway-vulkan (--kms CARD|--kms-fd FD) CONNECTOR_ID /private/wayland-socket")
             println("                   [--input /dev/input/eventN]... [--dma|--zero-copy]")
         } else { println("Usage: jway [--control] /private/wayland-socket WIDTH HEIGHT [--dma]") }

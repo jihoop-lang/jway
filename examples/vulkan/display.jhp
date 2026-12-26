@@ -22,9 +22,10 @@ fn kms_error(d: *kms.Display) -> i64 {
     1
 }
 
-fn outputs(path: *u8) -> i64 {
+fn outputs(node: *u8, by_fd: bool) -> i64 {
     var d = zeroed(kms.Display)
-    if !kms.probe(&d, path) { return kms_error(&d) }
+    let ok = if by_fd { kms.probe_fd(&d, identifier(node)) } else { kms.probe(&d, node) }
+    if !ok { return kms_error(&d) }
     var i = 0
     while i < d.count {
         let c = &d.connectors[i]
@@ -59,6 +60,11 @@ fn identifier(str: *u8) -> i64 {
         i += 1
     }
     n
+}
+
+fn valid_descriptor(str: *u8) -> bool {
+    let fd = identifier(str)
+    fd >= 0 && fd <= 0x7fffffff
 }
 
 // Block before the Vulkan driver starts worker threads. Consume termination
@@ -279,7 +285,7 @@ fn monitor(out: *Output, argc: i64, argv: **u8) -> i64 {
     let by_fd = equal(argv[1], "--kms-fd")
     let id = identifier(argv[3])
     if id < 0 || argv[4][0] != '/' || (!by_fd && argv[2][0] != '/') ||
-       (by_fd && (identifier(argv[2]) < 0 || identifier(argv[2]) > 0x7fffffff)) { return monitor_usage() }
+       (by_fd && !valid_descriptor(argv[2])) { return monitor_usage() }
     var i = 5
     while i < argc {
         if equal(argv[i], "--dma") && !m.dma && !m.zero_copy { m.dma = true }

@@ -24,11 +24,19 @@ pub fn display(flags) {
     }
     let before = outputs()
     assert("Virtual-" in before && !exists(socket))
+    // The shell only redirects a descriptor. All program arguments stay
+    // separate, including paths containing whitespace.
+    let inherited = run_checked(["bash", "-c", 'exec "$@" 7<"$JWAY_KMS_VIRTUAL"', "bash",
+                                binary, "--outputs-fd", "7"], {"timeout_ms":5000})
+    assert(inherited.stdout == before)
     let result = with_cleanup(fn(defer) {
         let reader, writer = socket_pair()
         defer(fd_close, reader)
         let release = defer(fd_close, writer)
-        let command = [binary, "--kms", card, "0", socket, ...flags]
+        let command = if "--zero-copy" in flags {
+            ["bash", "-c", 'exec "$@" 7<>"$JWAY_KMS_VIRTUAL"', "bash",
+             binary, "--kms-fd", "7", "0", socket, ...flags]
+        } else { [binary, "--kms", card, "0", socket, ...flags] }
         let vars = env()
         vars.JWAY_TRACE = "1"
         let server = spawn_process(command, {"stderr_fd":writer, "env":vars})

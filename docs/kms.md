@@ -14,9 +14,9 @@ displayed. A separate observer read the result for this screenshot.
 ## Find the connector
 
 Follow the [Vulkan build instructions](vulkan.md) at the workspace root.
-Use a primary node such as `/dev/dri/card1`. These commands read the
-cached connector and mode information and select a Vulkan device without
-changing the display.
+Use a primary node such as `/dev/dri/card1`. These commands query the
+cached connector and mode information and select a Vulkan device. Neither
+requests a modeset.
 
 ```sh
 jway/out/jway-vulkan --outputs /dev/dri/card1
@@ -27,8 +27,15 @@ For a line such as `474 HDMI-A-1 connected 2560x1440@60 active`, the connector
 ID is `474`. IDs can change. An initial `unknown` status is possible before
 the first mode probe. A render node such as `renderD128` cannot set modes.
 
-`--device` with a DRM node prints the Vulkan device the compositor would
-select on that card. KMS prefers the GPU connected to the output, even
+If a launcher passes an open card or lease as descriptor 7, use
+`jway/out/jway-vulkan --outputs-fd 7` to list the connectors it can access.
+This borrows a duplicate. With `--outputs CARD` jway opens the card
+read-only. On an otherwise unused card, Linux can activate its framebuffer
+console when the last DRM file is closed, even after a read-only open.
+Keeping the launcher's descriptor open avoids that transition.
+
+`--device` with a DRM node uses `O_PATH` to read its device numbers without
+opening a DRM file. KMS prefers the GPU connected to the output, even
 when another GPU would normally rank higher. If a matching device is
 unavailable, for example with VKMS, the usual Vulkan selection applies.
 The atomic framebuffer tests still have to pass.
@@ -117,7 +124,8 @@ Wayland socket to a second Vulkan device and checks them on a third device.
 
 The following optional tests **perform modesets**. Run them only in an
 isolated guest on a dedicated virtual card. They check the driver before
-proceeding. The last test needs Vulkan DMA-BUF import and scanout support.
+proceeding. The two window tests use Bash to pass a DRM descriptor. The
+last test needs Vulkan DMA-BUF import and scanout support.
 
 ```sh
 export JWAY_KMS_VIRTUAL=/dev/dri/card0

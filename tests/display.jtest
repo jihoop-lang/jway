@@ -11,7 +11,7 @@ group kms_display "Direct Vulkan output in an isolated Linux guest" optional {
 }
 
 group kms_dmabuf "Vulkan DMA-BUF input and scanout in a compatible Linux guest" optional {
-    test window "Import Wayland DMA-BUFs and scan out both Vulkan targets without a readback" {
+    test window "Use a borrowed DRM descriptor to present imported DMA-BUFs without a readback" {
         use virtual_display
         unset "JIHOOP_GUI_SHM"
         script `

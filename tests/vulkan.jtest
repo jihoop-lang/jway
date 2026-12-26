@@ -31,6 +31,8 @@ group vulkan "Vulkan composition in a private session or a nested window" option
         exec "out/jway-vulkan" "--device" "/dev/null" status 1 diagnostic "cannot identify DRM node"
         exec "out/jway-vulkan" "--device" "a" "b" status 2 diagnostic "Usage:"
         exec "out/jway-vulkan" "--outputs" "/dev/null" status 1 diagnostic "cannot query KMS resources"
+        exec "out/jway-vulkan" "--outputs-fd" "invalid" status 2 diagnostic "Usage:"
+        exec "out/jway-vulkan" "--outputs-fd" "2147483647" status 1 diagnostic "cannot open DRM card or duplicate its descriptor"
         exec "out/jway-vulkan" "--kms" "/dev/null" "0" "${tmp}/socket" status 1 diagnostic "DRM master"
         exec "out/jway-vulkan" "--kms-fd" "9999999999" "0" "${tmp}/socket" status 2 diagnostic "Usage:"
         exec "out/jway-vulkan" "--kms" "/dev/null" "1" "${tmp}/socket" "--input" "event0" status 2 diagnostic "Usage:"

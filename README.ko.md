@@ -65,8 +65,9 @@ Wayland 데스크톱에서는 위 빌드를 마친 뒤 [실행 스크립트](exa
 
 ## 모니터에 직접 출력하기
 
-`jway/out/jway-vulkan --outputs /dev/dri/card1`로 화면을 바꾸지 않고 커넥터를
-조회합니다. `--device /dev/dri/card1`로 해당 카드에서 선택할 Vulkan 장치를
+`jway/out/jway-vulkan --outputs /dev/dri/card1`은 모드 변경을 요청하지 않고
+커널이 보관한 커넥터 목록을 조회합니다. 실행기가 열어 둔 카드나 리스는
+`--outputs-fd 7`로 조회하세요. `--device /dev/dri/card1`로 해당 카드에서 선택할 Vulkan 장치를
 확인합니다. 전용 카드나 DRM 리스에서 `--kms` 또는 `--kms-fd`를 사용하고
 `--input`으로 키보드와 마우스를 지정하세요. 권한과 실행, 종료 방법은
 [KMS 안내서](docs/ko/kms.md)를 참고하세요.
