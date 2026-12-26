@@ -39,7 +39,14 @@ fn readback(context: *u8, s: *way.Server) -> *u8 {
 
 fn main(argc: i64, argv: **u8) -> i64 {
     var out = zeroed(Output)
-    if argc == 2 && equal(argv[1], "--device") {
+    if argc > 1 && equal(argv[1], "--device") {
+        if argc > 3 { put(2, "Usage: jway-vulkan --device [DRM_NODE]\n"); return 2 }
+        if argc == 3 {
+            let fd = os_open_flags(argv[2], 0x80900, 0)
+            let ok = ui.prefer_drm(&out.window, fd)
+            if fd >= 0 { os_close(fd) }
+            if !ok { return startup_error(false, "cannot identify DRM node") }
+        }
         if !ui.offscreen(&out.window, 1, 1) { put(2, "jway: cannot open Vulkan output\n"); return 1 }
         println(ui.device(&out.window))
         ui.close(&out.window)

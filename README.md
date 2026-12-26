@@ -65,7 +65,8 @@ and [nested event loop](examples/vulkan/nested.jhp).
 ## Drive a monitor
 
 `jway/out/jway-vulkan --outputs /dev/dri/card1` lists connectors without
-changing a mode. On a dedicated card or DRM lease, use `--kms` or
+changing a mode. `--device /dev/dri/card1` reports the preferred Vulkan
+device for the card. On a dedicated card or DRM lease, use `--kms` or
 `--kms-fd` and supply keyboard and mouse devices with `--input`.
 Follow the [KMS guide](docs/kms.md) for permissions, setup and shutdown.
 

@@ -19,11 +19,18 @@ Linux 가상 모니터에서 캡처한 화면입니다. 두 클라이언트 모�
 
 ```sh
 jway/out/jway-vulkan --outputs /dev/dri/card1
+jway/out/jway-vulkan --device /dev/dri/card1
 ```
 
 `474 HDMI-A-1 connected 2560x1440@60 active`가 표시됐다면 커넥터 ID는
 `474`입니다. ID는 바뀔 수 있습니다. 아직 모드를 탐색하지 않았다면 상태가
 `unknown`일 수 있습니다. `renderD128` 같은 렌더 노드로는 모드를 바꿀 수 없습니다.
+
+`--device`에 DRM 노드를 넘기면 해당 카드에서 컴포지터가 선택할 Vulkan
+장치를 표시합니다. KMS는 다른 GPU의 기본 우선순위가 높아도 출력에
+연결된 GPU를 먼저 선택합니다. VKMS처럼 일치하는 장치가 없으면 기본
+Vulkan 선택 방식을 따릅니다. 어느 경우든 프레임버퍼가 원자적 설정 검사를
+통과해야 합니다.
 
 ## 세션 시작하기
 

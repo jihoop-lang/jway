@@ -14,16 +14,24 @@ displayed. A separate observer read the result for this screenshot.
 ## Find the connector
 
 Follow the [Vulkan build instructions](vulkan.md) at the workspace root.
-Use a primary node such as `/dev/dri/card1`. The command below reads the
-kernel's cached connector and mode information without changing the display.
+Use a primary node such as `/dev/dri/card1`. These commands read the
+cached connector and mode information and select a Vulkan device without
+changing the display.
 
 ```sh
 jway/out/jway-vulkan --outputs /dev/dri/card1
+jway/out/jway-vulkan --device /dev/dri/card1
 ```
 
 For a line such as `474 HDMI-A-1 connected 2560x1440@60 active`, the connector
 ID is `474`. IDs can change. An initial `unknown` status is possible before
 the first mode probe. A render node such as `renderD128` cannot set modes.
+
+`--device` with a DRM node prints the Vulkan device the compositor would
+select on that card. KMS prefers the GPU connected to the output, even
+when another GPU would normally rank higher. If a matching device is
+unavailable, for example with VKMS, the usual Vulkan selection applies.
+The atomic framebuffer tests still have to pass.
 
 ## Start a session
 

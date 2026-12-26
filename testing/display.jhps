@@ -16,6 +16,8 @@ pub fn display(flags) {
     run_checked([tmp + "/check", "--verify-virtual"], {"timeout_ms":5000})
     let binary = "out/jway-vulkan"
     let card = env("JWAY_KMS_VIRTUAL")
+    let device = run_checked([binary, "--device", card], {"timeout_ms":5000}).stdout.trim()
+    assert(len(device) > 0)
     let socket = tmp + "/display"
     fn outputs() {
         run_checked([binary, "--outputs", card], {"timeout_ms":5000}).stdout
@@ -69,6 +71,7 @@ pub fn display(flags) {
         log += diagnostics(reader)
         assert(status == 0, "KMS exit status {status}\n{log}")
         assert("KMS window presented" in log, log)
+        assert(device in log, log)
         {"server":log, "client":diagnostics(output)}
     })
     let after = outputs()

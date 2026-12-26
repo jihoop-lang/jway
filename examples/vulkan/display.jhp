@@ -3,7 +3,7 @@
 import jway.output.kms as kms
 import jway.input.evdev as ev
 import std.io { print, print_int, put_int }
-import libjihoop.linux { PollFd, os_poll_fds, poll_events }
+import libjihoop.linux { PollFd, os_poll_fds, poll_events, os_open_flags }
 import libjihoop.numbers { LINUX_NR_RT_SIGPROCMASK, LINUX_NR_SIGNALFD4 }
 
 struct Monitor {
@@ -237,6 +237,9 @@ fn monitor_loop(m: *Monitor, out: *Output, s: *way.Server) -> i64 {
 
 fn run_monitor(m: *Monitor, out: *Output, s: *way.Server, socket_path: *u8, entries: **u8) -> i64 {
     let d = &m.display
+    // Prefer the physical GPU driving this connector even if another
+    // discrete device ranks higher. Virtual outputs may have no GPU.
+    ui.prefer_drm(&out.window, d.fd)
     if !ui.offscreen(&out.window, d.width, d.height) { return startup_error(false, "cannot open Vulkan output") }
     if !prepare_monitor(m, &out.window) {
         if m.zero_copy { return startup_error(false, "cannot enable Vulkan DMA-BUF scanout") }
