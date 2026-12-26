@@ -5,8 +5,18 @@ import canvas as ui
 include "../importer.jhp"
 
 module vk = gpu.Vulkan(ui)
+module direct = gpu.Direct(ui)
 struct Output { window: ui.Window, cache: gpu.Cache(ui.Window, ui.Image), drawn: i64 }
+include "seat.jhp"
 include "nested.jhp"
+include "display.jhp"
+
+fn enable_direct(context: *u8, s: *way.Server) -> bool {
+    let out = context as *Output
+    if !direct.install(s, &out.window, &out.cache) { return false }
+    if s.trace { put(2, "jway: Vulkan DMA-BUF import\n") }
+    true
+}
 
 fn offscreen(context: *u8, s: *way.Server) -> *u8 {
     let out = context as *Output
@@ -35,18 +45,29 @@ fn main(argc: i64, argv: **u8) -> i64 {
         ui.close(&out.window)
         return 0
     }
+    if argc > 1 && equal(argv[1], "--outputs") {
+        if argc != 3 { put(2, "Usage: jway-vulkan --outputs CARD\n"); return 2 }
+        return outputs(argv[2])
+    }
+    if argc > 1 && (equal(argv[1], "--kms") || equal(argv[1], "--kms-fd")) {
+        return monitor(&out, argc, argv)
+    }
     let supervised = argc > 1 && equal(argv[1], "--supervised")
     if supervised || (argc > 1 && equal(argv[1], "--nested")) {
         if supervised && socket.peer_pid(0) < 1 { put(2, "jway: expected a private control socket\n"); return 2 }
         let dma = argc == 6 && equal(argv[5], "--dma")
-        if argc != 5 && !dma {
-            put(2, "Usage: jway-vulkan --nested /private/wayland-socket WIDTH HEIGHT [--dma]\n")
+        let zero_copy = argc == 6 && equal(argv[5], "--zero-copy")
+        if argc != 5 && !dma && !zero_copy {
+            put(2, "Usage: jway-vulkan --nested /private/wayland-socket WIDTH HEIGHT [--dma|--zero-copy]\n")
             return 2
         }
-        return nested(&out, argv[2], number(argv[3]), number(argv[4]), argv + argc + 1, dma, supervised)
+        return nested(&out, argv[2], number(argv[3]), number(argv[4]), argv + argc + 1, dma, zero_copy, supervised)
     }
-    var renderer = Renderer { context: (&out) as *u8, name: null, open: offscreen, render: readback }
+    var renderer = Renderer {
+        context: (&out) as *u8, name: null, open: offscreen, direct: enable_direct, render: readback
+    }
     let result = drive_egl(argc, argv, &renderer)
+    vk.release(&out.window, &out.cache)
     ui.close(&out.window)
     result
 }

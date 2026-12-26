@@ -1,0 +1,83 @@
+// Three independent Vulkan devices. Only the final observer reads pixels.
+import jway as way
+import jway.output.vulkan as gpu
+import canvas as ui
+import libjihoop.socket
+import libjihoop.linux *
+import std.bytes { length, copy_bytes }
+include "@jway/testing/client.jhp"
+
+module direct = gpu.Direct(ui)
+module vk = gpu.Vulkan(ui)
+
+fn attach_plane(s: *way.Server, fd: i64, src: *ui.Window, slot: i64) -> bool {
+    let plane = ui.export_dmabuf(src, slot)
+    if plane.fd < 0 { return false }
+    let ok = send(fd, [12, 1, 13], -1) &&
+        send(fd, [13, 1, 0, plane.offset, plane.stride, 0, 0], plane.fd) &&
+        send(fd, [13, 3, 14 + slot, 17, 9, if slot == 0 { way.XR24 } else { way.AR24 }, 0], -1) &&
+        send(fd, [13, 0], -1) && way.poll(s, 100, -1) == 1 && receive(fd, 1, 1) == 13
+    os_close(plane.fd)
+    ok
+}
+
+pub fn scanout() -> i64 {
+    var s = zeroed(way.Server)
+    var src = zeroed(ui.Window)
+    var out = zeroed(ui.Window)
+    var observer = zeroed(ui.Window)
+    var cache = zeroed(gpu.Cache(ui.Window, ui.Image))
+    var other = zeroed(gpu.Cache(ui.Window, ui.Image))
+    if direct.install(&s, &out, &cache) || !way.open(&s, null, 21, 13) ||
+       !ui.offscreen(&src, 17, 9) || !ui.offscreen(&out, 21, 13) || !ui.offscreen(&observer, 21, 13) ||
+       !direct.install(&s, &out, &cache) || direct.install(&s, &out, &other) { return 1 }
+    let fd = connect(&s)
+    let serial = configure(&s, fd)
+    if serial <= 0 || !send(fd, [7, 4, serial], -1) || !bind(fd, "zwp_linux_dmabuf_v1", 8, 12) ||
+       way.poll(&s, 100, -1) != 1 || receive(fd, 12, 1) != way.XR24 ||
+       receive(fd, 12, 1) != way.AR24 { return 2 }
+    var targets = zeroed([2]ui.Image)
+    var i = 0
+    while i < 2 {
+        if !attach_plane(&s, fd, &src, i) { return 3 }
+        let plane = ui.export_dmabuf(&out, i)
+        if plane.fd < 0 { return 4 }
+        targets[i] = ui.import_dmabuf(&observer, plane)
+        os_close(plane.fd)
+        if targets[i].id == 0 { return 5 }
+        i += 1
+    }
+    var pixels = zeroed([273]u32)
+    let first = &pixels[0]
+    i = 0
+    while i < 10 {
+        let slot = i % 2
+        if !ui.clear(&src, 0x121200 + i) || !ui.fill(&src, ui.rect(2, 1, 3, 2), 0xabcdef) ||
+           !ui.present_dmabuf(&src, slot) || !send(fd, [6, 1, 14 + slot, 0, 0], -1) ||
+           !send(fd, [6, 6], -1) || way.poll(&s, 100, -1) != 1 { return 6 }
+        if i != 0 && receive(fd, 15 - slot, 0) != 0 { return 7 }
+        let w = s.focused
+        if w == null || !way.mapped(w) || !w.dma || w.plane == null || w.pixels != null ||
+           !way.move(w, -1, 2) || !ui.clear(&out, 0x001122) ||
+           !vk.draw(&s, &out, &cache) || !ui.present_dmabuf(&out, slot) || w.pixels != null { return 8 }
+        if !ui.read_dmabuf(&observer, targets[slot], first as *u8, 1092) { return 9 }
+        let edge = (0xff121200 + i) as u32
+        if pixels[0] != 0xff001122 || pixels[42] != edge || pixels[64] != 0xffabcdef ||
+           pixels[57] != edge || pixels[58] != 0xff001122 || pixels[272] != 0xff001122 { return 10 }
+        i += 1
+    }
+    // Closing the server must retire live and idle client buffers. Reopen
+    // and install on the same cache to catch stale callbacks and bindings.
+    way.close(&s)
+    vk.release(&out, &cache)
+    os_close(fd)
+    if !way.open(&s, null, 21, 13) || !direct.install(&s, &out, &cache) ||
+       !ui.clear(&out, 0x654321) || !vk.draw(&s, &out, &cache) || !ui.present_dmabuf(&out, 0) ||
+       !ui.read_dmabuf(&observer, targets[0], first as *u8, 1092) || pixels[42] != 0xff654321 { return 11 }
+    way.close(&s)
+    vk.release(&out, &cache)
+    ui.close(&observer)
+    ui.close(&out)
+    ui.close(&src)
+    0
+}

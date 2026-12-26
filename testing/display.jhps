@@ -1,0 +1,79 @@
+// Exercise a private virtual display from the registered jbuild fixtures.
+import "@std/testing.jhps" { run_checked, with_cleanup }
+
+fn diagnostics(fd) {
+    var log = b""
+    while true {
+        let part = read_fd(fd, 8192, 0)
+        if part == null || part == b"" { return decode(log) }
+        log += part
+    }
+}
+
+pub fn display(flags) {
+    let tmp = env("JBUILD_TMP")
+    // Refuse a physical card even when the environment variable points at one.
+    run_checked([tmp + "/check", "--verify-virtual"], {"timeout_ms":5000})
+    let binary = "out/jway-vulkan"
+    let card = env("JWAY_KMS_VIRTUAL")
+    let socket = tmp + "/display"
+    fn outputs() {
+        run_checked([binary, "--outputs", card], {"timeout_ms":5000}).stdout
+    }
+    let before = outputs()
+    assert("Virtual-" in before && !exists(socket))
+    let result = with_cleanup(fn(defer) {
+        let reader, writer = socket_pair()
+        defer(fd_close, reader)
+        let release = defer(fd_close, writer)
+        let command = [binary, "--kms", card, "0", socket, ...flags]
+        let vars = env()
+        vars.JWAY_TRACE = "1"
+        let server = spawn_process(command, {"stderr_fd":writer, "env":vars})
+        var status = null
+        let stop = defer(fn() {
+            if status == null { status = stop_process(server, 5000) }
+        })
+        release()
+        let until = monotonic_ns() + 5000000000
+        while !exists(socket) {
+            status = wait_process(server, 10)
+            if status != null || monotonic_ns() >= until {
+                throw "KMS startup failed, status {status}\n{diagnostics(reader)}"
+            }
+        }
+        // Five redraws require the compositor to consume and release buffers.
+        vars.WAYLAND_DISPLAY = socket
+        let output, stdout = socket_pair()
+        defer(fd_close, output)
+        let sent = defer(fd_close, stdout)
+        let client = spawn_process(["../gui/out/hello", "--smoke"], {"env":vars, "stdout_fd":stdout})
+        var code = null
+        defer(fn() { if code == null { stop_process(client) } })
+        sent()
+        // Drain request tracing while the client is active. A full socket
+        // would otherwise block the compositor before the next release.
+        let end = monotonic_ns() + 10000000000
+        var log = ""
+        while code == null {
+            log += diagnostics(reader)
+            assert(monotonic_ns() < end, "Timed out waiting for the Wayland client\n{log}")
+            code = wait_process(client, 10)
+        }
+        log += diagnostics(reader)
+        assert(code == 0, "Wayland client exit status {code}\n{log}")
+        assert(" active" in outputs())
+        status = wait_process(server, 0)
+        if status != null { throw "KMS exited early, status {status}\n{diagnostics(reader)}" }
+        stop()
+        log += diagnostics(reader)
+        assert(status == 0, "KMS exit status {status}\n{log}")
+        assert("KMS window presented" in log, log)
+        {"server":log, "client":diagnostics(output)}
+    })
+    let after = outputs()
+    assert(!exists(socket) && " connected " in after)
+    // A first modeset can populate a previously empty kernel mode cache.
+    if !(" unknown " in before) { assert(after == before) }
+    result
+}

@@ -15,6 +15,7 @@ struct Command { size: i32, window: i32, a: i32, b: i32, c: i32, timeout: i32 }
 struct Renderer {
     context: *u8, name: *u8
     open: fn(*u8, *way.Server) -> *u8
+    direct: fn(*u8, *way.Server) -> bool
     render: fn(*u8, *way.Server) -> *u8
 }
 
@@ -82,8 +83,9 @@ fn inspect(s: *way.Server, w: *way.Window, after: i64, width: i64, height: i64, 
         if way.mapped(w) && w.frame > after && (width == 0 || w.width == width) &&
            (height == 0 || w.height == height) {
             var fields = [w.width, w.height, w.x, w.y, w.frame, w.pid, w.dma as i64,
-                          (s.focused == w) as i64, w.fullscreen as i64, w.scale]
-            return send((&fields) as *u8, 80)
+                          (s.focused == w) as i64, w.fullscreen as i64, w.scale,
+                          (w.plane != null) as i64, (w.pixels != null) as i64]
+            return send((&fields) as *u8, 96)
         }
         let left = until - os_millis()
         if left <= 0 || way.poll(s, left, -1) <= 0 { return failure("frame deadline expired") }
@@ -185,11 +187,15 @@ fn drive(argc: i64, argv: **u8, imports: *Imports, renderer: *Renderer) -> i64 {
     let control = argc > 1 && equal(argv[1], "--control")
     let i = if control { 2 } else { 1 }
     let dma = argc == i + 4 && equal(argv[i + 3], "--dma")
-    if argc != i + 3 && !dma {
+    let direct = renderer != null && argc == i + 4 && equal(argv[i + 3], "--zero-copy")
+    if argc != i + 3 && !dma && !direct {
         if renderer != null {
-            println("Usage: jway-vulkan [--control] /private/wayland-socket WIDTH HEIGHT [--dma]")
-            println("       jway-vulkan --nested /private/wayland-socket WIDTH HEIGHT [--dma]")
+            println("Usage: jway-vulkan [--control] /private/wayland-socket WIDTH HEIGHT [--dma|--zero-copy]")
+            println("       jway-vulkan --nested /private/wayland-socket WIDTH HEIGHT [--dma|--zero-copy]")
             println("       jway-vulkan --device")
+            println("       jway-vulkan --outputs CARD")
+            println("       jway-vulkan (--kms CARD|--kms-fd FD) CONNECTOR_ID /private/wayland-socket")
+            println("                   [--input /dev/input/eventN]... [--dma|--zero-copy]")
         } else { println("Usage: jway [--control] /private/wayland-socket WIDTH HEIGHT [--dma]") }
         if argc == 2 && equal(argv[1], "--help") { return 0 }
         return 2
@@ -207,6 +213,10 @@ fn drive(argc: i64, argv: **u8, imports: *Imports, renderer: *Renderer) -> i64 {
         if renderer.name == null {
             way.close(&s)
             return startup_error(control, "cannot open Vulkan output")
+        }
+        if direct && !renderer.direct(renderer.context, &s) {
+            way.close(&s)
+            return startup_error(control, "cannot enable Vulkan DMA-BUF import")
         }
         if s.trace { put(2, "jway Vulkan device: "); put(2, renderer.name); put(2, "\n") }
     }

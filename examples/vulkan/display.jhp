@@ -1,0 +1,305 @@
+// An explicit DRM card or lease and optional evdev paths. The example
+// never tries to take a display or discover input devices on its own.
+import jway.output.kms as kms
+import jway.input.evdev as ev
+import std.io { print, print_int, put_int }
+import libjihoop.linux { PollFd, os_poll_fds, poll_events }
+import libjihoop.numbers { LINUX_NR_RT_SIGPROCMASK, LINUX_NR_SIGNALFD4 }
+
+struct Monitor {
+    display: kms.Display, seat: Seat
+    paths: [8]*u8, devices: [8]ev.Device, count: i64, held: [275]i64
+    signals: i64, old_mask: i64, cursor: bool, dirty: bool, scanout: bool
+    dma: bool, zero_copy: bool, presented: bool
+}
+
+fn kms_error(d: *kms.Display) -> i64 {
+    put(2, "jway: ")
+    put(2, kms.error(d))
+    put(2, " (")
+    put_int(2, d.status)
+    put(2, ")\n")
+    1
+}
+
+fn outputs(path: *u8) -> i64 {
+    var d = zeroed(kms.Display)
+    if !kms.probe(&d, path) { return kms_error(&d) }
+    var i = 0
+    while i < d.count {
+        let c = &d.connectors[i]
+        print_int(c.id)
+        print(" ")
+        print(kms.kind_name(c.kind))
+        print("-")
+        print_int(c.index)
+        if c.connected { print(" connected ") }
+        else if c.unknown { print(" unknown ") }
+        else { print(" disconnected ") }
+        print_int(c.width)
+        print("x")
+        print_int(c.height)
+        print("@")
+        print_int(c.refresh)
+        println(if c.active { " active" } else { " inactive" })
+        i += 1
+    }
+    if !kms.close(&d) { return kms_error(&d) }
+    0
+}
+
+fn identifier(str: *u8) -> i64 {
+    if str[0] == 0 { return -1 }
+    var n = 0
+    var i = 0
+    while str[i] != 0 {
+        if !ascii_digit(str[i]) { return -1 }
+        n = n * 10 + str[i] as i64 - 48
+        if n > 0xffffffff { return -1 }
+        i += 1
+    }
+    n
+}
+
+// Block before the Vulkan driver starts worker threads. Consume termination
+// requests in the poll loop so restoration runs synchronously on the owner.
+fn watch_exit(m: *Monitor) -> bool {
+    var mask = 1 | 2 | 4 | (1 << 12) | (1 << 14) | (1 << 19)
+    if __jihoop_syscall6(LINUX_NR_RT_SIGPROCMASK, 0, (&mask) as i64, (&m.old_mask) as i64, 8, 0, 0) < 0 {
+        return false
+    }
+    m.signals = __jihoop_syscall6(LINUX_NR_SIGNALFD4, -1, (&mask) as i64, 8, 0x80800, 0, 0)
+    if m.signals >= 0 { return true }
+    __jihoop_syscall6(LINUX_NR_RT_SIGPROCMASK, 2, (&m.old_mask) as i64, 0, 8, 0, 0)
+    false
+}
+
+fn scanout_slot(d: *kms.Display, w: *ui.Window, index: i64) -> bool {
+    let plane = ui.export_dmabuf(w, index)
+    if plane.fd < 0 { return false }
+    let ok = kms.import_bgra(d, index, plane.fd, plane.stride)
+    os_close(plane.fd)
+    ok && kms.test(d, index)
+}
+
+fn prepare_monitor(m: *Monitor, w: *ui.Window) -> bool {
+    let d = &m.display
+    m.scanout = scanout_slot(d, w, 0) && scanout_slot(d, w, 1)
+    if m.zero_copy && !m.scanout { return false }
+    if !m.scanout && (d.lost || !kms.dumb(d, 0) || !kms.dumb(d, 1) || !kms.test(d, 0) || !kms.test(d, 1)) {
+        return false
+    }
+    m.seat.x = d.width / 2
+    m.seat.y = d.height / 2
+    put(2, "jway: KMS connector ")
+    put_int(2, d.connector)
+    put(2, " CRTC ")
+    put_int(2, d.crtc)
+    put(2, " plane ")
+    put_int(2, d.plane)
+    put(2, " / ")
+    put(2, ui.device(w))
+    put(2, if m.scanout { " / Vulkan DMA-BUF scanout\n" } else { " / mapped KMS buffers\n" })
+    true
+}
+
+fn bound(v: i64, length: i64) -> i64 {
+    if v < 0 { 0 } else if v >= length { length - 1 } else { v }
+}
+
+fn edge(m: *Monitor, code: i64, down: bool) -> bool {
+    if down { m.held[code] += 1; return m.held[code] == 1 }
+    if m.held[code] == 0 { return false }
+    m.held[code] -= 1
+    m.held[code] == 0
+}
+
+// Bound the work per device so a continuous pointer stream cannot starve
+// other devices or client dispatch. Multiple keyboards can hold one key.
+fn input(m: *Monitor, s: *way.Server, dev: *ev.Device) -> bool {
+    var event = zeroed(ev.Event)
+    var n = 0
+    while n < 128 {
+        let rc = ev.next(dev, &event)
+        if rc < 0 { ev.close(dev); put(2, "jway: lost input device\n"); return true }
+        if rc == 0 { return true }
+        match event {
+            ev.Key(code, down) => {
+                if edge(m, code, down) {
+                    // Ctrl+Alt+Backspace closes the direct session.
+                    if code == 14 && down && (m.held[29] > 0 || m.held[97] > 0) &&
+                       (m.held[56] > 0 || m.held[100] > 0) { return false }
+                    way.key(s, code, down)
+                }
+            }
+            ev.Motion(dx, dy) => {
+                m.cursor = true
+                m.dirty = true
+                motion(s, &m.seat, bound(m.seat.x + dx, s.width), bound(m.seat.y + dy, s.height))
+            }
+            ev.Button(code, down) => {
+                if edge(m, code, down) {
+                    m.cursor = true
+                    m.dirty = true
+                    pointer(s, &m.seat, code, down, m.seat.x, m.seat.y)
+                }
+            }
+            ev.Scroll(dx, dy) => {
+                if accepts_pointer(s, &m.seat) { way.scroll(s, dx * 10, dy * 10) }
+            }
+        }
+        n += 1
+    }
+    true
+}
+
+fn cursor(w: *ui.Window, x: i64, y: i64) -> bool {
+    // The tip coincides with the pointer's logical hotspot.
+    var i = 0
+    while i < 15 {
+        let n = if i < 11 { i + 1 } else { 15 - i }
+        if !ui.fill(w, ui.rect(x, y + i, n, 1), 0x101218) { return false }
+        if n > 2 && i < 11 && !ui.fill(w, ui.rect(x + 1, y + i, n - 2, 1), 0xffffff) { return false }
+        i += 1
+    }
+    ui.line(w, x + 5, y + 9, x + 9, y + 17, 4.0, 0x101218) &&
+    ui.line(w, x + 5, y + 8, x + 9, y + 17, 2.0, 0xffffff)
+}
+
+fn paint_monitor(m: *Monitor, out: *Output, s: *way.Server) -> bool {
+    let d = &m.display
+    let slot = if d.front == 0 { 1 } else { 0 }
+    let w = &out.window
+    arrange(s, &m.seat)
+    if m.seat.pressed != 0 && (s.focused == null || m.seat.pressed != s.focused.id) { cancel_grab(&m.seat) }
+    if !ui.clear(w, 0x121620) || !vk.draw(s, w, &out.cache) ||
+       (m.cursor && !cursor(w, m.seat.x, m.seat.y)) { return false }
+    if m.scanout {
+        if !ui.present_dmabuf(w, slot) { return false }
+    } else if !ui.present(w) || !kms.write(d, slot, ui.read_pixels(w), d.width * d.height * 4) { return false }
+    if !kms.present(d, slot) { return false }
+    if s.trace && !m.presented && s.focused != null && way.mapped(s.focused) {
+        put(2, "jway: KMS window presented\n")
+        m.presented = true
+    }
+    m.dirty = false
+    out.drawn = s.revision
+    true
+}
+
+fn monitor_loop(m: *Monitor, out: *Output, s: *way.Server) -> i64 {
+    var set = zeroed(way.Watches)
+    // 32 server watches, eight input devices and the exit signal.
+    var fds = zeroed([41]PollFd)
+    var check = os_millis() + 1000
+    while true {
+        if os_millis() >= check {
+            if !kms.connected(&m.display) { return kms_error(&m.display) }
+            check = os_millis() + 1000
+        }
+        if m.dirty || s.revision != out.drawn {
+            if !paint_monitor(m, out, s) {
+                if m.display.status != 0 { return kms_error(&m.display) }
+                return startup_error(false, "cannot draw KMS frame")
+            }
+        }
+        if !way.watches(s, &set) { return 1 }
+        var i = 0
+        while i < set.count { fds[i] = set.fds[i]; i += 1 }
+        fds[set.count] = poll_fd(m.signals, POLLIN)
+        i = 0
+        while i < m.count {
+            let dev = &m.devices[i]
+            fds[set.count + 1 + i] = poll_fd(dev.fd, POLLIN)
+            set.pending = set.pending || ev.pending(dev)
+            i += 1
+        }
+        let left = check - os_millis()
+        let ready = os_poll_fds(&fds[0], set.count + 1 + m.count, if set.pending || left < 0 { 0 } else { left })
+        if ready == -4 { continue }
+        if ready < 0 { return 1 }
+        if poll_events(fds[set.count]) != 0 {
+            var info = zeroed([128]u8)
+            if os_read(m.signals, &info[0], 128) == 128 { return 0 }
+            return 1
+        }
+        i = 0
+        while i < m.count {
+            let dev = &m.devices[i]
+            if dev.fd >= 0 && (poll_events(fds[set.count + 1 + i]) != 0 || ev.pending(dev)) &&
+               !input(m, s, dev) { return 0 }
+            i += 1
+        }
+        if way.poll(s, 0, -1) < 0 { return 1 }
+    }
+    1
+}
+
+fn run_monitor(m: *Monitor, out: *Output, s: *way.Server, socket_path: *u8, entries: **u8) -> i64 {
+    let d = &m.display
+    if !ui.offscreen(&out.window, d.width, d.height) { return startup_error(false, "cannot open Vulkan output") }
+    if !prepare_monitor(m, &out.window) {
+        if m.zero_copy { return startup_error(false, "cannot enable Vulkan DMA-BUF scanout") }
+        return kms_error(d)
+    }
+    var i = 0
+    while i < m.count {
+        if !ev.open(&m.devices[i], m.paths[i]) { return startup_error(false, "cannot open input device") }
+        i += 1
+    }
+    if !way.open(s, socket_path, d.width, d.height) { return startup_error(false, "invalid output or unavailable socket") }
+    s.trace = env.get(entries, "JWAY_TRACE") != null
+    if m.zero_copy && !enable_direct(out as *u8, s) {
+        return startup_error(false, "cannot enable Vulkan DMA-BUF import")
+    }
+    var context = zeroed(egl.Context)
+    var imports = zeroed(Imports)
+    if m.dma {
+        if !egl.open(&context) { return startup_error(false, "cannot open surfaceless EGL") }
+        imports = formats(&context)
+        install(s, &imports)
+    }
+    let status = monitor_loop(m, out, s)
+    way.close(s)
+    if m.dma { egl.close(&context) }
+    status
+}
+
+fn monitor_usage() -> i64 {
+    put(2, "Usage: jway-vulkan (--kms CARD|--kms-fd FD) CONNECTOR_ID /private/wayland-socket [--input /dev/input/eventN]... [--dma|--zero-copy]\n")
+    2
+}
+
+fn monitor(out: *Output, argc: i64, argv: **u8) -> i64 {
+    if argc < 5 { return monitor_usage() }
+    var m = zeroed(Monitor)
+    let by_fd = equal(argv[1], "--kms-fd")
+    let id = identifier(argv[3])
+    if id < 0 || argv[4][0] != '/' || (!by_fd && argv[2][0] != '/') ||
+       (by_fd && (identifier(argv[2]) < 0 || identifier(argv[2]) > 0x7fffffff)) { return monitor_usage() }
+    var i = 5
+    while i < argc {
+        if equal(argv[i], "--dma") && !m.dma && !m.zero_copy { m.dma = true }
+        else if equal(argv[i], "--zero-copy") && !m.dma && !m.zero_copy { m.zero_copy = true }
+        else if equal(argv[i], "--input") && i + 1 < argc && m.count < 8 && argv[i+1][0] == '/' {
+            i += 1
+            m.paths[m.count] = argv[i]
+            m.count += 1
+        } else { return monitor_usage() }
+        i += 1
+    }
+    if !watch_exit(&m) { return startup_error(false, "cannot watch exit signals") }
+    let d = &m.display
+    let ok = if by_fd { kms.open_fd(d, identifier(argv[2]), id) } else { kms.open(d, argv[2], id) }
+    var s = zeroed(way.Server)
+    var status = if ok { run_monitor(&m, out, &s, argv[4], argv + argc + 1) } else { kms_error(d) }
+    if !kms.close(d) { status = kms_error(d) }
+    way.close(&s)
+    vk.release(&out.window, &out.cache)
+    ui.close(&out.window)
+    i = 0
+    while i < m.count { ev.close(&m.devices[i]); i += 1 }
+    os_close(m.signals)
+    __jihoop_syscall6(LINUX_NR_RT_SIGPROCMASK, 2, (&m.old_mask) as i64, 0, 8, 0, 0)
+    status
+}

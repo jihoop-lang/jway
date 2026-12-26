@@ -1,0 +1,64 @@
+// Shared policy for the nested and directly connected displays.
+struct Seat {
+    restore: i64, pressed: i64, last: i64
+    buttons: [3]bool, inside: bool
+    x: i64, y: i64, dx: i64, dy: i64
+}
+
+fn cancel_grab(seat: *Seat) {
+    seat.pressed = 0
+    seat.buttons = zeroed([3]bool)
+    seat.dx = 0
+    seat.dy = 0
+}
+
+fn accepts_pointer(s: *way.Server, seat: *Seat) -> bool {
+    s.focused != null && (s.focused.id == seat.pressed ||
+        (seat.inside && s.focused == way.hit(s, seat.x, seat.y)))
+}
+
+fn arrange(s: *way.Server, seat: *Seat) {
+    var view = zeroed(way.Scene)
+    if !way.scene(s, &view) || view.count == 0 { return }
+    var i = 0
+    while i < view.count {
+        let layer = &view.layers[i]
+        if layer.id > seat.last {
+            let w = way.window(s, layer.id)
+            if !w.fullscreen {
+                let x = 48 * (i % 6)
+                let y = 40 * (i % 6)
+                if x < s.width && y < s.height { way.move(w, x, y) }
+            }
+            seat.last = layer.id
+        }
+        i += 1
+    }
+    if s.auto_focus && s.focused == null { way.focus(way.window(s, view.layers[view.count - 1].id)) }
+}
+
+fn pointer(s: *way.Server, seat: *Seat, code: i64, down: bool, x: i64, y: i64) {
+    if seat.pressed != 0 && (s.focused == null || s.focused.id != seat.pressed) { cancel_grab(seat) }
+    let button = code - 0x110
+    if button < 0 || button >= 3 || seat.buttons[button] == down { return }
+    seat.inside = true
+    seat.x = x
+    seat.y = y
+    if down && seat.pressed == 0 {
+        let w = way.hit(s, x, y)
+        if w == null || !way.focus(w) { return }
+        seat.pressed = w.id
+    }
+    way.motion_at(s, x, y)
+    way.button(s, code, down)
+    seat.buttons[button] = down
+    // Releasing another button must not terminate a left-button move.
+    if !seat.buttons[0] && !seat.buttons[1] && !seat.buttons[2] { seat.pressed = 0 }
+}
+
+fn motion(s: *way.Server, seat: *Seat, x: i64, y: i64) {
+    seat.inside = true
+    seat.x = x
+    seat.y = y
+    if accepts_pointer(s, seat) { way.motion_at(s, x, y) }
+}

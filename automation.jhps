@@ -34,7 +34,8 @@ fn stop(d, close_control) {
 
 // Allocate a fresh runtime directory and socket on every invocation.
 // The compositor receives one endpoint. Applications inherit neither.
-fn display(body: fn, width, height, dma, executable, vulkan, nested) {
+fn display(body: fn, width, height, dma, executable, vulkan, nested, zero_copy) {
+    assert(!(dma && zero_copy), "choose either EGL import or Vulkan zero-copy")
     let base = env("JWAY", "jway")
     let program = if executable != null { executable }
                   else if vulkan { env("JWAY_VULKAN", base + "-vulkan") }
@@ -47,7 +48,7 @@ fn display(body: fn, width, height, dma, executable, vulkan, nested) {
         let a, b = socket_pair()
         let close_control = defer(fd_close, a)
         let release = defer(fd_close, b)
-        let flags = if dma { ["--dma"] } else { [] }
+        let flags = if zero_copy { ["--zero-copy"] } else if dma { ["--dma"] } else { [] }
         let mode = if nested { "--supervised" } else { "--control" }
         let pid = spawn_process([program, mode, socket, str(width), str(height), ...flags], {"stdin_fd": b})
         let d = {"fd":a, "pid":pid, "dir":dir, "socket":socket, "width":width, "height":height,
@@ -60,8 +61,8 @@ fn display(body: fn, width, height, dma, executable, vulkan, nested) {
     })
 }
 
-pub fn session(body: fn, width=1280, height=960, dma=false, executable=null, vulkan=false) {
-    display(body, width, height, dma, executable, vulkan, false)
+pub fn session(body: fn, width=1280, height=960, dma=false, executable=null, vulkan=false, zero_copy=false) {
+    display(body, width, height, dma, executable, vulkan || zero_copy, false, zero_copy)
 }
 
 pub fn environment(d, vars=null) {
@@ -90,7 +91,7 @@ pub fn launch(d, argv: list, vars=null, directory=null) {
 
 // The parent window receives real input. Its inherited socket is only
 // for readiness and shutdown. It cannot accept any automation commands.
-pub fn run_nested(argv: list, width=1280, height=800, dma=false, executable=null, vars=null, directory=null) {
+pub fn run_nested(argv: list, width=1280, height=800, dma=false, executable=null, vars=null, directory=null, zero_copy=false) {
     display(fn(d) {
         let app = launch(d, argv, vars, directory)
         while true {
@@ -100,7 +101,7 @@ pub fn run_nested(argv: list, width=1280, height=800, dma=false, executable=null
             if read_fd(d.fd, 1, 0) == b"" { return 0 }
             if app.status != null { return app.status }
         }
-    }, width, height, dma, executable, true, true)
+    }, width, height, dma, executable, true, true, zero_copy)
 }
 
 pub fn wait(app, timeout=5000) {
@@ -127,7 +128,9 @@ pub fn info(w, after=0, width=0, height=0, timeout=4000) {
     let fields = [int_from_bytes(packet[i:i+8], "little", true) for i in range(0, 80, 8)]
     let xsize, ysize, x, y, frame, pid, dma, focused, full, scale = fields
     {"width":xsize, "height":ysize, "x":x, "y":y, "frame":frame, "pid":pid,
-     "dma":dma != 0, "focused":focused != 0, "fullscreen":full != 0, "scale":scale}
+     "dma":dma != 0, "focused":focused != 0, "fullscreen":full != 0, "scale":scale,
+     "direct":len(packet) >= 88 && int_from_bytes(packet[80:88], "little") != 0,
+     "snapshot":len(packet) < 96 || int_from_bytes(packet[88:96], "little") != 0}
 }
 
 pub fn title(w) { call(w.display, "title", w.id).decode() }

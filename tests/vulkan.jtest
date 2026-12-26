@@ -26,6 +26,21 @@ group vulkan "Vulkan composition in a private session or a nested window" option
             } catch err { "requires jway-vulkan" in err.message })
         `
     }
+    test kms-cli "Reject invalid cards, leases and conflicting input modes before starting a server" {
+        exec "out/jway-vulkan" "--help" contains "--kms-fd"
+        exec "out/jway-vulkan" "--outputs" "/dev/null" status 1 diagnostic "cannot query KMS resources"
+        exec "out/jway-vulkan" "--kms" "/dev/null" "0" "${tmp}/socket" status 1 diagnostic "DRM master"
+        exec "out/jway-vulkan" "--kms-fd" "9999999999" "0" "${tmp}/socket" status 2 diagnostic "Usage:"
+        exec "out/jway-vulkan" "--kms" "/dev/null" "1" "${tmp}/socket" "--input" "event0" status 2 diagnostic "Usage:"
+        exec "out/jway-vulkan" "--kms" "/dev/null" "0" "${tmp}/socket" "--dma" "--zero-copy" status 2 diagnostic "Usage:"
+        exec "test" "!" "-e" "${tmp}/socket"
+        script `
+            assert(try {
+                way.session(fn(d) { throw "unexpected startup" }, dma=true, zero_copy=true)
+                false
+            } catch err { "either EGL import or Vulkan zero-copy" in err.message })
+        `
+    }
     test linux "Build the canvas compositor for both Linux architectures without a display" {
         exec "${jihoop}" "build" "--offline" "-O3" "--target" "x86_64" "examples/vulkan/main.jhp" "-o" "${tmp}/x86_64"
         exec "${jihoop}" "build" "--offline" "-O3" "--target" "aarch64" "examples/vulkan/main.jhp" "-o" "${tmp}/aarch64"
@@ -147,22 +162,20 @@ group vulkan_wsi "External Vulkan Tools Wayland clients" optional {
     test dma "Receive a hardware vkcube swapchain over linear DMA-BUF" {
         exec "${script}" "run" "--offline" "testing/cube.jhps" "--" "dma" timeout 30
     }
+    test direct "Sample vkcube buffers as Vulkan images without creating window snapshots" {
+        exec "${script}" "run" "--offline" "testing/cube.jhps" "--" "direct" timeout 30
+    }
     test nested "Launch a hardware vkcube in a nested Vulkan window on a private outer display" {
         needs build
         env "JWAY" "${bin}"
         env "SCRIPT" "${script}"
-        script `
-            import "automation.jhps" as way
-            way.session(fn(d) {
-                let args = [env("SCRIPT"), "run", "--offline", "examples/nested.jhps", "--", "--dma",
-                            "vkcube", "--wsi", "wayland", "--width", "200", "--height", "140", "--c", "180"]
-                let launcher = way.launch(d, args)
-                let w = way.window(d, "jway Vulkan")
-                let mid = (70 * 1280 + 100) * 4
-                way.wait_pixels(w, img => img[mid:mid+4] != img[:4] && img[-4:] == b"\0\0\0\xff")
-                assert(way.wait(launcher, 20000) == 0)
-            })
-        `
+        exec "${script}" "run" "--offline" "testing/cube.jhps" "--" "nested" "--dma" timeout 30
+    }
+    test direct-nested "Present a live Vulkan swapchain through the supervised zero-copy launcher" {
+        needs build
+        env "JWAY" "${bin}"
+        env "SCRIPT" "${script}"
+        exec "${script}" "run" "--offline" "testing/cube.jhps" "--" "nested" "--zero-copy" timeout 30
     }
     test shm "Receive a software vkcube swapchain over SHM" {
         exec "${script}" "run" "--offline" "testing/cube.jhps" "--" "shm" "${arch}" timeout 30
@@ -192,22 +205,33 @@ group vulkan_wsi "External Vulkan Tools Wayland clients" optional {
     }
 }
 
-group vulkan_dma "Vulkan composition with EGL DMA-BUF import on hardware" optional {
-    test linear "Read a real XR24 client after a resize and composite a clipped row without padding" {
+group vulkan_dma "Vulkan composition with EGL or native Vulkan DMA-BUF import" optional {
+    before {
         needs vulkan
-        needs client
         env "JWAY_VULKAN" "${root}/out/jway-vulkan"
         env "JIHOOP_GUI_ASSETS" "${root}/../gui/assets"
         unset "JIHOOP_GUI_SHM"
         unset "DISPLAY"
         unset "WAYLAND_DISPLAY"
         unset "WAYLAND_SOCKET"
+    }
+    test scanout "Compose ten alternating Wayland buffers into shared Vulkan attachments and inspect them on a third device" {
+        write "${tmp}/jihoop.jihoop" `package "compositor" { entry "main.jhp" }
+dep jway path "../../.."
+dep canvas path "../../../../gui/canvas"
+`
+        native "tests/scanout.jhp" "scanout" "-O0" stdout ""
+        native "tests/scanout.jhp" "scanout" "-O3" stdout ""
+    }
+    test linear "Read a real XR24 client after a resize and composite a clipped row without padding" {
+        needs client
         script `
             import "automation.jhps" as way
             way.session(fn(d) {
                 let app = way.launch(d, [env("JBUILD_ROOT") + "/../gui/out/hello"])
                 let w = way.window(d, app=app)
-                assert(way.info(w).dma && way.resize(w, 773, 491).dma)
+                let start = way.info(w)
+                assert(start.dma && start.snapshot && !start.direct && way.resize(w, 773, 491).dma)
                 way.move(w, -5, 4)
                 let pixels = way.pixels(w)
                 let screen = way.output(d)
@@ -220,6 +244,48 @@ group vulkan_dma "Vulkan composition with EGL DMA-BUF import on hardware" option
                 way.request_close(w)
                 assert(way.wait(app) == 0)
             }, width=800, height=512, dma=true, vulkan=true)
+        `
+    }
+    test direct "Sample clipped DMA-BUF windows, read on request, then mix SHM with the next direct frame" {
+        needs client
+        script `
+            import "automation.jhps" as way
+            let command = [env("JBUILD_ROOT") + "/../gui/out/hello"]
+            way.session(fn(d) {
+                let client = way.launch(d, command)
+                let w = way.window(d, app=client)
+                let start = way.info(w)
+                assert(start.dma && start.direct && !start.snapshot)
+                let resized = way.resize(w, 773, 491)
+                assert(resized.direct && !resized.snapshot)
+                way.move(w, -5, 4)
+                let screen = way.output(d)
+                assert(!way.info(w).snapshot)
+                let pixels = way.pixels(w)
+                assert(way.info(w).snapshot && screen[:4] == b"\0\0\0\xff")
+                for row in [0, 1, 225, 490] {
+                    let src = (row * 773 + 5) * 4
+                    let dst = (row + 4) * 800 * 4
+                    assert(screen[dst:dst+3072] == pixels[src:src+3072])
+                }
+                way.key(w, "Space")
+                let next = way.info(w, after=resized.frame)
+                assert(next.direct && !next.snapshot && way.output(d) != screen)
+                let vars = env()
+                vars.JIHOOP_GUI_SHM = "1"
+                let other = way.launch(d, command, vars)
+                let top = way.window(d, app=other)
+                let shm = way.info(top)
+                assert(!shm.dma && !shm.direct && shm.snapshot)
+                way.move(top, 680, 100)
+                let mixed = way.output(d)
+                let i = (100 * 800 + 680) * 4
+                assert(mixed[i:i+480] == way.pixels(top)[:480] && !way.info(w).snapshot)
+                way.request_close(top)
+                assert(way.wait(other) == 0)
+                way.request_close(w)
+                assert(way.wait(client) == 0)
+            }, width=800, height=512, zero_copy=true)
         `
     }
 }

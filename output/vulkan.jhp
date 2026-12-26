@@ -1,5 +1,6 @@
 // Supply a canvas at the call site so a headless server has no graphics dependency.
 import "../mod.jhp" as way
+import std.arena as mem
 
 pub signature Canvas {
     type Window
@@ -15,17 +16,85 @@ pub signature Canvas {
 
 struct Texture(I) { id: i64, frame: i64, image: I }
 
+// Reserve binding storage only when the compositor enables native import.
+// Keep a compositor-wide limit independent of the clients' object tables.
+const IMPORTS = 128
+struct Binding(I) { plane: *way.Plane, image: I }
+
 // Keep one zeroed cache per server and output window. Never retain a
 // borrowed snapshot or identify a client by the address of its window.
 pub struct Cache(W, I) {
     private server: *way.Server, private owner: *W
     private textures: [way.MAX_WINDOWS]Texture(I)
+    private bindings: *Binding(I), private opaque: way.Importer, private alpha: way.Importer
+}
+
+pub signature DmaCanvas {
+    type Window
+    type Image
+    type DmaBuf
+    fn can_import_dmabuf(w: *Window) -> bool
+    fn import_dmabuf(w: *Window, plane: DmaBuf) -> Image
+    fn read_dmabuf(w: *Window, img: Image, dst: *u8, bytes: i64) -> bool
+    fn free_image(w: *Window, img: Image) -> bool
+}
+
+pub module Direct(comptime G: DmaCanvas) {
+    fn acquire(context: *u8, p: *way.Plane, alpha: bool) -> bool {
+        let c = context as *Cache(G.Window, G.Image)
+        var i = 0
+        while i < IMPORTS && c.bindings[i].plane != null { i += 1 }
+        if i == IMPORTS { return false }
+        let image = G.import_dmabuf(c.owner, G.DmaBuf {
+            fd: p.fd, width: p.width, height: p.height, stride: p.stride, offset: p.offset, alpha: alpha
+        })
+        if image.id == 0 { return false }
+        let slot = c.bindings + i
+        slot.image = image
+        slot.plane = p
+        p.image = slot as *u8
+        true
+    }
+
+    fn opaque(context: *u8, p: *way.Plane) -> bool { acquire(context, p, false) }
+    fn alpha(context: *u8, p: *way.Plane) -> bool { acquire(context, p, true) }
+
+    fn read(context: *u8, p: *way.Plane, dst: *u8) -> bool {
+        let c = context as *Cache(G.Window, G.Image)
+        let slot = p.image as *Binding(G.Image)
+        G.read_dmabuf(c.owner, slot.image, dst, p.width * p.height * 4)
+    }
+
+    fn release(context: *u8, p: *way.Plane) {
+        let c = context as *Cache(G.Window, G.Image)
+        let slot = p.image as *Binding(G.Image)
+        G.free_image(c.owner, slot.image)
+        slot.plane = null
+        p.image = null
+    }
+
+    // Install after opening both endpoints, before dispatching the first
+    // client. Close the server before releasing the cache and canvas.
+    pub fn install(s: *way.Server, w: *G.Window, c: *Cache(G.Window, G.Image)) -> bool {
+        if s == null || s.arena == null || w == null || c == null || c.owner != null ||
+           s.direct_importer != null || s.direct_argb_importer != null || !G.can_import_dmabuf(w) {
+            return false
+        }
+        c.bindings = mem.alloc_array(Binding(G.Image), s.arena, IMPORTS)
+        c.owner = w
+        c.server = s
+        c.opaque = way.Importer { context: c as *u8, acquire: opaque, read: read, release: release }
+        c.alpha = way.Importer { context: c as *u8, acquire: alpha, read: read, release: release }
+        s.direct_importer = &c.opaque
+        s.direct_argb_importer = &c.alpha
+        true
+    }
 }
 
 fn visible(view: *way.Scene, id: i64) -> bool {
     var i = 0
     while i < view.count {
-        if view.layers[i].id == id { return true }
+        if view.layers[i].id == id && view.layers[i].plane == null { return true }
         i += 1
     }
     false
@@ -46,13 +115,22 @@ pub module Vulkan(comptime G: Canvas) {
 
     pub fn release(w: *G.Window, cache: *Cache(G.Window, G.Image)) {
         if w == null || cache == null || cache.owner != w { return }
+        if cache.bindings != null && cache.server.direct_importer == &cache.opaque { return }
         retire(w, cache, null)
+        cache.bindings = null
         cache.owner = null
         cache.server = null
     }
 
     fn paint(w: *G.Window, cache: *Cache(G.Window, G.Image), l: *way.Layer) -> bool {
         var i = 0
+        if l.plane != null {
+            // Only use images imported by this cache. A snapshot requested
+            // by a diagnostic client never replaces the sampled image.
+            if cache.bindings == null || cache.server.direct_importer != &cache.opaque { return false }
+            while i < IMPORTS && cache.bindings[i].plane != l.plane { i += 1 }
+            return i < IMPORTS && G.blit(w, cache.bindings[i].image, G.rect(l.x, l.y, l.width, l.height))
+        }
         var empty = -1
         while i < way.MAX_WINDOWS && cache.textures[i].id != l.id {
             if cache.textures[i].id == 0 { empty = i }

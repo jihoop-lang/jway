@@ -1,0 +1,25 @@
+group kms_display "Direct Vulkan output in an isolated Linux guest" optional {
+    test window "Present a Wayland client, terminate the KMS compositor and check the restored output" {
+        use virtual_display
+        env "JIHOOP_GUI_SHM" "1"
+        script `
+            import "testing/display.jhps" { display }
+            let result = display([])
+            assert("wayland / " in result.client, result.client)
+        `
+    }
+}
+
+group kms_dmabuf "Vulkan DMA-BUF input and scanout in a compatible Linux guest" optional {
+    test window "Import Wayland DMA-BUFs and scan out both Vulkan targets without a readback" {
+        use virtual_display
+        unset "JIHOOP_GUI_SHM"
+        script `
+            import "testing/display.jhps" { display }
+            let result = display(["--zero-copy"])
+            assert("wayland DMA-BUF / " in result.client, result.client)
+            assert("Vulkan DMA-BUF import" in result.server, result.server)
+            assert("Vulkan DMA-BUF scanout" in result.server, result.server)
+        `
+    }
+}

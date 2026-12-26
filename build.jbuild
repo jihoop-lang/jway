@@ -214,3 +214,16 @@ include "tests/vulkan.jtest"
 include "tests/direct.jtest"
 include "tests/evdev.jtest"
 include "tests/kms.jtest"
+fixture virtual_display {
+    exec "${jihoop}" "build" "--offline" "-O3" "testing/kms-check.jhp" "-o" "${tmp}/check"
+    needs vulkan
+    needs client
+    unset "DISPLAY"
+    unset "WAYLAND_DISPLAY"
+    unset "WAYLAND_SOCKET"
+    unset "JWAY_TRACE"
+    env "XDG_RUNTIME_DIR" "${tmp}"
+    env "JIHOOP_GUI_ASSETS" "${root}/../gui/assets"
+}
+
+include "tests/display.jtest"
