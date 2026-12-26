@@ -139,6 +139,10 @@ group package "Public imports and builds" {
     test cache "Reuse moved textures, balance clips after upload failure and retire only owned images" {
         native "tests/cache.jhp" "cache" "-O3" stdout ""
     }
+    test bindings "Bound retained images, retry after exhaustion and switch one surface between SHM and DMA-BUF" {
+        native "tests/cache.jhp" "bindings" "-O0" stdout ""
+        native "tests/cache.jhp" "bindings" "-O3" stdout ""
+    }
     test library "Use the server from a separate Jihoop package without a display" {
         exec "cp" "tests/consumer.jhp" "${tmp}/main.jhp"
         write "${tmp}/jihoop.jihoop" `package "consumer" { entry "main.jhp" }

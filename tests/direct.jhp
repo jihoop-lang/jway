@@ -50,19 +50,6 @@ fn start(s: *way.Server, source: *way.Importer, format: i64) -> i64 {
     fd
 }
 
-fn params(fd: i64, file: i64) -> bool {
-    send(fd, [12, 1, 13], -1) && send(fd, [13, 1, 0, 4, 12, 0, 0], file)
-}
-
-fn immediate(s: *way.Server, fd: i64, file: i64, id: i64, format: i64) -> bool {
-    params(fd, file) && send(fd, [13, 3, id, 2, 2, format, 0], -1) &&
-        send(fd, [13, 0], -1) && way.poll(s, 100, -1) == 1 && receive(fd, 1, 1) == 13
-}
-
-fn commit(s: *way.Server, fd: i64, surface: i64, buffer: i64) -> bool {
-    send(fd, [surface, 1, buffer, 0, 0], -1) && send(fd, [surface, 6], -1) && way.poll(s, 100, -1) == 1
-}
-
 fn quiet(fd: i64) -> bool { os_wait_fd(fd, POLLIN, 0) == 0 }
 
 pub fn lazy() -> i64 {

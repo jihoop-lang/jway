@@ -7,9 +7,26 @@ import std.bytes { length, copy_bytes }
 include "../testing/client.jhp"
 
 module Counter {
-    pub struct Window { active: bool, fail: bool, uploads: i64, draws: i64, releases: i64, x: i64 }
+    pub struct Window {
+        active: bool, fail: bool, uploads: i64, draws: i64, releases: i64, x: i64
+        imports: i64, reads: i64, last: i64, retired: i64
+    }
     pub struct Rect { x: i64, y: i64, width: i64, height: i64 }
-    pub struct Image { live: bool }
+    pub struct Image { live: bool, id: i64 }
+    pub struct DmaBuf { fd: i64, width: i64, height: i64, stride: i64, offset: i64, alpha: bool }
+    pub fn can_import_dmabuf(w: *Window) -> bool { !w.fail }
+    pub fn import_dmabuf(w: *Window, p: DmaBuf) -> Image {
+        if p.width != 2 || p.height != 2 || p.offset != 4 || p.stride != 12 ||
+           p.alpha != (w.imports % 2 == 1) { return zeroed(Image) }
+        w.imports += 1
+        Image { live: true, id: w.imports }
+    }
+    pub fn read_dmabuf(w: *Window, img: Image, dst: *u8, bytes: i64) -> bool {
+        w.reads += 1
+        if !img.live || img.id == 0 || bytes != 16 || dst == null { return false }
+        dst[0] = img.id as u8
+        true
+    }
     pub fn rect(x: i64, y: i64, w: i64, h: i64) -> Rect {
         Rect { x: x, y: y, width: w, height: h }
     }
@@ -32,17 +49,63 @@ module Counter {
     pub fn blit(w: *Window, img: Image, dst: Rect) -> bool {
         if !w.active || !img.live { return false }
         w.x = dst.x
+        w.last = img.id
         w.draws += 1
         true
     }
     pub fn free_image(w: *Window, img: Image) -> bool {
         if !img.live { return false }
-        w.releases += 1
+        if img.id == 0 { w.releases += 1 }
+        else { w.retired += 1 }
         true
     }
 }
 
 module vk = gpu.Vulkan(Counter)
+module direct = gpu.Direct(Counter)
+
+pub fn bindings() -> i64 {
+    var s = zeroed(way.Server)
+    var w = zeroed(Counter.Window)
+    var c = zeroed(gpu.Cache(Counter.Window, Counter.Image))
+    if !way.open(&s, null, 4, 4) { return 1 }
+    w.fail = true
+    if direct.install(&s, &w, &c) || s.direct_importer != null || s.direct_argb_importer != null { return 2 }
+    w.fail = false
+    if !direct.install(&s, &w, &c) { return 3 }
+    let fd = connect(&s)
+    let file = backing(0x1723)
+    if !prepare(&s, fd, file, 12) || !submit(&s, fd) || !vk.draw(&s, &w, &c) || w.uploads != 1 ||
+       !bind(fd, "zwp_linux_dmabuf_v1", 8, 12) || way.poll(&s, 100, -1) != 1 ||
+       receive(fd, 12, 1) != way.XR24 || receive(fd, 12, 1) != way.AR24 { return 4 }
+    var i = 0
+    while i < 128 {
+        if !immediate(&s, fd, file, 14 + i, if i % 2 == 0 { way.XR24 } else { way.AR24 }) { return 5 }
+        i += 1
+    }
+    // Exhaustion fails an asynchronous create without losing the client.
+    if !params(fd, file) || !send(fd, [13, 2, 2, 2, way.XR24, 0], -1) || !send(fd, [13, 0], -1) ||
+       way.poll(&s, 100, -1) != 1 || receive(fd, 13, 1) != 0 || receive(fd, 1, 1) != 13 ||
+       w.imports != 128 || w.retired != 0 { return 6 }
+    if !commit(&s, fd, 6, 14) || !vk.draw(&s, &w, &c) || w.last != 1 ||
+       w.reads != 0 || w.releases != 1 || w.uploads != 1 { return 7 }
+    let pixels = way.snapshot(s.focused)
+    if pixels == null || pixels[0] != 1 || !vk.draw(&s, &w, &c) || w.reads != 1 ||
+       w.uploads != 1 || w.last != 1 { return 8 }
+    // Destroying an attached wl_buffer cannot free the displayed image.
+    if !send(fd, [14, 0], -1) || way.poll(&s, 100, -1) != 1 || receive(fd, 1, 1) != 14 ||
+       w.retired != 0 || !vk.draw(&s, &w, &c) || w.last != 1 { return 9 }
+    if !commit(&s, fd, 6, 10) || !vk.draw(&s, &w, &c) || w.last != 0 ||
+       w.retired != 1 || w.uploads != 2 || w.reads != 1 { return 10 }
+    if !immediate(&s, fd, file, 14, way.XR24) || !commit(&s, fd, 6, 14) ||
+       !vk.draw(&s, &w, &c) || w.last != 129 || w.releases != 2 || w.reads != 1 { return 11 }
+    os_close(file)
+    os_close(fd)
+    way.close(&s)
+    vk.release(&w, &c)
+    if w.imports != 129 || w.retired != w.imports || w.releases != w.uploads { return 12 }
+    0
+}
 
 pub fn cache() -> i64 {
     var s = zeroed(way.Server)
