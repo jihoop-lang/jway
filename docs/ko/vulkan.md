@@ -181,3 +181,9 @@ GPU와 lavapipe에서 모두 실행할 수 있습니다.
 `vulkan_wsi/direct`, `vulkan_wsi/direct-nested`, `vulkan_dma/direct`로 직접
 가져오기를 확인하고 `vulkan_dma/scanout`으로 화면을 바꾸지 않고 내보낸
 프레임을 확인할 수 있습니다.
+
+서로 다른 장치 이름을 표시하는 GPU가 두 개인 Mesa 시스템에서는
+`jbuild -C jway test vulkan_peer/client vulkan_peer/compositor`로
+클라이언트와 컴포지터에 번갈아 `DRI_PRIME=1!`을 지정해 두 번째 GPU를
+선택합니다. 네 가지 창 크기에서 같은 버퍼의 합성 전후 픽셀을 비교합니다.
+GPU 사이의 내부 전송은 드라이버가 관리합니다.

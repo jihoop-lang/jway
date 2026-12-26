@@ -1,0 +1,34 @@
+// Mesa can expose a single non-default GPU to one side of the connection.
+import "../automation.jhps" as way
+import "@std/testing.jhps" { run_checked }
+
+let vars = env()
+if "DRI_PRIME" in vars { vars.pop("DRI_PRIME") }
+else { vars.DRI_PRIME = "1!" }
+let client_device = run_checked([env("JWAY_VULKAN"), "--device"], {"env":vars, "timeout_ms":5000}).stdout.trim()
+
+way.session(fn(d) {
+    let device = way.renderer(d)
+    assert(client_device != device, "requires two distinguishable Vulkan GPUs, both selected {device}")
+    println("{client_device} -> {device}")
+    let client = way.launch(d, [args[0]], vars)
+    let w = way.window(d, app=client)
+    for i in range(4) {
+        let width = 730 + i
+        let height = 444 + i
+        let frame = way.resize(w, width, height)
+        assert(frame.direct && !frame.snapshot)
+        let screen = way.output(d)
+        assert(!way.info(w).snapshot)
+        // Compare the actual source of this draw, including its last row.
+        let pixels = way.pixels(w)
+        assert(way.info(w).frame == frame.frame)
+        for y in [0, 1, 57, 201, height - 1] {
+            let start = y * d.width * 4
+            let src = y * width * 4
+            assert(screen[start:start+width*4] == pixels[src:src+width*4])
+        }
+    }
+    way.request_close(w)
+    assert(way.wait(client) == 0)
+}, width=800, height=512, zero_copy=true)

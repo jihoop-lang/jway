@@ -179,3 +179,9 @@ with `kwin_wayland` and `dbus-run-session` to test a virtual parent display.
 Use `vulkan_wsi/direct`, `vulkan_wsi/direct-nested` and `vulkan_dma/direct`
 to test direct buffers and `vulkan_dma/scanout` to inspect exported frames
 without changing the display.
+
+On a Mesa system with two GPUs that report different names,
+`jbuild -C jway test vulkan_peer/client vulkan_peer/compositor` selects
+the second GPU with `DRI_PRIME=1!` on one side at a time. The tests
+compare the same buffer before and after composition at four window sizes.
+The driver controls any internal transfers between GPUs.

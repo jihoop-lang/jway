@@ -209,6 +209,27 @@ group vulkan_wsi "External Vulkan Tools Wayland clients" optional {
     }
 }
 
+group vulkan_peer "Native DMA-BUF sharing across two different Mesa GPUs" optional {
+    before {
+        needs vulkan
+        needs client
+        env "JWAY_VULKAN" "${root}/out/jway-vulkan"
+        env "JIHOOP_GUI_ASSETS" "${root}/../gui/assets"
+        unset "JIHOOP_GUI_SHM"
+        unset "DISPLAY"
+        unset "WAYLAND_DISPLAY"
+        unset "WAYLAND_SOCKET"
+    }
+    test client "Sample four sizes from a client on the second GPU" {
+        unset "DRI_PRIME"
+        exec "${script}" "run" "--offline" "testing/peer.jhps" "--" "${root}/../gui/out/hello" timeout 25
+    }
+    test compositor "Render on the second GPU with client buffers from the default GPU" {
+        env "DRI_PRIME" "1!"
+        exec "${script}" "run" "--offline" "testing/peer.jhps" "--" "${root}/../gui/out/hello" timeout 25
+    }
+}
+
 group vulkan_dma "Vulkan composition with EGL or native Vulkan DMA-BUF import" optional {
     before {
         needs vulkan
