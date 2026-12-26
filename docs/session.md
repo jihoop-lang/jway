@@ -23,8 +23,15 @@ way.session(fn(d) {
 `way.renderer(d)` returns `"cpu"` for the default session. With
 `way.session(body, vulkan=true)` it reports the Vulkan device selected by
 `JWAY_VULKAN` or `$JWAY-vulkan`. An explicit `executable` takes priority.
-`dma=true` enables an input transport. Use `way.info(w).dma` to check the
-actual buffer type for that window.
+`dma=true` enables EGL import with a CPU copy. Set `zero_copy=true` to
+select Vulkan with direct DMA-BUF import. Choose at most one of these
+two flags, including in `run_nested`.
+
+Check `way.info(w).dma` for the actual transport and `.direct` for a
+retained Vulkan image. On a direct frame `.snapshot` stays false through
+`way.output(d)`. Requesting `way.pixels(w)` reads and caches that window's
+pixels until its next buffer commit. A screenshot always reads the
+composed output.
 
 `way.run_nested([program, ...args], width=1280, height=800, dma=false)` opens
 a [Vulkan compositor](vulkan.md) in a parent Wayland window. It returns

@@ -44,7 +44,7 @@ VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json "$JWAY_VULKAN" --dev
 
 ```sh
 jihoop-script run --offline jway/examples/nested.jhps -- "$PWD/gui/out/hello"
-jihoop-script run --offline jway/examples/nested.jhps -- --dma vkcube --wsi wayland
+jihoop-script run --offline jway/examples/nested.jhps -- --zero-copy vkcube --wsi wayland
 ```
 
 창을 클릭하면 앞으로 올라옵니다. gui 예제의 제목 표시줄을 끌면 창이
@@ -55,7 +55,8 @@ jihoop-script run --offline jway/examples/nested.jhps -- --dma vkcube --wsi wayl
 
 여러 앱을 띄우려면 첫 터미널에서 서버를 계속 실행하세요. 출력된 절대
 경로를 두 번째 터미널에 복사해 각 앱의 `WAYLAND_DISPLAY`로 지정합니다.
-DMA-BUF도 받으려면 높이 뒤에 `--dma`를 붙이세요.
+높이 뒤에 `--zero-copy`를 붙이면 DMA-BUF를 직접 읽고 `--dma`를 붙이면
+EGL로 가져옵니다.
 
 ```sh
 dir=$(mktemp -d)
@@ -68,8 +69,8 @@ rmdir "$dir"
 env -u WAYLAND_SOCKET WAYLAND_DISPLAY=/absolute/path/to/display gui/out/hello
 ```
 
-두 모드 모두 기존 컴포지터의 창 안에 화면 하나를 만듭니다. DRM/KMS로
-모니터에 직접 출력하거나 물리 입력 장치를 제어하는 기능은 예제에 포함하지 않았습니다.
+두 모드 모두 기존 컴포지터의 창 안에서 실행합니다. 전용 모니터와 키보드,
+마우스를 쓰려면 [DRM/KMS 출력](kms.md)을 참고하세요.
 
 ## 헤드리스 화면 캡처하기
 
@@ -86,6 +87,27 @@ GPU와 소프트웨어 Vulkan에서 모두 공유 메모리를 쓸 수 있습니
 `dma=true`도 함께 지정하면 선형 XR24 및 AR24 [DMA-BUF](protocols.md)
 평면을 받습니다. EGL로 평면을 읽어 서버의 스냅샷에 복사한 다음
 Vulkan에 올리므로 이 경로에는 CPU 복사가 있습니다.
+
+## DMA-BUF 직접 읽기
+
+`way.session(body, zero_copy=true)` 또는 `way.run_nested(argv, zero_copy=true)`로
+`--zero-copy`를 켭니다. 컴포지터는 `wl_buffer`마다 선형 이미지를 한 번
+가져오고 다음 커밋에서 재사용합니다. 쓰기 작업에 걸린 암시적 펜스를
+기다린 다음 그리며, 그리기가 끝나야 버퍼를 클라이언트에 반환합니다.
+화면 전체에서 가져온 버퍼를 최대 128개까지 유지할 수 있습니다.
+DMA-BUF 창과 공유 메모리 창을 함께 표시할 수 있습니다.
+
+이 경로에서는 호환 클라이언트와 Vulkan 사이에 CPU 픽셀 복사가 없습니다.
+헤드리스 캡처는 최종 합성 결과를 읽고, 중첩 창은 부모 화면에 표시할 때
+공유 메모리가 필요할 수 있습니다. 출력 버퍼에도 직접 그리려면
+[KMS](kms.md)에서 `--zero-copy`를 사용하세요. 필요한 기능이 없으면
+컴포지터가 오류를 알립니다.
+
+드라이버가 [명시적 DRM 수정자](https://docs.vulkan.org/refpages/latest/refpages/source/VK_EXT_image_drm_format_modifier.html)를
+쓰는 선형 BGRA 이미지, DMA-BUF 외부 메모리, 외부 큐 소유권 이전을
+지원해야 합니다. canvas는 가져오기 전에 커널의
+[`DMA_BUF_IOCTL_EXPORT_SYNC_FILE`](https://docs.kernel.org/driver-api/dma-buf.html)로
+디스크립터를 검사합니다.
 
 ## 직접 컴포지터 작성하기
 
@@ -119,9 +141,9 @@ fn main() -> i64 {
     let ok = ui.clear(&w, 0x18212e) && vk.draw(&s, &w, &cache) &&
              ui.fill(&w, ui.rect(0, 0, s.width, 4), 0x42b3a8) && ui.present(&w)
     if ok { println(ui.device(&w)) }
+    way.close(&s)
     vk.release(&w, &cache)
     ui.close(&w)
-    way.close(&s)
     if ok { 0 } else { 3 }
 }
 ```
@@ -131,6 +153,12 @@ fn main() -> i64 {
 재사용합니다. 화면에서 사라진 창의 텍스처는 다음 그리기에서 정리합니다.
 서버나 출력 창을 재사용하기 전에 캐시를 해제하세요. 창을 닫으면 남은
 이미지도 모두 해제됩니다.
+
+직접 가져오려면 `vk` 선언 옆에 `module direct = gpu.Direct(ui)`를 추가하세요.
+서버와 출력 창을 모두 연 뒤 첫 폴링 전에 `direct.install(&s, &w, &cache)`를
+호출하고 결과를 확인합니다. 캐시의 주소를 유지하고 다음 폴링 전에 그리기를
+마치세요. 서버를 먼저 닫은 다음 캐시와 창을 해제합니다.
+[전체 예제](../../examples/vulkan/main.jhp)를 참고하세요.
 
 글자, 위젯과 이미지 로딩이 필요한 데스크톱에서는 의존성만
 `dep canvas path "../gui"`로 바꾸고 gui의 의존성을 받으세요. import와
@@ -150,3 +178,6 @@ GPU와 lavapipe에서 모두 실행할 수 있습니다.
 `/usr/share/vulkan/icd.d` 밖에 있으면 `JWAY_LAVAPIPE`에 경로를 지정하세요.
 `kwin_wayland`와 `dbus-run-session`이 있으면 `vulkan_wsi/kwin`으로 가상
 부모 화면에서도 검증할 수 있습니다.
+`vulkan_wsi/direct`, `vulkan_wsi/direct-nested`, `vulkan_dma/direct`로 직접
+가져오기를 확인하고 `vulkan_dma/scanout`으로 화면을 바꾸지 않고 내보낸
+프레임을 확인할 수 있습니다.

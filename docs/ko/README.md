@@ -46,6 +46,7 @@ way.screenshot(d, args[1])
 ## 참고 자료
 
 - [Vulkan 컴포지터](vulkan.md) 경량 canvas로 창을 합성하고 다른 Wayland 화면 안에서 실행합니다.
+- [DRM/KMS 출력](kms.md) 모니터 한 대를 제어하고 Vulkan으로 DMA-BUF 이미지를 직접 합성합니다.
 - [문제 해결](troubleshooting.md) 서버 실행 경로와 첫 프레임이 표시되지 않는 원인을 확인합니다.
 - [gui](https://jihoop-lang.github.io/gui/ko/) 캡처에 사용한 Wayland 클라이언트를 만듭니다.
 - [GitHub ↗](https://github.com/jihoop-lang/jway) jway 소스 코드와 예제, 테스트 계획을 살펴보세요.

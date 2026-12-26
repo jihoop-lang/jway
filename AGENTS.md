@@ -117,6 +117,9 @@ When refreshing them, keep this section with the project.
 - The server owns accepted sockets, queued descriptors and frame snapshots.
   Release each resource on retirement or disconnect. Resolve a saved window
   ID again after polling because another client can reuse the slot.
+- Complete Vulkan draws with borrowed DMA-BUF planes before dispatch.
+  When using `gpu.Direct`, close the server before releasing the cache and
+  canvas. Keep DRM/KMS and evdev opt-in and separate from the server.
 - Keep compositor policy in the caller. Use `examples/driver.jhp` for the
   headless controls and `automation.jhps` for the Script interface. Send
   automated input only to the private display created for that test. Keep
@@ -135,6 +138,10 @@ From the workspace root, run `jbuild -C jway build` and inspect
 - Use `package/cache` for texture lifetimes, `vulkan/scene` for a standalone
   canvas consumer and `vulkan/nested` for input and presentation. Use
   `vulkan/desktop` to check the same source against the full gui.
+- Use `direct/release`, `kms/layout`, `vulkan/kms-cli` and `evdev/dropped`
+  without a display. Use `vulkan_dma/scanout` for native import and export.
+  Run modeset tests only on a dedicated virtual card in an isolated guest.
+  See the [DRM/KMS guide](docs/kms.md) for setup and test IDs.
 - Check an affected consumer with `jbuild -C gui test headless/shm` or
   `jbuild -C jterm test wayland/composition`. For DMA-BUF changes, use
   `protocol/dmabuf` and, on compatible hardware, `jbuild -C gui test headless/dma`.

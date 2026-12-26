@@ -8,8 +8,9 @@ for x86-64 and AArch64. It uses Unix sockets, shared memory and file
 descriptor passing through Jihoop. It needs no C compiler, libwayland,
 wlroots, GPU or desktop session.
 
-The optional [Vulkan compositor](docs/vulkan.md) runs headless or inside
-a Wayland window. It uses the standalone `canvas` package for graphics.
+The optional [Vulkan compositor](docs/vulkan.md) runs headless, inside
+a Wayland window or on a [DRM/KMS monitor](docs/kms.md).
+It uses the standalone `canvas` package for graphics.
 You can use the same drawing code in a desktop built with the full gui.
 
 ## Try it
@@ -60,6 +61,20 @@ The [Vulkan guide](docs/vulkan.md)
 covers launching clients, adding a background or overlays and choosing
 between the lightweight canvas and gui. See the [example](examples/vulkan/main.jhp)
 and [nested event loop](examples/vulkan/nested.jhp).
+
+## Drive a monitor
+
+`jway/out/jway-vulkan --outputs /dev/dri/card1` lists connectors without
+changing a mode. On a dedicated card or DRM lease, use `--kms` or
+`--kms-fd` and supply keyboard and mouse devices with `--input`.
+Follow the [KMS guide](docs/kms.md) for permissions, setup and shutdown.
+
+Add `--zero-copy` to sample linear XR24 or premultiplied AR24 DMA-BUFs
+directly in Vulkan. On KMS the same option requires rendering straight
+into two alternating scanout buffers. SHM windows can share the screen.
+Use `way.session(body, zero_copy=true)` for a private Vulkan session.
+`way.info(w).direct` identifies a retained image and `.snapshot` tells you
+whether the server also holds CPU pixels.
 
 ## Script sessions
 
@@ -119,9 +134,9 @@ connected Unix socket. See [the external consumer](tests/consumer.jhp).
   Keep its `id` and resolve it with `way.window` after polling. A client can
   close or reuse a slot while handling a request.
 - `way.render` writes `width * height * 4` bytes in stacking order and clips
-  to the output. Each window keeps its own snapshot after releasing the
-  client's buffer. `way.close` releases the snapshots, descriptors and listener.
-- `way.scene` borrows the visible snapshots in stacking order. Use
+  to the output. This CPU path reads direct planes on demand. `way.close`
+  releases snapshots, retained planes, descriptors and the listener.
+- `way.scene` borrows visible snapshots and planes in stacking order. Use
   `server.revision` to detect changes, `way.hit` to locate a window and
   `way.watches` to integrate another event loop. See [server lifetimes](docs/server.md).
 - The [headless driver](examples/driver.jhp) is one policy and control loop.
@@ -134,8 +149,8 @@ connected Unix socket. See [the external consumer](tests/consumer.jhp).
 This single-output server supports xdg-shell top-level windows, ARGB8888
 and XRGB8888 SHM, keyboard and pointer input, UTF-8 selections and
 text-input-v3. It accepts up to 16 clients and 32 surfaces, with dimensions
-up to 8192×8192. Popups, subsurfaces, drag-and-drop, hardware input and
-physical display output are outside its scope.
+up to 8192×8192. Popups, subsurfaces, drag-and-drop and multi-monitor
+layouts are outside its scope.
 
 For a single linear XR24 or AR24 DMA-BUF plane, build `jbuild -C jway build egl`
 and request `way.session(body, dma=true)`. This selects `JWAY_EGL` or
@@ -151,6 +166,8 @@ jbuild -C jway test --show protocol/drag
 jbuild -C jway test protocol/pixels protocol/isolation protocol/scale
 jbuild -C jway test control/stream control/isolation package/library
 jbuild -C jway test vulkan/scene vulkan/hello vulkan/nested
+jbuild -C jway test kms/layout evdev/keyboard direct/release vulkan/kms-cli
+jbuild -C jway test vulkan_dma/direct vulkan_dma/scanout
 jbuild -C gui test headless/shm
 jbuild -C jterm test headless/mouse wayland/composition wayland/resize
 ```

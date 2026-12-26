@@ -23,8 +23,15 @@ way.session(fn(d) {
 기본 세션에서 `way.renderer(d)`는 `"cpu"`를 반환합니다. `way.session(body, vulkan=true)`로
 실행하면 콜백 안에서 `way.renderer(d)`가 `JWAY_VULKAN` 또는 `$JWAY-vulkan`이 선택한
 장치 이름을 반환합니다. `executable`을 지정하면 그 경로를 우선합니다.
-`dma=true`는 입력 버퍼 형식에 적용됩니다.
-`way.info(w).dma`로 해당 창이 실제로 보낸 버퍼 종류를 확인하세요.
+`dma=true`는 EGL로 버퍼를 읽고 CPU로 복사합니다. `zero_copy=true`는
+Vulkan을 선택하고 DMA-BUF를 직접 읽습니다. `run_nested`에서도 이 두
+옵션 중 하나만 지정할 수 있습니다.
+
+`way.info(w).dma`로 실제 버퍼 전달 방식을, `.direct`로 Vulkan 이미지를
+직접 쓰는지 확인하세요. 직접 읽는 프레임은 `way.output(d)`를 호출한
+뒤에도 `.snapshot`이 거짓입니다. `way.pixels(w)`를 요청하면 해당 창의
+픽셀을 읽어 다음 버퍼 커밋까지 보관합니다. 스크린샷을 저장할 때는
+항상 합성한 화면을 읽습니다.
 
 `way.run_nested([program, ...args], width=1280, height=800, dma=false)`는
 부모 Wayland 창에 [Vulkan 컴포지터](vulkan.md)를 띄웁니다. 이 함수는 클라이언트의

@@ -46,6 +46,7 @@ The example window starts at the origin. Inspect its position after the drag. [S
 ## Resources
 
 - [Vulkan compositor](vulkan.md) Draw windows with canvas and run inside another Wayland display.
+- [DRM/KMS output](kms.md) Drive one monitor and compose DMA-BUF images directly with Vulkan.
 - [Troubleshooting](troubleshooting.md) Locate the server and diagnose a missing first frame.
 - [gui](https://jihoop-lang.github.io/gui/) Build the Wayland client in this example.
 - [GitHub ↗](https://github.com/jihoop-lang/jway) Browse the jway source, examples and test plan.

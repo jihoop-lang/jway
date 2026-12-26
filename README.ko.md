@@ -8,8 +8,8 @@ x86-64와 AArch64용 정적 실행 파일입니다. Jihoop의 유닉스 소켓, 
 파일 디스크립터 전달 기능을 사용합니다. C 컴파일러, libwayland, wlroots,
 GPU, 데스크톱 세션은 필요하지 않습니다.
 
-선택 기능인 [Vulkan 컴포지터](docs/ko/vulkan.md)는 헤드리스로 실행하거나
-다른 Wayland 화면 안에 창으로 띄울 수 있습니다. 그래픽은 독립적인
+선택 기능인 [Vulkan 컴포지터](docs/ko/vulkan.md)는 헤드리스, 다른 Wayland
+화면 안의 창, [DRM/KMS 모니터](docs/ko/kms.md)에서 실행할 수 있습니다. 그래픽은 독립적인
 `canvas` 패키지가 담당합니다. 전체 gui로 데스크톱을 만들 때도 같은
 합성 코드를 쓸 수 있습니다.
 
@@ -62,6 +62,20 @@ Wayland 데스크톱에서는 위 빌드를 마친 뒤 [실행 스크립트](exa
 앱을 실행하는 법, 배경과 오버레이를 추가하는 법, 경량 canvas와 전체 gui를
 선택하는 법을 설명합니다. [예제](examples/vulkan/main.jhp)와
 [중첩 화면 이벤트 루프](examples/vulkan/nested.jhp)도 참고하세요.
+
+## 모니터에 직접 출력하기
+
+`jway/out/jway-vulkan --outputs /dev/dri/card1`로 화면을 바꾸지 않고 커넥터를
+조회합니다. 전용 카드나 DRM 리스에서 `--kms` 또는 `--kms-fd`를 사용하고
+`--input`으로 키보드와 마우스를 지정하세요. 권한과 실행, 종료 방법은
+[KMS 안내서](docs/ko/kms.md)를 참고하세요.
+
+`--zero-copy`를 붙이면 Vulkan이 선형 XR24 또는 알파를 미리 곱한 AR24
+DMA-BUF를 직접 읽습니다. KMS에서는 표시할 버퍼 두 개에 번갈아 직접
+그릴 수 있어야 이 옵션을 쓸 수 있습니다. 공유 메모리 창도 함께 표시됩니다.
+전용 Vulkan 세션은 `way.session(body, zero_copy=true)`로 엽니다.
+`way.info(w).direct`로 직접 읽는 이미지인지, `.snapshot`으로 서버에
+CPU용 픽셀도 있는지 확인할 수 있습니다.
 
 ## Script 세션
 
@@ -121,10 +135,10 @@ Jihoop에서 `import jway as way`로 불러옵니다. `way.Server`를 0으로 �
   창을 반환합니다. 이벤트를 처리하는 동안 클라이언트가 창을 닫거나 같은
   슬롯을 다시 쓸 수 있으므로 `id`를 보관하고 `way.window`로 다시 찾으세요.
 - `way.render`는 창을 쌓인 순서대로 합성하고 화면 영역으로 잘라
-  `width * height * 4`바이트를 씁니다. 클라이언트 버퍼를 반환한 뒤에도
-  창마다 독립된 프레임을 보관합니다. `way.close`가 프레임, 디스크립터와
+  `width * height * 4`바이트를 씁니다. 이 CPU 경로에서는 필요할 때 직접
+  가져온 평면을 읽습니다. `way.close`가 스냅샷, 보관한 평면, 디스크립터와
   수신 소켓을 정리합니다.
-- `way.scene`은 보이는 창의 스냅샷을 쌓인 순서대로 빌려줍니다.
+- `way.scene`은 보이는 창의 스냅샷과 평면을 쌓인 순서대로 빌려줍니다.
   `server.revision`으로 변경을 감지하고 `way.hit`으로 창을 찾을 수 있습니다.
   다른 이벤트 루프와 함께 쓰려면 [서버 안내서](docs/ko/server.md)의
   `way.watches`를 참고하세요.
@@ -138,7 +152,7 @@ Jihoop에서 `import jway as way`로 불러옵니다. `way.Server`를 0으로 �
 화면 하나에 xdg-shell 최상위 창, ARGB8888·XRGB8888 공유 메모리, 키보드와
 포인터, UTF-8 선택 내용, text-input-v3를 지원합니다. 최대 클라이언트 16개,
 표면 32개, 해상도 8192×8192까지 받습니다. 팝업, 하위 표면, 드래그 앤 드롭,
-물리 입력 장치와 실제 모니터 출력은 지원 범위 밖입니다.
+다중 모니터 배치는 지원 범위 밖입니다.
 
 선형 XR24 또는 AR24 DMA-BUF 단일 평면을 받으려면 `jbuild -C jway build egl`로 빌드하고
 `way.session(body, dma=true)`를 쓰세요. `JWAY_EGL` 또는 `$JWAY-egl`을
@@ -154,6 +168,8 @@ jbuild -C jway test --show protocol/drag
 jbuild -C jway test protocol/pixels protocol/isolation protocol/scale
 jbuild -C jway test control/stream control/isolation package/library
 jbuild -C jway test vulkan/scene vulkan/hello vulkan/nested
+jbuild -C jway test kms/layout evdev/keyboard direct/release vulkan/kms-cli
+jbuild -C jway test vulkan_dma/direct vulkan_dma/scanout
 jbuild -C gui test headless/shm
 jbuild -C jterm test headless/mouse wayland/composition wayland/resize
 ```

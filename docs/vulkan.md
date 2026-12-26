@@ -44,7 +44,7 @@ support and a GPU with compatible DMA-BUF import.
 
 ```sh
 jihoop-script run --offline jway/examples/nested.jhps -- "$PWD/gui/out/hello"
-jihoop-script run --offline jway/examples/nested.jhps -- --dma vkcube --wsi wayland
+jihoop-script run --offline jway/examples/nested.jhps -- --zero-copy vkcube --wsi wayland
 ```
 
 Click to raise a window. Drag the gui client's title bar to move it.
@@ -55,7 +55,8 @@ app ends the session. The launcher exposes no input commands to the desktop.
 
 For multiple apps, keep the server open in one terminal. Copy the printed
 absolute path to the second terminal and use it as `WAYLAND_DISPLAY` for
-each client. Append `--dma` after the height to accept DMA-BUF.
+each client. Append `--zero-copy` after the height for native DMA-BUF
+import or `--dma` for EGL import.
 
 ```sh
 dir=$(mktemp -d)
@@ -68,8 +69,8 @@ rmdir "$dir"
 env -u WAYLAND_SOCKET WAYLAND_DISPLAY=/absolute/path/to/display gui/out/hello
 ```
 
-Both modes run a single output inside another compositor. Direct monitor
-scanout through DRM/KMS and physical input devices are outside this example.
+Both modes run inside another compositor. For a monitor, keyboard and
+mouse on a separate seat, see [DRM/KMS output](kms.md).
 
 ## Capture a headless frame
 
@@ -85,6 +86,28 @@ Client transport is independent of composition. SHM works with hardware
 and software Vulkan. Set `dma=true` as well to accept linear XR24 and AR24
 [DMA-BUF](protocols.md) planes. EGL reads each imported plane into the
 server's snapshot before the Vulkan upload. This path includes a CPU copy.
+
+## Sample DMA-BUFs directly
+
+Use `way.session(body, zero_copy=true)` or `way.run_nested(argv, zero_copy=true)`
+to enable `--zero-copy`. The compositor imports one linear image per
+`wl_buffer` and reuses it on later commits. It waits for implicit writer
+fences and finishes rendering before releasing the buffer to the client.
+Up to 128 imported buffers can be live across the display. Clients can
+mix DMA-BUF and SHM windows.
+
+This removes the CPU copy between a compatible client and Vulkan. A
+headless capture reads the final composition, and a nested window may
+still need SHM for its parent. Use [KMS](kms.md) with `--zero-copy`
+to require direct rendering into the scanout buffers as well. The
+compositor reports an error when required capabilities are missing.
+
+Native import requires a driver that supports linear BGRA images with
+[explicit DRM modifiers](https://docs.vulkan.org/refpages/latest/refpages/source/VK_EXT_image_drm_format_modifier.html),
+DMA-BUF external memory and foreign queue ownership. The canvas checks
+each descriptor with the kernel's
+[DMA_BUF_IOCTL_EXPORT_SYNC_FILE](https://docs.kernel.org/driver-api/dma-buf.html)
+before importing it.
 
 ## Write your own compositor
 
@@ -118,9 +141,9 @@ fn main() -> i64 {
     let ok = ui.clear(&w, 0x18212e) && vk.draw(&s, &w, &cache) &&
              ui.fill(&w, ui.rect(0, 0, s.width, 4), 0x42b3a8) && ui.present(&w)
     if ok { println(ui.device(&w)) }
+    way.close(&s)
     vk.release(&w, &cache)
     ui.close(&w)
-    way.close(&s)
     if ok { 0 } else { 3 }
 }
 ```
@@ -129,6 +152,12 @@ Keep one zeroed cache per server and output window. A new frame uploads
 the changed textures. Moving and restacking reuse them. A new draw retires
 textures that left the scene. Release the cache before reusing either owner.
 Closing the window frees all remaining images.
+
+For native import, add `module direct = gpu.Direct(ui)` beside `vk`.
+Call `direct.install(&s, &w, &cache)` after opening both endpoints and
+before polling. Check the result. Keep the cache at a stable address,
+finish each draw before the next poll and close the server before
+releasing the cache and window. See the [complete example](../examples/vulkan/main.jhp).
 
 For a desktop with text, widgets and image loading, change just the
 dependency to `dep canvas path "../gui"` and fetch gui's dependencies.
@@ -147,3 +176,6 @@ The optional `vulkan_wsi/dma` and `vulkan_wsi/shm` cases launch
 second uses lavapipe for the client. Set `JWAY_LAVAPIPE` to its driver
 manifest if it is outside `/usr/share/vulkan/icd.d`. Use `vulkan_wsi/kwin`
 with `kwin_wayland` and `dbus-run-session` to test a virtual parent display.
+Use `vulkan_wsi/direct`, `vulkan_wsi/direct-nested` and `vulkan_dma/direct`
+to test direct buffers and `vulkan_dma/scanout` to inspect exported frames
+without changing the display.

@@ -3,10 +3,18 @@
 This single-output server supports xdg-shell top-level windows, ARGB8888
 and XRGB8888 SHM, keyboard and pointer input, UTF-8 selections and
 text-input-v3. It accepts up to 16 clients and 32 surfaces, with dimensions
-up to 8192×8192. Popups, subsurfaces, drag-and-drop, hardware input and
-physical display output are outside its scope.
+up to 8192×8192. The [DRM/KMS example](kms.md) drives a single monitor
+and accepts explicit evdev inputs. Popups, subsurfaces, drag-and-drop
+and multi-monitor layouts are outside its scope.
 
 ## DMA-BUF support
+
+Use `way.session(body, zero_copy=true)` to sample linear XR24 and
+premultiplied AR24 planes with [Vulkan](vulkan.md). The compositor
+advertises linux-dmabuf v3 with modifier zero. The client chooses its
+transport. SHM stays available. Only asynchronous buffer creation can
+report a failed import to the client for a retry. An invalid immediate
+creation disconnects that client.
 
 For a single linear XR24 or AR24 DMA-BUF plane, build `jbuild -C jway build egl`
 and request `way.session(body, dma=true)`. This selects `JWAY_EGL` or
