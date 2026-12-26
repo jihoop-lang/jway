@@ -8,4 +8,11 @@ Set `JWAY` to the absolute path of `jway/out/jway`. Set it from the workspace ro
 
 Check `JIHOOP_GUI_ASSETS` and the Vulkan driver used by the client. Mesa lavapipe works for shared memory. Set `JWAY_TRACE=1` to inspect requests reaching the server.
 
+## Check the Vulkan output
+
+Run `jway/out/jway-vulkan --device`. If you expected a GPU and see
+`llvmpipe`, check render node access for that process, installed hardware
+drivers and any filtering by `VK_DRIVER_FILES`. Use `--dma` for hardware
+`vkcube`. See the [Vulkan guide](vulkan.md).
+
 [Capture a private Wayland display](start.md) · [Reference](https://github.com/jihoop-lang/jway/blob/main/README.md)

@@ -23,3 +23,22 @@ Jihoop에서 `import jway as way`로 불러옵니다. `way.Server`를 0으로 �
   `out/jway /absolute/private/socket WIDTH HEIGHT`로 입력 제어기 없이
   서버를 실행할 수 있습니다. `--control`을 쓰려면 표준 입력으로 로컬 소켓을
   상속해야 합니다. `JWAY_TRACE=1`을 설정하면 들어오는 요청을 기록합니다.
+
+## 장면과 다른 이벤트 루프
+
+`way.scene(&server, &view)`는 `way.Scene`의 처음 `view.count`개 레이어를
+뒤에서 앞으로 채웁니다. 완전히 화면 밖인 창은 건너뜁니다. 좌표와 크기는
+논리 픽셀이고 일부가 잘린 창도 전체 사각형을 유지합니다. `layer.pixels`는
+미리 알파를 곱한 BGRA8이며 원본 크기는 `width * scale` × `height * scale`입니다.
+다음 요청 처리나 서버 종료 전까지만 빌려 쓰세요. `id`와 `frame`을 함께
+확인하면 위치만 달라진 창의 텍스처를 재사용할 수 있습니다.
+
+- `server.revision`이 바뀌거나 부모가 다시 그리기를 요청하면 합성합니다.
+- `way.hit(&server, x, y)`는 가장 앞쪽 창을 찾습니다. `way.focus`로 선택하고
+  `way.motion_at`으로 화면 좌표를 전달하세요. 이동 중인 창도 처리합니다.
+- `way.resize_output`은 출력 모드를 알리고 전체 화면 창의 크기를 갱신합니다.
+- `way.watches(&server, &set)`으로 `way.Watches`에 대기할 디스크립터를 받으세요.
+  `set.pending`이면 즉시 처리합니다. 깨어나면 `way.poll(&server, 0, -1)`을 호출하고
+  다음 대기 전에 목록을 다시 만드세요. 디스크립터는 서버가 관리합니다.
+
+[Vulkan 컴포지터 만들기](vulkan.md)에서 전체 그리기 예제를 볼 수 있습니다.

@@ -18,6 +18,19 @@ way.session(fn(d) {
 })
 ```
 
+## Choose an output
+
+`way.renderer(d)` returns `"cpu"` for the default session. With
+`way.session(body, vulkan=true)` it reports the Vulkan device selected by
+`JWAY_VULKAN` or `$JWAY-vulkan`. An explicit `executable` takes priority.
+`dma=true` enables an input transport. Use `way.info(w).dma` to check the
+actual buffer type for that window.
+
+`way.run_nested([program, ...args], width=1280, height=800, dma=false)` opens
+a [Vulkan compositor](vulkan.md) in a parent Wayland window. It returns
+the client exit code, or zero when the parent closes first. The optional
+`vars` and `directory` apply only to the client.
+
 ## Session cleanup
 
 Each `session` creates a private runtime directory and passes a separate

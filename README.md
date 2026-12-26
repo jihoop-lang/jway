@@ -8,6 +8,10 @@ for x86-64 and AArch64. It uses Unix sockets, shared memory and file
 descriptor passing through Jihoop. It needs no C compiler, libwayland,
 wlroots, GPU or desktop session.
 
+The optional [Vulkan compositor](docs/vulkan.md) runs headless or inside
+a Wayland window. It uses the standalone `canvas` package for graphics.
+You can use the same drawing code in a desktop built with the full gui.
+
 ## Try it
 
 `jpm install jway` installs the headless compositor from a matching GitHub
@@ -18,22 +22,44 @@ Run `jway --version` to check the installed compositor.
 Run these commands at the workspace root with the current sibling
 `jihoop`, `jihoop-script` and `jbuild` checkouts built. The [GUI example](examples/hello.jhps)
 also needs the sibling `gui` checkout and a working Vulkan driver.
-A software Vulkan driver works for shared memory.
+jbuild pins Jihoop 0.18.1 in [toolchain](toolchain/jihoop.jihoop). If you
+already have that compiler, set `JIHOOP` to its absolute path to skip the
+toolchain fetch. The last three commands try the optional compositor.
 
 ```sh
 export PATH="$PWD/jbuild/out:$PWD/jihoop-script/out:$PWD/jihoop/out:$PATH"
+(cd jway/toolchain && jihoop fetch --local jihoop ../../jihoop)
 jbuild -C jway build
 jbuild -C gui build
 export JWAY="$PWD/jway/out/jway"
 "$JWAY" --version
 export JIHOOP_GUI_ASSETS="$PWD/gui/assets"
 jihoop-script run --offline jway/examples/hello.jhps -- "$PWD/gui/out/hello" jway/out/hello.bmp
+jbuild -C jway build vulkan
+jway/out/jway-vulkan --device
+jihoop-script run --offline jway/examples/hello.jhps -- "$PWD/gui/out/hello" jway/out/vulkan.bmp --vulkan
 ```
 
 The script waits for the first frame, changes the theme, resizes the
 window, drags its title bar and writes the entire 960×640 output to a BMP.
 `jbuild -C jway test example/hello` also compiles the script, runs the
 binary with an empty `PATH` and compares both captures.
+
+## Compose with Vulkan
+
+`jway-vulkan --device` prints the selected device. Hardware drivers and
+Mesa lavapipe both work. Use `way.session(body, vulkan=true)` and inspect
+`way.renderer(d)` inside the callback. This selects `JWAY_VULKAN` or
+`$JWAY-vulkan`. The default `jway` still uses CPU composition.
+
+On a Wayland desktop, try the [launcher](examples/nested.jhps) with
+`jihoop-script run --offline jway/examples/nested.jhps -- "$PWD/gui/out/hello"`
+after the build above. To connect several apps to the same socket, run
+`jway/out/jway-vulkan --nested /absolute/private/socket 1280 800`.
+The [Vulkan guide](docs/vulkan.md)
+covers launching clients, adding a background or overlays and choosing
+between the lightweight canvas and gui. See the [example](examples/vulkan/main.jhp)
+and [nested event loop](examples/vulkan/nested.jhp).
 
 ## Script sessions
 
@@ -95,6 +121,9 @@ connected Unix socket. See [the external consumer](tests/consumer.jhp).
 - `way.render` writes `width * height * 4` bytes in stacking order and clips
   to the output. Each window keeps its own snapshot after releasing the
   client's buffer. `way.close` releases the snapshots, descriptors and listener.
+- `way.scene` borrows the visible snapshots in stacking order. Use
+  `server.revision` to detect changes, `way.hit` to locate a window and
+  `way.watches` to integrate another event loop. See [server lifetimes](docs/server.md).
 - The [headless driver](examples/driver.jhp) is one policy and control loop.
   Run `out/jway /absolute/private/socket WIDTH HEIGHT` for a server without
   an input controller. `--control` requires an inherited local socket on
@@ -108,11 +137,12 @@ text-input-v3. It accepts up to 16 clients and 32 surfaces, with dimensions
 up to 8192×8192. Popups, subsurfaces, drag-and-drop, hardware input and
 physical display output are outside its scope.
 
-For a single linear XR24 DMA-BUF plane, build `jbuild -C jway build egl`
+For a single linear XR24 or AR24 DMA-BUF plane, build `jbuild -C jway build egl`
 and request `way.session(body, dma=true)`. This selects `JWAY_EGL` or
 `$JWAY-egl` with `--dma` and needs surfaceless EGL, GLES 2 and a compatible
 GPU. An embedded server can install an [importer](output/mod.jhp) before
 clients connect. Keep its context alive until the server closes.
+Use `dma=true, vulkan=true` to combine EGL import with Vulkan composition.
 
 ```sh
 jbuild -C jway test --groups
@@ -120,6 +150,7 @@ jbuild -C jway test cli/version control/launch package/linux
 jbuild -C jway test --show protocol/drag
 jbuild -C jway test protocol/pixels protocol/isolation protocol/scale
 jbuild -C jway test control/stream control/isolation package/library
+jbuild -C jway test vulkan/scene vulkan/hello vulkan/nested
 jbuild -C gui test headless/shm
 jbuild -C jterm test headless/mouse wayland/composition wayland/resize
 ```

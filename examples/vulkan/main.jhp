@@ -1,0 +1,52 @@
+// The server and the Vulkan drawing library meet here. Both the private
+// readback server and a nested compositor use the same texture cache.
+import jway.output.vulkan as gpu
+import canvas as ui
+include "../importer.jhp"
+
+module vk = gpu.Vulkan(ui)
+struct Output { window: ui.Window, cache: gpu.Cache(ui.Window, ui.Image), drawn: i64 }
+include "nested.jhp"
+
+fn offscreen(context: *u8, s: *way.Server) -> *u8 {
+    let out = context as *Output
+    if !ui.offscreen(&out.window, s.width, s.height) { return null }
+    ui.device(&out.window)
+}
+
+fn draw(out: *Output, s: *way.Server) -> bool {
+    if !ui.clear(&out.window, 0) || !vk.draw(s, &out.window, &out.cache) ||
+       !ui.present(&out.window) { return false }
+    out.drawn = s.revision
+    true
+}
+
+fn readback(context: *u8, s: *way.Server) -> *u8 {
+    let out = context as *Output
+    if s.revision != out.drawn && !draw(out, s) { return null }
+    ui.read_pixels(&out.window)
+}
+
+fn main(argc: i64, argv: **u8) -> i64 {
+    var out = zeroed(Output)
+    if argc == 2 && equal(argv[1], "--device") {
+        if !ui.offscreen(&out.window, 1, 1) { put(2, "jway: cannot open Vulkan output\n"); return 1 }
+        println(ui.device(&out.window))
+        ui.close(&out.window)
+        return 0
+    }
+    let supervised = argc > 1 && equal(argv[1], "--supervised")
+    if supervised || (argc > 1 && equal(argv[1], "--nested")) {
+        if supervised && socket.peer_pid(0) < 1 { put(2, "jway: expected a private control socket\n"); return 2 }
+        let dma = argc == 6 && equal(argv[5], "--dma")
+        if argc != 5 && !dma {
+            put(2, "Usage: jway-vulkan --nested /private/wayland-socket WIDTH HEIGHT [--dma]\n")
+            return 2
+        }
+        return nested(&out, argv[2], number(argv[3]), number(argv[4]), argv + argc + 1, dma, supervised)
+    }
+    var renderer = Renderer { context: (&out) as *u8, name: null, open: offscreen, render: readback }
+    let result = drive_egl(argc, argv, &renderer)
+    ui.close(&out.window)
+    result
+}

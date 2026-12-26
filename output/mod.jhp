@@ -1,4 +1,7 @@
-// One linear XRGB8888 plane. The server owns the fd. An importer may
+pub const XR24 = 0x34325258
+pub const AR24 = 0x34325241
+
+// One linear plane per buffer. The server owns the fd. An importer may
 // associate a resource with the plane until release, without retaining
 // the transient destination or using the client's shared file offset.
 pub struct Plane {
@@ -6,6 +9,8 @@ pub struct Plane {
     image: *u8
 }
 
+// Register one importer for each supported format. Existing XRGB8888
+// importers never receive ARGB8888 data without explicitly opting in.
 pub struct Importer {
     context: *u8
     acquire: fn(*u8, *Plane) -> bool

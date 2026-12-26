@@ -1,0 +1,89 @@
+// Supply a canvas at the call site so a headless server has no graphics dependency.
+import "../mod.jhp" as way
+
+pub signature Canvas {
+    type Window
+    type Image
+    type Rect
+    fn rect(x: i64, y: i64, width: i64, height: i64) -> Rect
+    fn clip(w: *Window, bounds: Rect) -> bool
+    fn unclip(w: *Window) -> bool
+    fn upload_bgra(w: *Window, img: *Image, width: i64, height: i64, data: *u8, bytes: i64) -> bool
+    fn blit(w: *Window, img: Image, dst: Rect) -> bool
+    fn free_image(w: *Window, img: Image) -> bool
+}
+
+struct Texture(I) { id: i64, frame: i64, image: I }
+
+// Keep one zeroed cache per server and output window. Never retain a
+// borrowed snapshot or identify a client by the address of its window.
+pub struct Cache(W, I) {
+    private server: *way.Server, private owner: *W
+    private textures: [way.MAX_WINDOWS]Texture(I)
+}
+
+fn visible(view: *way.Scene, id: i64) -> bool {
+    var i = 0
+    while i < view.count {
+        if view.layers[i].id == id { return true }
+        i += 1
+    }
+    false
+}
+
+pub module Vulkan(comptime G: Canvas) {
+    fn retire(w: *G.Window, cache: *Cache(G.Window, G.Image), view: *way.Scene) {
+        var i = 0
+        while i < way.MAX_WINDOWS {
+            let t = &cache.textures[i]
+            if t.id != 0 && (view == null || !visible(view, t.id)) {
+                G.free_image(w, t.image)
+                *t = zeroed(Texture(G.Image))
+            }
+            i += 1
+        }
+    }
+
+    pub fn release(w: *G.Window, cache: *Cache(G.Window, G.Image)) {
+        if w == null || cache == null || cache.owner != w { return }
+        retire(w, cache, null)
+        cache.owner = null
+        cache.server = null
+    }
+
+    fn paint(w: *G.Window, cache: *Cache(G.Window, G.Image), l: *way.Layer) -> bool {
+        var i = 0
+        var empty = -1
+        while i < way.MAX_WINDOWS && cache.textures[i].id != l.id {
+            if cache.textures[i].id == 0 { empty = i }
+            i += 1
+        }
+        if i == way.MAX_WINDOWS { i = empty }
+        if i < 0 { return false }
+        let t = &cache.textures[i]
+        if t.id != l.id || t.frame != l.frame {
+            if !G.upload_bgra(w, &t.image, l.width * l.scale, l.height * l.scale, l.pixels, l.size) {
+                return false
+            }
+            t.id = l.id
+            t.frame = l.frame
+        }
+        G.blit(w, t.image, G.rect(l.x, l.y, l.width, l.height))
+    }
+
+    // Queue back-to-front textured draws between clear and present. The caller
+    // controls the background, overlays, and whether to display or read back.
+    pub fn draw(s: *way.Server, w: *G.Window, cache: *Cache(G.Window, G.Image)) -> bool {
+        var view = zeroed(way.Scene)
+        if w == null || cache == null ||
+           (cache.owner != null && (cache.owner != w || cache.server != s)) ||
+           !way.scene(s, &view) ||
+           !G.clip(w, G.rect(0, 0, view.width, view.height)) { return false }
+        cache.owner = w
+        cache.server = s
+        retire(w, cache, &view)
+        var i = 0
+        while i < view.count && paint(w, cache, &view.layers[i]) { i += 1 }
+        G.unclip(w) && i == view.count
+    }
+}

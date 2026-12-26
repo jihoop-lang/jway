@@ -1,0 +1,152 @@
+# Vulkan Wayland 컴포지터 만들기
+
+jway는 클라이언트 소켓, 창 상태, 커밋한 픽셀을 관리합니다. 창을 어디에 놓고
+그 주변에 무엇을 그릴지는 컴포지터가 정합니다. [Vulkan 어댑터](../../output/vulkan.jhp)는
+보이는 창마다 텍스처가 있는 사각형을 만들고 Vulkan으로 화면 경계를 잘라
+창을 순서대로 합성합니다.
+
+## 장치 선택
+
+현재 jway와 gui 소스를 나란히 두세요. Vulkan 컴포지터 빌드에는 gui의
+[canvas](https://github.com/jihoop-lang/gui/tree/main/canvas) 디렉터리만
+필요합니다. 글꼴, 위젯, 이미지 디코더나 별도 패키지를 받지 않아도 됩니다.
+실행 환경에는 Linux, glibc 2.34 이상, `libvulkan.so.1`, Vulkan 1.1 드라이버가
+필요합니다. 작업 공간 루트에서 Jihoop 0.18.1로 빌드하세요.
+
+```sh
+export PATH="$PWD/jbuild/out:$PWD/jihoop-script/out:$PWD/jihoop/out:$PATH"
+(cd jway/toolchain && jihoop fetch --local jihoop ../../jihoop)
+jbuild -C jway build vulkan
+export JWAY_VULKAN="$PWD/jway/out/jway-vulkan"
+"$JWAY_VULKAN" --device
+```
+
+장치 이름에 Radeon 같은 GPU 이름이 나오면 GPU로 렌더링합니다.
+Mesa lavapipe는 보통 `llvmpipe`로 표시되며 CPU에서 Vulkan을 실행합니다.
+소프트웨어 렌더링을 시도하려면 설치된 드라이버의 매니페스트 경로를
+해당 명령에 지정하세요. 다음은 Linux x86-64 환경의 예입니다.
+
+```sh
+VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json "$JWAY_VULKAN" --device
+```
+
+이 환경 변수를 물려받는 앱도 같은 드라이버를 사용합니다. 기본 정적
+실행 파일 `jway`는 Vulkan 없이 자체 CPU 합성기를 씁니다. Vulkan 초기화에
+실패하면 `jway-vulkan`은 오류를 알립니다.
+
+## Wayland 데스크톱 안에서 실행하기
+
+[실행 스크립트](../../examples/nested.jhps)는 전용 소켓을 만들고 부모
+화면에 1280 × 800 창을 띄운 다음 첫 프레임이 그려지면 클라이언트를
+시작합니다. 아래 명령은 하나씩 실행하세요. 첫 번째 명령에는
+[빌드한 gui 예제](start.md)가 필요합니다. 두 번째 명령에는 Wayland를
+지원하는 Vulkan Tools와 DMA-BUF를 읽을 수 있는 GPU가 필요합니다.
+
+```sh
+jihoop-script run --offline jway/examples/nested.jhps -- "$PWD/gui/out/hello"
+jihoop-script run --offline jway/examples/nested.jhps -- --dma vkcube --wsi wayland
+```
+
+창을 클릭하면 앞으로 올라옵니다. gui 예제의 제목 표시줄을 끌면 창이
+이동합니다. [이벤트 루프](../../examples/vulkan/nested.jhp)는 부모 창이
+받은 포인터, 스크롤, 물리 키 이벤트를 전달합니다. 서버는 클라이언트에
+미국식 키맵을 제공합니다. 바깥 창을 닫거나 실행한 앱을 종료하면 세션이
+끝납니다. 이 실행 방식으로 부모 데스크톱에 자동 입력을 보낼 수는 없습니다.
+
+여러 앱을 띄우려면 첫 터미널에서 서버를 계속 실행하세요. 출력된 절대
+경로를 두 번째 터미널에 복사해 각 앱의 `WAYLAND_DISPLAY`로 지정합니다.
+DMA-BUF도 받으려면 높이 뒤에 `--dma`를 붙이세요.
+
+```sh
+dir=$(mktemp -d)
+echo "$dir/display"
+"$JWAY_VULKAN" --nested "$dir/display" 1280 800
+rmdir "$dir"
+```
+
+```sh
+env -u WAYLAND_SOCKET WAYLAND_DISPLAY=/absolute/path/to/display gui/out/hello
+```
+
+두 모드 모두 기존 컴포지터의 창 안에 화면 하나를 만듭니다. DRM/KMS로
+모니터에 직접 출력하거나 물리 입력 장치를 제어하는 기능은 예제에 포함하지 않았습니다.
+
+## 헤드리스 화면 캡처하기
+
+[Script 세션](session.md)에 `vulkan=true`를 지정합니다.
+`way.output`이나 `way.screenshot`이 새 프레임을 요청하면 컴포지터가
+합성합니다. 부모 화면 없이 실행할 수 있습니다.
+
+```sh
+jihoop-script run --offline jway/examples/hello.jhps -- "$PWD/gui/out/hello" jway/out/vulkan.bmp --vulkan
+```
+
+클라이언트의 버퍼 전달 방식과 컴포지터의 합성 방식은 따로 선택합니다.
+GPU와 소프트웨어 Vulkan에서 모두 공유 메모리를 쓸 수 있습니다.
+`dma=true`도 함께 지정하면 선형 XR24 및 AR24 [DMA-BUF](protocols.md)
+평면을 받습니다. EGL로 평면을 읽어 서버의 스냅샷에 복사한 다음
+Vulkan에 올리므로 이 경로에는 CPU 복사가 있습니다.
+
+## 직접 컴포지터 작성하기
+
+jway, gui와 나란히 만든 프로젝트의 `jihoop.jihoop`에 다음 의존성을
+추가하세요. 경로는 매니페스트가 있는 디렉터리를 기준으로 합니다.
+
+```text
+dep jway path "../jway"
+dep canvas path "../gui/canvas"
+```
+
+다음 예제는 화면 없이 한 프레임을 그립니다. 클라이언트를 받으려면
+`null` 대신 전용 소켓의 절대 경로를 넘기고 [서버 루프](server.md)를
+돌리세요. [실행 가능한 컴포지터](../../examples/vulkan/main.jhp)도 참고하세요.
+`vk.draw` 앞에서 배경을, 뒤에서 패널이나 커서를 그릴 수 있습니다.
+
+```jihoop
+import jway as way
+import jway.output.vulkan as gpu
+import canvas as ui
+import std.io { println }
+
+module vk = gpu.Vulkan(ui)
+
+fn main() -> i64 {
+    var s = zeroed(way.Server)
+    var w = zeroed(ui.Window)
+    var cache = zeroed(gpu.Cache(ui.Window, ui.Image))
+    if !way.open(&s, null, 640, 480) { return 1 }
+    if !ui.offscreen(&w, s.width, s.height) { way.close(&s); return 2 }
+    let ok = ui.clear(&w, 0x18212e) && vk.draw(&s, &w, &cache) &&
+             ui.fill(&w, ui.rect(0, 0, s.width, 4), 0x42b3a8) && ui.present(&w)
+    if ok { println(ui.device(&w)) }
+    vk.release(&w, &cache)
+    ui.close(&w)
+    way.close(&s)
+    if ok { 0 } else { 3 }
+}
+```
+
+서버와 출력 창의 조합마다 0으로 초기화한 캐시 하나를 유지합니다.
+새 프레임에서는 바뀐 텍스처를 올리고 창을 옮기거나 순서를 바꿀 때는
+재사용합니다. 화면에서 사라진 창의 텍스처는 다음 그리기에서 정리합니다.
+서버나 출력 창을 재사용하기 전에 캐시를 해제하세요. 창을 닫으면 남은
+이미지도 모두 해제됩니다.
+
+글자, 위젯과 이미지 로딩이 필요한 데스크톱에서는 의존성만
+`dep canvas path "../gui"`로 바꾸고 gui의 의존성을 받으세요. import와
+그리기 루프는 그대로 쓸 수 있습니다. 다른 렌더러를 쓰려면 빌려온
+[장면](server.md)을 순회하거나 `gpu.Canvas`에 맞는 모듈을 넘기세요.
+
+## 컴포지터 검증하기
+
+`jbuild -C jway test vulkan/scene vulkan/nested`로 독립 canvas 빌드와
+전용 화면에서 두 창이 겹칠 때의 동작을 확인합니다. `vulkan/desktop`은
+같은 코드를 전체 gui로 빌드하므로 gui의 의존성도 필요합니다. 이 세 검사는
+GPU와 lavapipe에서 모두 실행할 수 있습니다.
+
+선택 검사인 `vulkan_wsi/dma`와 `vulkan_wsi/shm`은 `vkcube --wsi wayland`를
+실행합니다. 첫 번째에는 DMA-BUF를 지원하는 하드웨어가 필요합니다.
+두 번째는 클라이언트에 lavapipe를 사용합니다. 드라이버 매니페스트가
+`/usr/share/vulkan/icd.d` 밖에 있으면 `JWAY_LAVAPIPE`에 경로를 지정하세요.
+`kwin_wayland`와 `dbus-run-session`이 있으면 `vulkan_wsi/kwin`으로 가상
+부모 화면에서도 검증할 수 있습니다.

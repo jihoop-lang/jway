@@ -44,11 +44,17 @@ fn version(kind: i64) -> i64 {
     1
 }
 
-fn globals(s: *Server) -> i64 { if s.importer != null { DMA } else { TEXT_MANAGER } }
+fn globals(s: *Server) -> i64 {
+    if s.importer != null || s.argb_importer != null { DMA } else { TEXT_MANAGER }
+}
+
+fn advertise_plane(c: *Client, id: i64, v: i64, format: i64) {
+    if v >= 3 { event(c, id, 1, [format, 0, 0]) }
+    else { event(c, id, 0, [format]) }
+}
 
 fn output(c: *Client, id: i64, v: i64) -> bool {
     let s = c.server
-    c.output = id
     begin(c, id, 0)
     word(c, 0)
     word(c, 0)
@@ -62,6 +68,22 @@ fn output(c: *Client, id: i64, v: i64) -> bool {
     event(c, id, 1, [3, s.width, s.height, 60000])
     if v >= 2 { event(c, id, 3, [1]); empty(c, id, 2) }
     !c.link.failed
+}
+
+// Libraries in one process can bind the same wl_output independently.
+// A resize goes to each live binding. Surface enter/leave uses those same ids.
+fn notify_outputs(c: *Client, w: *Window, op: i64) {
+    var left = c.outputs
+    var id = 1
+    while left > 0 && id < OBJECTS && !c.link.failed {
+        let obj = c.objects + id
+        if obj.kind == OUTPUT {
+            if w == null { output(c, id, obj.version) }
+            else { event(c, w.surface, op, [id]) }
+            left -= 1
+        }
+        id += 1
+    }
 }
 
 fn registry_request(c: *Client, obj: *Object, r: *Request) -> bool {
@@ -91,15 +113,25 @@ fn registry_request(c: *Client, obj: *Object, r: *Request) -> bool {
     if k < 1 || k > globals(c.server) || name == null || !equal(name, interface(k)) ||
        v < 1 || v > version(k) || create(c, id, k, v) == null { return false }
     if k == SHM { event(c, id, 0, [0]); event(c, id, 0, [1]) }
-    if k == OUTPUT { return output(c, id, v) }
+    if k == OUTPUT {
+        c.outputs += 1
+        if !output(c, id, v) { return false }
+        var i = 0
+        while i < MAX_WINDOWS {
+            let w = c.server.windows + i
+            if w.client == c && w.pixels != null { event(c, w.surface, 0, [id]) }
+            i += 1
+        }
+        return !c.link.failed
+    }
     if k == WM { c.wm = id }
     if k == SEAT {
         if v >= 2 { label(c, id, 1, "seat0") }
         event(c, id, 0, [3])
     }
     if k == DMA {
-        if v >= 3 { event(c, id, 1, [0x34325258, 0, 0]) }
-        else { event(c, id, 0, [0x34325258]) }
+        if c.server.importer != null { advertise_plane(c, id, v, XR24) }
+        if c.server.argb_importer != null { advertise_plane(c, id, v, AR24) }
     }
     !c.link.failed
 }

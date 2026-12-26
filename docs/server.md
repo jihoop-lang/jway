@@ -22,3 +22,24 @@ connected Unix socket. See [the external consumer](../tests/consumer.jhp).
   Run `out/jway /absolute/private/socket WIDTH HEIGHT` for a server without
   an input controller. `--control` requires an inherited local socket on
   standard input. Set `JWAY_TRACE=1` to trace incoming requests.
+
+## Borrow a scene and share an event loop
+
+`way.scene(&server, &view)` fills the first `view.count` layers of a
+`way.Scene` in back-to-front order. Fully offscreen windows are skipped.
+Coordinates and sizes are logical. Partially clipped windows keep their
+full rectangle. `layer.pixels` is tightly packed premultiplied BGRA8 at
+`width * scale` by `height * scale`. Borrow these pixels only until the
+next dispatch or close. The pair `id`, `frame` lets a renderer reuse a
+texture when only the position changes.
+
+- Compose when `server.revision` changes or the parent requests a redraw.
+- `way.hit(&server, x, y)` finds the frontmost window. Use `way.focus` to
+  select it and `way.motion_at` for output coordinates, including during moves.
+- `way.resize_output` announces the new mode and reconfigures fullscreen clients.
+- `way.watches(&server, &set)` fills a `way.Watches` with borrowed descriptors.
+  Dispatch immediately when `set.pending` is true. On wakeup, call
+  `way.poll(&server, 0, -1)` and rebuild the list before waiting again.
+  The server retains ownership of the descriptors.
+
+See [Build a Vulkan Wayland compositor](vulkan.md) for a complete drawing example.

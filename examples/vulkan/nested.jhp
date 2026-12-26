@@ -1,0 +1,164 @@
+// One real Wayland window on the parent display, one private server inside.
+// Only host input received by this window is forwarded to its clients.
+import libjihoop.linux { POLLIN, poll_fd, os_close }
+
+struct Seat {
+    restore: i64, pressed: i64, last: i64
+    buttons: [3]bool, inside: bool
+    x: i64, y: i64, dx: i64, dy: i64
+}
+
+fn cancel_grab(seat: *Seat) {
+    seat.pressed = 0
+    seat.buttons = zeroed([3]bool)
+    seat.dx = 0
+    seat.dy = 0
+}
+
+fn accepts_pointer(s: *way.Server, seat: *Seat) -> bool {
+    s.focused != null && (s.focused.id == seat.pressed ||
+        (seat.inside && s.focused == way.hit(s, seat.x, seat.y)))
+}
+
+fn arrange(s: *way.Server, seat: *Seat) {
+    var view = zeroed(way.Scene)
+    if !way.scene(s, &view) || view.count == 0 { return }
+    var i = 0
+    while i < view.count {
+        let layer = &view.layers[i]
+        if layer.id > seat.last {
+            let w = way.window(s, layer.id)
+            if !w.fullscreen {
+                let x = 48 * (i % 6)
+                let y = 40 * (i % 6)
+                if x < s.width && y < s.height { way.move(w, x, y) }
+            }
+            seat.last = layer.id
+        }
+        i += 1
+    }
+    if s.auto_focus && s.focused == null { way.focus(way.window(s, view.layers[view.count - 1].id)) }
+}
+
+fn pointer(s: *way.Server, seat: *Seat, code: i64, down: bool, x: i64, y: i64) {
+    if seat.pressed != 0 && (s.focused == null || s.focused.id != seat.pressed) { cancel_grab(seat) }
+    let button = code - 0x110
+    if button < 0 || button >= 3 || seat.buttons[button] == down { return }
+    seat.inside = true
+    seat.x = x
+    seat.y = y
+    if down && seat.pressed == 0 {
+        let w = way.hit(s, x, y)
+        if w == null || !way.focus(w) { return }
+        seat.pressed = w.id
+    }
+    way.motion_at(s, x, y)
+    way.button(s, code, down)
+    seat.buttons[button] = down
+    // Releasing another button must not terminate a left-button move.
+    if !seat.buttons[0] && !seat.buttons[1] && !seat.buttons[2] { seat.pressed = 0 }
+}
+
+fn run_nested(out: *Output, s: *way.Server, supervised: bool) -> i64 {
+    let w = &out.window
+    var seat = zeroed(Seat)
+    var set = zeroed(way.Watches)
+    var ready = false
+    while true {
+        if s.revision != out.drawn {
+            arrange(s, &seat)
+            if seat.pressed != 0 && (s.focused == null || s.focused.id != seat.pressed) { cancel_grab(&seat) }
+            if !draw(out, s) { return 1 }
+        }
+        if !way.watches(s, &set) { return 1 }
+        if supervised {
+            // Let the launcher start its client only after our first present.
+            if !ready && !done(true) { return 1 }
+            ready = true
+            set.fds[set.count] = poll_fd(0, POLLIN)
+        }
+        let n = set.count + (supervised as i64)
+        let event = ui.poll_with_fds(w, if set.pending { 0 } else { -1 }, &set.fds[0], n)
+        match event {
+            ui.Wake(index, _) => { if supervised && index == set.count { return 0 } }
+            ui.Quit => { return 0 }
+            ui.Failed => { return 1 }
+            ui.Redraw => {
+                if !way.resize_output(s, w.width, w.height) { return 1 }
+                out.drawn = 0
+            }
+            ui.Focus(active) => {
+                s.auto_focus = active
+                if !active {
+                    seat.restore = if s.focused == null { 0 } else { s.focused.id }
+                    way.blur(s)
+                    cancel_grab(&seat)
+                } else {
+                    way.focus(way.window(s, seat.restore))
+                    seat.restore = 0
+                    arrange(s, &seat)
+                }
+            }
+            ui.Scan(code, down) => { way.key(s, code, down); }
+            ui.Motion(x, y) => {
+                seat.inside = true
+                seat.x = x
+                seat.y = y
+                if accepts_pointer(s, &seat) { way.motion_at(s, x, y) }
+            }
+            ui.Leave => { seat.inside = false; seat.dx = 0; seat.dy = 0 }
+            ui.Click(x, y) => { pointer(s, &seat, 0x110, true, x, y) }
+            ui.Release(x, y) => { pointer(s, &seat, 0x110, false, x, y) }
+            ui.MouseButton(button, down, x, y) => {
+                pointer(s, &seat, if button == 2 { 0x112 } else { 0x111 }, down, x, y)
+            }
+            ui.Scroll(dx, dy) => {
+                if accepts_pointer(s, &seat) {
+                    seat.dx += dx
+                    seat.dy += dy
+                    if seat.dx / 256 != 0 || seat.dy / 256 != 0 { way.scroll(s, seat.dx / 256, seat.dy / 256) }
+                    seat.dx = seat.dx % 256
+                    seat.dy = seat.dy % 256
+                }
+            }
+            _ => {}
+        }
+        // Also drain buffered client requests during bursts of host events.
+        if way.poll(s, 0, -1) < 0 { return 1 }
+    }
+    1
+}
+
+fn nested(out: *Output, path: *u8, width: i64, height: i64, entries: **u8, dma: bool, supervised: bool) -> i64 {
+    var s = zeroed(way.Server)
+    if !way.open(&s, path, width, height) {
+        return startup_error(supervised, "invalid output or unavailable socket")
+    }
+    s.trace = env.get(entries, "JWAY_TRACE") != null
+    var context = zeroed(egl.Context)
+    var imports = zeroed(Imports)
+    if dma {
+        if !egl.open(&context) {
+            way.close(&s)
+            return startup_error(supervised, "cannot open surfaceless EGL")
+        }
+        imports = formats(&context)
+        install(&s, &imports)
+    }
+    let w = &out.window
+    var status = 1
+    if ui.open(w, "jway Vulkan", width, height, entries) && ui.enable_raw_keyboard(w) &&
+       way.resize_output(&s, w.width, w.height) {
+        put(2, "jway Vulkan device: ")
+        put(2, ui.device(w))
+        put(2, "\n")
+        status = run_nested(out, &s, supervised)
+    } else {
+        status = startup_error(supervised, "cannot open parent Wayland window or Vulkan device")
+    }
+    if supervised { os_close(0) }
+    ui.close(w)
+    way.close(&s)
+    if dma { egl.close(&context) }
+    status
+}

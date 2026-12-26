@@ -1,0 +1,5 @@
+package "jway-vulkan" {
+    entry "main.jhp"
+}
+dep jway path "../.."
+dep canvas path "../../../gui/canvas"

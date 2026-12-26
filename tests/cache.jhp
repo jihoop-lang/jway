@@ -1,0 +1,82 @@
+// Observe adapter calls without opening Vulkan or inspecting the cache.
+import "../mod.jhp" as way
+import "../output/vulkan.jhp" as gpu
+import libjihoop.socket
+import libjihoop.linux *
+import std.bytes { length, copy_bytes }
+include "../testing/client.jhp"
+
+module Counter {
+    pub struct Window { active: bool, fail: bool, uploads: i64, draws: i64, releases: i64, x: i64 }
+    pub struct Rect { x: i64, y: i64, width: i64, height: i64 }
+    pub struct Image { live: bool }
+    pub fn rect(x: i64, y: i64, w: i64, h: i64) -> Rect {
+        Rect { x: x, y: y, width: w, height: h }
+    }
+    pub fn clip(w: *Window, bounds: Rect) -> bool {
+        if w.active || bounds.width != 4 || bounds.height != 4 { return false }
+        w.active = true
+        true
+    }
+    pub fn unclip(w: *Window) -> bool {
+        if !w.active { return false }
+        w.active = false
+        true
+    }
+    pub fn upload_bgra(w: *Window, img: *Image, width: i64, height: i64, data: *u8, bytes: i64) -> bool {
+        if !w.active || w.fail || width != 2 || height != 2 || bytes != 16 || data == null { return false }
+        w.uploads += 1
+        img.live = true
+        true
+    }
+    pub fn blit(w: *Window, img: Image, dst: Rect) -> bool {
+        if !w.active || !img.live { return false }
+        w.x = dst.x
+        w.draws += 1
+        true
+    }
+    pub fn free_image(w: *Window, img: Image) -> bool {
+        if !img.live { return false }
+        w.releases += 1
+        true
+    }
+}
+
+module vk = gpu.Vulkan(Counter)
+
+pub fn cache() -> i64 {
+    var s = zeroed(way.Server)
+    var other = zeroed(way.Server)
+    var w = zeroed(Counter.Window)
+    var foreign = zeroed(Counter.Window)
+    var c = zeroed(gpu.Cache(Counter.Window, Counter.Image))
+    if !way.open(&s, null, 4, 4) || !way.open(&other, null, 4, 4) { return 1 }
+    let fd = connect(&s)
+    let file = backing(0x1234)
+    if !prepare(&s, fd, file, 12) || !submit(&s, fd) || !vk.draw(&s, &w, &c) { return 2 }
+    let id = s.focused.id
+    vk.release(&foreign, &c)
+    if vk.draw(&other, &w, &c) || vk.draw(&s, &foreign, &c) || foreign.releases != 0 { return 3 }
+    if !way.move(s.focused, 1, 2) || !vk.draw(&s, &w, &c) || w.active ||
+       w.draws != 2 || w.uploads != 1 || w.releases != 0 || w.x != 1 { return 4 }
+    if !send(fd, [6, 1, 10, 0, 0], -1) || !send(fd, [6, 6], -1) || way.poll(&s, 100, -1) != 1 { return 5 }
+    w.fail = true
+    if vk.draw(&s, &w, &c) || w.active || w.draws != 2 { return 6 }
+    w.fail = false
+    if !vk.draw(&s, &w, &c) || w.draws != 3 || w.uploads != 2 { return 7 }
+    os_close(fd)
+    if way.poll(&s, 100, -1) != 1 || !vk.draw(&s, &w, &c) || w.releases != 1 { return 8 }
+    way.close(&s)
+    if !way.open(&s, null, 4, 4) { return 9 }
+    let next = connect(&s)
+    if !prepare(&s, next, file, 12) || !submit(&s, next) || way.window(&s, id) != null ||
+       !vk.draw(&s, &w, &c) || w.uploads != 3 { return 10 }
+    vk.release(&w, &c)
+    vk.release(&w, &c)
+    if w.releases != 2 || !vk.draw(&other, &foreign, &c) { return 11 }
+    os_close(file)
+    os_close(next)
+    way.close(&s)
+    way.close(&other)
+    0
+}

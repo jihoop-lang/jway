@@ -8,6 +8,11 @@ x86-64와 AArch64용 정적 실행 파일입니다. Jihoop의 유닉스 소켓, 
 파일 디스크립터 전달 기능을 사용합니다. C 컴파일러, libwayland, wlroots,
 GPU, 데스크톱 세션은 필요하지 않습니다.
 
+선택 기능인 [Vulkan 컴포지터](docs/ko/vulkan.md)는 헤드리스로 실행하거나
+다른 Wayland 화면 안에 창으로 띄울 수 있습니다. 그래픽은 독립적인
+`canvas` 패키지가 담당합니다. 전체 gui로 데스크톱을 만들 때도 같은
+합성 코드를 쓸 수 있습니다.
+
 ## 실행해 보기
 
 `jpm install jway`는 GitHub 릴리스에서 헤드리스 컴포지터를 받거나
@@ -17,23 +22,46 @@ jterm 같은 프로그램은 화면 테스트에서만 jway를 사용합니다.
 
 이웃한 `jihoop`, `jihoop-script`, `jbuild` 저장소의 현재 코드를 빌드한 뒤
 작업 공간 루트에서 다음 명령을 실행하세요. [GUI 예제](examples/hello.jhps)에는
-이웃한 `gui` 저장소와 Vulkan 드라이버도 필요합니다. 공유 메모리 경로에서는
-소프트웨어 Vulkan 드라이버도 쓸 수 있습니다.
+이웃한 `gui` 저장소와 Vulkan 드라이버도 필요합니다. jbuild는
+[toolchain](toolchain/jihoop.jihoop)에 고정한 Jihoop 0.18.1을 씁니다.
+이미 빌드한 0.18.1이 있으면 `JIHOOP`에 컴파일러의 절대 경로를 지정하고
+toolchain을 받는 단계는 건너뛰어도 됩니다. 마지막 세 명령으로 선택 기능인
+Vulkan 컴포지터를 실행합니다.
 
 ```sh
 export PATH="$PWD/jbuild/out:$PWD/jihoop-script/out:$PWD/jihoop/out:$PATH"
+(cd jway/toolchain && jihoop fetch --local jihoop ../../jihoop)
 jbuild -C jway build
 jbuild -C gui build
 export JWAY="$PWD/jway/out/jway"
 "$JWAY" --version
 export JIHOOP_GUI_ASSETS="$PWD/gui/assets"
 jihoop-script run --offline jway/examples/hello.jhps -- "$PWD/gui/out/hello" jway/out/hello.bmp
+jbuild -C jway build vulkan
+jway/out/jway-vulkan --device
+jihoop-script run --offline jway/examples/hello.jhps -- "$PWD/gui/out/hello" jway/out/vulkan.bmp --vulkan
 ```
 
 첫 프레임이 도착하면 테마와 창 크기를 바꾸고 제목 표시줄을 끈 다음
 960×640 화면 전체를 BMP로 저장합니다. `jbuild -C jway test example/hello`는
 같은 스크립트를 독립 실행 파일로도 빌드하고 `PATH`를 비운 채 실행한 뒤
 두 캡처를 비교합니다.
+
+## Vulkan으로 합성하기
+
+`jway-vulkan --device`로 선택된 장치를 확인하세요. GPU 드라이버와
+Mesa lavapipe 모두 사용할 수 있습니다. `way.session(body, vulkan=true)`는
+`JWAY_VULKAN` 또는 `$JWAY-vulkan`을 실행합니다. 콜백 안에서는
+`way.renderer(d)`로 장치 이름을 읽습니다. 기본 `jway`는 CPU에서 합성합니다.
+
+Wayland 데스크톱에서는 위 빌드를 마친 뒤 [실행 스크립트](examples/nested.jhps)를
+`jihoop-script run --offline jway/examples/nested.jhps -- "$PWD/gui/out/hello"`로
+실행해 보세요. 여러 앱을 같은 소켓에 연결하려면
+`jway/out/jway-vulkan --nested /absolute/private/socket 1280 800`을 실행하세요.
+[Vulkan 안내서](docs/ko/vulkan.md)에서
+앱을 실행하는 법, 배경과 오버레이를 추가하는 법, 경량 canvas와 전체 gui를
+선택하는 법을 설명합니다. [예제](examples/vulkan/main.jhp)와
+[중첩 화면 이벤트 루프](examples/vulkan/nested.jhp)도 참고하세요.
 
 ## Script 세션
 
@@ -96,6 +124,10 @@ Jihoop에서 `import jway as way`로 불러옵니다. `way.Server`를 0으로 �
   `width * height * 4`바이트를 씁니다. 클라이언트 버퍼를 반환한 뒤에도
   창마다 독립된 프레임을 보관합니다. `way.close`가 프레임, 디스크립터와
   수신 소켓을 정리합니다.
+- `way.scene`은 보이는 창의 스냅샷을 쌓인 순서대로 빌려줍니다.
+  `server.revision`으로 변경을 감지하고 `way.hit`으로 창을 찾을 수 있습니다.
+  다른 이벤트 루프와 함께 쓰려면 [서버 안내서](docs/ko/server.md)의
+  `way.watches`를 참고하세요.
 - [헤드리스 드라이버](examples/driver.jhp)는 창 관리와 제어 루프의 예입니다.
   `out/jway /absolute/private/socket WIDTH HEIGHT`로 입력 제어기 없이
   서버를 실행할 수 있습니다. `--control`을 쓰려면 표준 입력으로 로컬 소켓을
@@ -108,11 +140,12 @@ Jihoop에서 `import jway as way`로 불러옵니다. `way.Server`를 0으로 �
 표면 32개, 해상도 8192×8192까지 받습니다. 팝업, 하위 표면, 드래그 앤 드롭,
 물리 입력 장치와 실제 모니터 출력은 지원 범위 밖입니다.
 
-선형 XR24 DMA-BUF 단일 평면을 받으려면 `jbuild -C jway build egl`로 빌드하고
+선형 XR24 또는 AR24 DMA-BUF 단일 평면을 받으려면 `jbuild -C jway build egl`로 빌드하고
 `way.session(body, dma=true)`를 쓰세요. `JWAY_EGL` 또는 `$JWAY-egl`을
 `--dma`와 함께 실행합니다. 화면 없는 EGL, GLES 2와 호환 GPU가 필요합니다.
 내장 서버에는 클라이언트가 연결하기 전에 [가져오기 구현](output/mod.jhp)을
 등록할 수 있습니다. 서버를 닫을 때까지 해당 컨텍스트를 유지하세요.
+`dma=true, vulkan=true`로 EGL 입력과 Vulkan 합성을 함께 쓸 수 있습니다.
 
 ```sh
 jbuild -C jway test --groups
@@ -120,6 +153,7 @@ jbuild -C jway test cli/version control/launch package/linux
 jbuild -C jway test --show protocol/drag
 jbuild -C jway test protocol/pixels protocol/isolation protocol/scale
 jbuild -C jway test control/stream control/isolation package/library
+jbuild -C jway test vulkan/scene vulkan/hello vulkan/nested
 jbuild -C gui test headless/shm
 jbuild -C jterm test headless/mouse wayland/composition wayland/resize
 ```

@@ -1,0 +1,23 @@
+// A separate parent compositor and D-Bus session. No desktop input.
+import "@std/testing.jhps" { with_cleanup }
+
+let runtime = env("XDG_RUNTIME_DIR")
+assert(runtime == env("JBUILD_TMP") + "/run" && !exists(runtime + "/outer"))
+with_cleanup(fn(defer) {
+    let parent = spawn_process(["kwin_wayland", "--virtual", "--socket", "outer", "--width", "1440",
+                                "--height", "900", "--no-lockscreen", "--no-global-shortcuts", "--no-kactivities"])
+    defer(stop_process, parent, 1000)
+    let until = monotonic_ns() + 5000000000
+    while !exists(runtime + "/outer") {
+        assert(monotonic_ns() < until, "KWin did not open its virtual display")
+        sleep_ms(20)
+    }
+    let vars = env()
+    vars.WAYLAND_DISPLAY = "outer"
+    let launcher = spawn_process([args[0], "run", "--offline", "examples/nested.jhps", "--", "--dma",
+                                  "vkcube", "--wsi", "wayland", "--width", "320", "--height", "200", "--c", "90"],
+                                 {"env":vars})
+    let status = wait_process(launcher, 15000)
+    if status == null { stop_process(launcher, 500) }
+    assert(status == 0, "nested launcher exited with status {status}")
+})

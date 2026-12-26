@@ -108,7 +108,9 @@ When refreshing them, keep this section with the project.
   in sync.
 - Keep the server in Jihoop. The shared-memory path must work without a
   C compiler, libwayland, wlroots, a GPU or a desktop session. Keep EGL
-  imports in the optional backend under `output/`.
+  imports in the optional backend under `output/`. Keep Vulkan composition
+  in `output/vulkan.jhp` and bind the standalone `../gui/canvas` package
+  in `examples/vulkan/`. The server itself has no graphics dependency.
 - Use `libjihoop.socket` and `std.socket_stream` for transport. Bound message
   lengths, buffer extents, descriptor queues and waits. A bad request from
   one client must leave other clients usable.
@@ -130,6 +132,9 @@ From the workspace root, run `jbuild -C jway build` and inspect
   transfers and `protocol/drag` for pointer grabs.
 - Use `control/lifecycle` for cleanup and `package/library` to check the
   public API from a separate Jihoop package.
+- Use `package/cache` for texture lifetimes, `vulkan/scene` for a standalone
+  canvas consumer and `vulkan/nested` for input and presentation. Use
+  `vulkan/desktop` to check the same source against the full gui.
 - Check an affected consumer with `jbuild -C gui test headless/shm` or
   `jbuild -C jterm test wayland/composition`. For DMA-BUF changes, use
   `protocol/dmabuf` and, on compatible hardware, `jbuild -C gui test headless/dma`.

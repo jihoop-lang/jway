@@ -22,6 +22,8 @@ fn call(d, name, id=0, a=0, b=0, c=0, data=b"", timeout=4000) {
     reply(d, name, timeout)
 }
 
+pub fn renderer(d) { call(d, "renderer").decode() }
+
 fn stop(d, close_control) {
     d.closed = true
     close_control()
@@ -32,9 +34,11 @@ fn stop(d, close_control) {
 
 // Allocate a fresh runtime directory and socket on every invocation.
 // The compositor receives one endpoint. Applications inherit neither.
-pub fn session(body: fn, width=1280, height=960, dma=false, executable=null) {
+fn display(body: fn, width, height, dma, executable, vulkan, nested) {
     let base = env("JWAY", "jway")
-    let program = if executable != null { executable } else if dma { env("JWAY_EGL", base + "-egl") } else { base }
+    let program = if executable != null { executable }
+                  else if vulkan { env("JWAY_VULKAN", base + "-vulkan") }
+                  else if dma { env("JWAY_EGL", base + "-egl") } else { base }
     with_cleanup(fn(defer) {
         let dir = tempdir("/tmp")
         let socket = dir + "/display"
@@ -44,14 +48,20 @@ pub fn session(body: fn, width=1280, height=960, dma=false, executable=null) {
         let close_control = defer(fd_close, a)
         let release = defer(fd_close, b)
         let flags = if dma { ["--dma"] } else { [] }
-        let pid = spawn_process([program, "--control", socket, str(width), str(height), ...flags], {"stdin_fd": b})
+        let mode = if nested { "--supervised" } else { "--control" }
+        let pid = spawn_process([program, mode, socket, str(width), str(height), ...flags], {"stdin_fd": b})
         let d = {"fd":a, "pid":pid, "dir":dir, "socket":socket, "width":width, "height":height,
                  "closed":false, "defer":defer}
         defer(stop, d, close_control)
         release()
         reply(d, "start", 3000)
+        if vulkan && !nested { assert(renderer(d) != "cpu", "Vulkan session requires jway-vulkan") }
         body(d)
     })
+}
+
+pub fn session(body: fn, width=1280, height=960, dma=false, executable=null, vulkan=false) {
+    display(body, width, height, dma, executable, vulkan, false)
 }
 
 pub fn environment(d, vars=null) {
@@ -76,6 +86,21 @@ pub fn launch(d, argv: list, vars=null, directory=null) {
     let defer = d.defer
     defer(fn() { if app.status == null { app.status = stop_process(app.pid, 500) } })
     app
+}
+
+// The parent window receives real input. Its inherited socket is only
+// for readiness and shutdown. It cannot accept any automation commands.
+pub fn run_nested(argv: list, width=1280, height=800, dma=false, executable=null, vars=null, directory=null) {
+    display(fn(d) {
+        let app = launch(d, argv, vars, directory)
+        while true {
+            app.status = wait_process(app.pid, 100)
+            // Closing the parent can make the client report a lost display.
+            // The compositor closes its control endpoint first in that case.
+            if read_fd(d.fd, 1, 0) == b"" { return 0 }
+            if app.status != null { return app.status }
+        }
+    }, width, height, dma, executable, true, true)
 }
 
 pub fn wait(app, timeout=5000) {

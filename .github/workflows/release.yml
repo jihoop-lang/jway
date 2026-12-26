@@ -18,6 +18,20 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: jihoop-lang/jihoop
+          ref: 20ab9bf6119c6ffde713146878e7c18e3bcde97b # Jihoop 0.18.1
+          path: out/compiler
+          persist-credentials: false
+      - name: Build the same compiler as the development toolchain
+        working-directory: out/compiler
+        run: |
+          mkdir -p out
+          bootstrap/stage1 "$(uname -m)" out
+          test "$(out/stage1 --version)" = "jihoop 0.18.1"
       - uses: jihoop-lang/jbuild@981f6fdf2502754bd3dd02288aada7c504cf0e4f # jbuild 0.2.0
+        env:
+          JIHOOP: ${{ github.workspace }}/out/compiler/out/stage1
         with:
           release: 'true'

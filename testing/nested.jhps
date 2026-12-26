@@ -1,0 +1,65 @@
+// The parent itself is a private jway display. Only the compositor connects
+// to it. The two ordinary Wayland applications use the inner socket.
+import "../automation.jhps" as way
+import "@std/testing.jhps" { with_cleanup }
+
+fn pixel(image, x, y) {
+    let i = (y * 960 + x) * 4
+    image[i:i+4]
+}
+
+fn client(d, defer) {
+    let vars = way.environment(d)
+    vars.WAYLAND_DISPLAY = env("JBUILD_TMP") + "/inner"
+    let app = {"pid":spawn_process([args[0]], {"env":vars}), "status":null}
+    defer(fn() { if app.status == null { stop_process(app.pid, 500) } })
+    app
+}
+
+way.session(fn(d) {
+    let inner = env("JBUILD_TMP") + "/inner"
+    let compositor = way.launch(d, [env("JWAY_VULKAN"), "--nested", inner, "960", "640"])
+    let w = way.window(d, "jway Vulkan", compositor)
+    let black = b"\0\0\0\xff"
+    assert(way.pixels(w) == black * (960 * 640))
+    with_cleanup(fn(defer) {
+        let first = client(d, defer)
+        let dark = way.wait_pixels(w, img => pixel(img, 10, 10) != black)
+        way.key(w, "Space")
+        let light = way.wait_pixels(w, img => pixel(img, 10, 10) != pixel(dark, 10, 10))
+        let second = client(d, defer)
+        // The second window starts at (48,40). Expose the first by clicking
+        // its left edge, then send Escape to the newly focused client only.
+        way.wait_pixels(w, img => pixel(img, 58, 50) == pixel(dark, 10, 10) && pixel(img, 900, 100) != black)
+        way.motion(w, 10, 150)
+        way.click(w)
+        way.wait_pixels(w, img => pixel(img, 58, 50) == pixel(light, 58, 50))
+        way.key(w, "Escape")
+        assert(way.wait(first) == 0)
+        way.wait_pixels(w, img => pixel(img, 10, 10) == black && pixel(img, 58, 50) == pixel(dark, 10, 10))
+        // Keep the left-button move active across a second button click.
+        way.motion(w, 78, 64)
+        way.button(w, "left", true)
+        // Wait for the inner app to handle the press and request a move.
+        // A pong from the outer window would only confirm its own dispatch.
+        way.key(w, "Space")
+        way.wait_pixels(w, img => pixel(img, 58, 50) == pixel(light, 10, 10))
+        way.click(w, "right")
+        way.motion(w, 158, 124)
+        way.button(w, "left", false)
+        way.wait_pixels(w, img => pixel(img, 58, 50) == black &&
+                        pixel(img, 138, 110) == pixel(light, 10, 10))
+        way.blur(w)
+        way.focus(w)
+        way.key(w, "Space")
+        way.wait_pixels(w, img => pixel(img, 138, 110) == pixel(dark, 10, 10))
+        way.resize(w, 611, 391)
+        let cropped = way.pixels(w)
+        assert(len(cropped) == 611 * 391 * 4 && cropped[-4:] != black)
+        way.key(w, "Escape")
+        assert(way.wait(second) == 0)
+        way.wait_pixels(w, img => img == black * (611 * 391))
+    })
+    way.request_close(w)
+    assert(way.wait(compositor) == 0 && !exists(inner))
+})

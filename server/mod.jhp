@@ -7,10 +7,11 @@ import std.arena as mem
 import std.bytes { copy_bytes, equal, length }
 import std.io { put, put_int, write_all }
 import std.utf8
-pub import "../output/mod.jhp" { Plane, Importer }
+import std.sort.generic as sort
+pub import "../output/mod.jhp" { Plane, Importer, XR24, AR24 }
 
 const CLIENTS = 16
-const WINDOWS = 32
+pub const MAX_WINDOWS = 32
 const OBJECTS = 4096
 const SERVER_IDS = 128
 const HIGH = 0xff000000
@@ -21,15 +22,16 @@ const HEADER = 8
 pub struct Server {
     arena: *mem.Arena, path: *u8, listener: i64, width: i64, height: i64
     clients: *Client, windows: *Window, focused: *Window
+    revision: i64
     serial: i64, last_window: i64, depth: i64, keymap: i64, keymap_size: i64
-    auto_focus: bool, trace: bool, importer: *Importer
+    auto_focus: bool, trace: bool, importer: *Importer, argb_importer: *Importer
     selection: Selection, keys: [256]bool
 }
 
 pub struct Window {
     id: i64, client: *Client, pid: i64, title: *u8
     surface: i64, shell: i64, top: i64, configured: bool, acknowledged: bool
-    configs: [32]u32, count: i64
+    configs: [32]u32, count: i64, pending_size: bool
     x: i64, y: i64, z: i64, width: i64, height: i64, scale: i64, pending_scale: i64
     min_w: i64, min_h: i64, restore_w: i64, restore_h: i64, fullscreen: bool
     attached: bool, pending: i64, pixels: *u8, size: i64, frame: i64, dma: bool
@@ -38,7 +40,7 @@ pub struct Window {
 struct Client {
     server: *Server, arena: *mem.Arena, link: stream.Stream, pid: i64
     objects: *Object, outgoing: *u8, used: i64, pending: bool, batching: bool, queued: i64
-    wm: i64, output: i64, pointer: i64, keyboard: i64, text: i64, device: i64
+    wm: i64, outputs: i64, pointer: i64, keyboard: i64, text: i64, device: i64
     text_serial: i64, enabled: bool, next_enabled: bool, pong: i64
     last_input: i64, serials: [32]u32, cursor: i64
     pointer_x: i64, pointer_y: i64, press: i64, moving: bool, origin_x: i64, origin_y: i64
@@ -47,7 +49,7 @@ struct Client {
 struct Object {
     kind: i64, version: i64, window: *Window
     fd: i64, size: i64, offset: i64, width: i64, height: i64, stride: i64, format: i64
-    dma: bool, plane: Plane, generation: i64, mime: *u8
+    linear: bool, importer: *Importer, plane: Plane, generation: i64, mime: *u8
 }
 
 include "wire.jhp"
@@ -66,7 +68,7 @@ fn next_serial(s: *Server) -> i64 {
 pub fn find(s: *Server, title: *u8, pid: i64) -> *Window {
     if s == null || s.arena == null { return null }
     var i = 0
-    while i < WINDOWS {
+    while i < MAX_WINDOWS {
         let w = s.windows + i
         if w.client != null && w.top != 0 && w.pixels != null &&
            (pid == 0 || pid == w.pid) && (title == null || equal(title, w.title)) { return w }
@@ -78,7 +80,7 @@ pub fn find(s: *Server, title: *u8, pid: i64) -> *Window {
 pub fn window(s: *Server, id: i64) -> *Window {
     if s == null || s.arena == null || id <= 0 { return null }
     var i = 0
-    while i < WINDOWS {
+    while i < MAX_WINDOWS {
         if s.windows[i].id == id && s.windows[i].top != 0 { return s.windows + i }
         i += 1
     }
@@ -94,13 +96,13 @@ fn disconnect(c: *Client) {
     }
     if s.selection.owner == c { clear_selection(s) }
     var i = 0
-    while i < WINDOWS {
+    while i < MAX_WINDOWS {
         if s.windows[i].client == c { release_window(s.windows + i) }
         i += 1
     }
     i = 0
     while i < OBJECTS + SERVER_IDS {
-        if c.objects[i].kind != 0 { discard(c, c.objects + i) }
+        if c.objects[i].kind != 0 { discard(c.objects + i) }
         i += 1
     }
     stream.close(&c.link)
@@ -139,7 +141,10 @@ pub fn close(s: *Server) {
     while i < CLIENTS { disconnect(s.clients + i); i += 1 }
     close_transfers(s)
     mem.release(s.arena)
+    // A saved id must not resolve to another client after a reopen.
+    let last = s.last_window
     *s = zeroed(Server)
+    s.last_window = last
 }
 
 // Pass null for an embedded session using attach() only.
@@ -147,9 +152,10 @@ pub fn open(s: *Server, path: *u8, width: i64, height: i64) -> bool {
     if s == null || s.arena != null || !dimensions(width, height) { return false }
     s.arena = mem.arena()
     s.clients = mem.alloc_array(Client, s.arena, CLIENTS)
-    s.windows = mem.alloc_array(Window, s.arena, WINDOWS)
+    s.windows = mem.alloc_array(Window, s.arena, MAX_WINDOWS)
     s.width = width
     s.height = height
+    s.revision = 1
     s.auto_focus = true
     s.listener = -1
     s.keymap = -1
@@ -162,41 +168,50 @@ pub fn open(s: *Server, path: *u8, width: i64, height: i64) -> bool {
     true
 }
 
+// Borrow the wait set for use in another event loop. Dispatch via poll(s,
+// 0, -1) on wakeup or when a client has more buffered work, then rebuild.
+pub struct Watches { fds: [32]PollFd, count: i64, pending: bool }
+
+pub fn watches(s: *Server, out: *Watches) -> bool {
+    if s == null || s.arena == null || out == null { return false }
+    out.fds[0] = poll_fd(s.listener, POLLIN)
+    out.pending = false
+    var i = 0
+    while i < CLIENTS {
+        let c = s.clients + i
+        out.fds[1 + i] = poll_fd(if c.arena == null { -1 } else { c.link.fd }, POLLIN)
+        out.pending = out.pending || c.pending || c.link.failed
+        i += 1
+    }
+    out.count = 1 + CLIENTS + transfer_watches(s, &out.fds[1 + CLIENTS])
+    true
+}
+
 // 2 means the caller's descriptor is ready, 1 means server work, 0 a
 // timeout and -1 a server error. A bad packet disconnects only its peer.
 pub fn poll(s: *Server, timeout: i64, extra: i64) -> i64 {
-    if s == null || s.arena == null { return -1 }
-    var fds = zeroed([32]PollFd)
-    fds[0] = poll_fd(extra, POLLIN)
-    fds[1] = poll_fd(s.listener, POLLIN)
-    var i = 0
-    var pending = false
-    while i < CLIENTS {
-        let c = s.clients + i
-        fds[2 + i] = poll_fd(if c.arena == null { -1 } else { c.link.fd }, POLLIN)
-        pending = pending || c.pending || c.link.failed
-        i += 1
-    }
-    let count = 2 + CLIENTS + transfer_watches(s, &fds[2 + CLIENTS])
-    let ready = os_poll_fds(&fds[0], count, if pending { 0 } else { timeout })
+    var set = zeroed(Watches)
+    if !watches(s, &set) { return -1 }
+    set.fds[set.count] = poll_fd(extra, POLLIN)
+    let ready = os_poll_fds(&set.fds[0], set.count + 1, if set.pending { 0 } else { timeout })
     if ready == -4 { return 1 }
     if ready < 0 { return -1 }
-    if ready == 0 && !pending { return 0 }
-    if poll_events(fds[1]) != 0 {
+    if ready == 0 && !set.pending { return 0 }
+    if poll_events(set.fds[0]) != 0 {
         let fd = socket.accept_local(s.listener, true)
         if fd < 0 && fd != -4 && fd != -11 { return -1 }
         if fd >= 0 && !attach(s, fd) { os_close(fd) }
     }
-    i = 0
+    var i = 0
     while i < CLIENTS {
         let c = s.clients + i
-        if c.arena != null && (c.link.failed || c.pending || poll_events(fds[2 + i]) != 0) {
+        if c.arena != null && (c.link.failed || c.pending || poll_events(set.fds[1 + i]) != 0) {
             if c.link.failed || !drain(c) { disconnect(c) }
         }
         i += 1
     }
     flush_transfers(s)
-    if poll_events(fds[0]) != 0 { return 2 }
+    if poll_events(set.fds[set.count]) != 0 { return 2 }
     1
 }
 
@@ -206,15 +221,44 @@ pub fn resize(w: *Window, width: i64, height: i64) -> bool {
     configure(w, width, height)
 }
 
+// A nested host can change size while a fullscreen client is still drawing.
+// Coalesce repeated changes when its configure queue is full.
+pub fn resize_output(s: *Server, width: i64, height: i64) -> bool {
+    if s == null || s.arena == null || !dimensions(width, height) { return false }
+    if s.width == width && s.height == height { return true }
+    s.width = width
+    s.height = height
+    s.revision += 1
+    var i = 0
+    while i < CLIENTS {
+        let c = s.clients + i
+        if c.arena != null { notify_outputs(c, null, 0) }
+        i += 1
+    }
+    i = 0
+    while i < MAX_WINDOWS {
+        let w = s.windows + i
+        if w.configured && w.fullscreen {
+            w.pending_size = w.count == 32
+            if !w.pending_size { configure(w, width, height) }
+        }
+        i += 1
+    }
+    true
+}
+
 pub fn fullscreen(w: *Window, enabled: bool) -> bool {
     if w == null || w.top == 0 { return false }
     if w.fullscreen == enabled { return true }
+    if w.configured && w.count == 32 { return false }
     let s = w.client.server
     if enabled {
         w.restore_w = w.width
         w.restore_h = w.height
     }
     w.fullscreen = enabled
+    w.pending_size = false
+    if w.pixels != null { s.revision += 1 }
     if !w.configured { return true }
     if enabled { return configure(w, s.width, s.height) }
     configure(w, w.restore_w, w.restore_h)
@@ -222,6 +266,7 @@ pub fn fullscreen(w: *Window, enabled: bool) -> bool {
 
 pub fn move(w: *Window, x: i64, y: i64) -> bool {
     if w == null || w.top == 0 || x < -LIMIT || x > LIMIT || y < -LIMIT || y > LIMIT { return false }
+    if (w.x != x || w.y != y) && w.pixels != null && !w.fullscreen { w.client.server.revision += 1 }
     w.x = x
     w.y = y
     true
@@ -260,6 +305,7 @@ pub fn focus(w: *Window) -> bool {
     s.focused = w
     s.depth += 1
     w.z = s.depth
+    s.revision += 1
     if c.keyboard != 0 { keyboard_enter(c, w) }
     if c.pointer != 0 { pointer_enter(c, w) }
     if c.text != 0 { event(c, c.text, 0, [w.surface]) }
@@ -313,6 +359,17 @@ pub fn motion(s: *Server, x: i64, y: i64) -> bool {
     c.pointer_x = x
     c.pointer_y = y
     c.pointer != 0 && event(c, c.pointer, 2, [os_millis(), x * 256, y * 256]) && pointer_frame(c)
+}
+
+// Translate an absolute output position. During a move the original
+// window position stays fixed even as the window follows the pointer.
+pub fn motion_at(s: *Server, x: i64, y: i64) -> bool {
+    if s == null || s.focused == null || x < -LIMIT || y < -LIMIT || x > LIMIT || y > LIMIT { return false }
+    let w = s.focused
+    let c = w.client
+    if c.moving { return motion(s, x - c.origin_x, y - c.origin_y) }
+    if w.fullscreen { return motion(s, x, y) }
+    motion(s, x - w.x, y - w.y)
 }
 
 pub fn button(s: *Server, code: i64, down: bool) -> bool {
@@ -430,25 +487,71 @@ pub fn sync(w: *Window, timeout: i64) -> bool {
     false
 }
 
-// Composite mapped windows back to front in logical output coordinates.
+// The scene borrows each visible snapshot until the next dispatch or close.
+// Coordinates include the full window, even where it crosses an output edge.
+pub struct Layer {
+    id: i64, frame: i64, x: i64, y: i64, width: i64, height: i64, scale: i64
+    pixels: *u8, size: i64
+}
+
+pub struct Scene {
+    width: i64, height: i64, count: i64, layers: [MAX_WINDOWS]Layer
+}
+
+fn below(a: *Window, b: *Window) -> bool { a.z < b.z }
+
+// Keep the stacking and fullscreen rules common to every renderer. No copy
+// of a client's pixel data and no retained pointers into the window table.
+pub fn scene(s: *Server, out: *Scene) -> bool {
+    if out == null { return false }
+    out.count = 0
+    if s == null || s.arena == null { return false }
+    out.width = s.width
+    out.height = s.height
+    var order = zeroed([MAX_WINDOWS]*Window)
+    var count = 0
+    var i = 0
+    while i < MAX_WINDOWS {
+        let w = s.windows + i
+        if w.pixels != null { order[count] = w; count += 1 }
+        i += 1
+    }
+    sort.by(order[..count], below)
+    i = 0
+    while i < count {
+        let w = order[i]
+        i += 1
+        let x = if w.fullscreen { 0 } else { w.x }
+        let y = if w.fullscreen { 0 } else { w.y }
+        if x >= s.width || y >= s.height || x + w.width <= 0 || y + w.height <= 0 { continue }
+        out.layers[out.count] = Layer { id: w.id, frame: w.frame, x: x, y: y, width: w.width, height: w.height,
+                                        scale: w.scale, pixels: w.pixels, size: w.size }
+        out.count += 1
+    }
+    true
+}
+
+// Find the frontmost window at an output position without changing focus.
+pub fn hit(s: *Server, x: i64, y: i64) -> *Window {
+    var view = zeroed(Scene)
+    if !scene(s, &view) || x < 0 || y < 0 || x >= view.width || y >= view.height { return null }
+    var i = view.count
+    while i > 0 {
+        i -= 1
+        let l = &view.layers[i]
+        if x >= l.x && y >= l.y && x < l.x + l.width && y < l.y + l.height { return window(s, l.id) }
+    }
+    null
+}
+
 // Source ARGB pixels are premultiplied. The destination is opaque BGRA.
 pub fn render(s: *Server, data: *u8, capacity: i64) -> bool {
-    if s == null || s.arena == null || data == null || capacity < s.width * s.height * 4 { return false }
+    var view = zeroed(Scene)
+    if data == null || !scene(s, &view) || capacity < view.width * view.height * 4 { return false }
     let pixels = data as *u32
     var i = 0
-    while i < s.width * s.height { pixels[i] = 0xff000000u32; i += 1 }
-    var z = 0
-    while true {
-        var next: *Window = null
-        i = 0
-        while i < WINDOWS {
-            let w = s.windows + i
-            if w.pixels != null && w.z > z && (next == null || w.z < next.z) { next = w }
-            i += 1
-        }
-        if next == null { break }
-        z = next.z
-        composite(s, next, pixels)
-    }
+    while i < view.width * view.height { pixels[i] = 0xff000000u32; i += 1 }
+    i = 0
+    while i < view.count { composite(&view, &view.layers[i], pixels); i += 1 }
     true
 }

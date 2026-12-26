@@ -1,0 +1,19 @@
+import "../output/egl.jhp" as egl
+include "driver.jhp"
+
+fn formats(c: *egl.Context) -> Imports {
+    Imports { opaque: egl.importer(c), alpha: egl.argb_importer(c) }
+}
+
+fn drive_egl(argc: i64, argv: **u8, renderer: *Renderer) -> i64 {
+    if argc < 2 || !equal(argv[argc - 1], "--dma") { return drive(argc, argv, null, renderer) }
+    var context = zeroed(egl.Context)
+    if !egl.open(&context) {
+        let control = equal(argv[1], "--control") && socket.peer_pid(0) > 0
+        return startup_error(control, "cannot open surfaceless EGL")
+    }
+    var imports = formats(&context)
+    let result = drive(argc, argv, &imports, renderer)
+    egl.close(&context)
+    result
+}

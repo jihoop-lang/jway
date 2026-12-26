@@ -1,0 +1,78 @@
+// Compiled as a consumer of jway and canvas, with no access to server internals.
+import jway as way
+import jway.output.vulkan as gpu
+import canvas as ui
+import libjihoop.socket
+import libjihoop.linux *
+import std.bytes { length, copy_bytes, equal_bytes }
+include "@jway/testing/client.jhp"
+
+module vk = gpu.Vulkan(ui)
+
+fn compare(s: *way.Server, w: *ui.Window, cache: *gpu.Cache(ui.Window, ui.Image)) -> bool {
+    var cpu = zeroed([35]u32)
+    if !way.render(s, (&cpu) as *u8, 140) || !ui.clear(w, 0) || !vk.draw(s, w, cache) ||
+       !ui.present(w) { return false }
+    let pixels = ui.read_pixels(w)
+    pixels != null && equal_bytes(pixels, (&cpu) as *u8, 140)
+}
+
+pub fn scene() -> i64 {
+    var s = zeroed(way.Server)
+    var w = zeroed(ui.Window)
+    var cache = zeroed(gpu.Cache(ui.Window, ui.Image))
+    if !way.open(&s, null, 7, 5) || !ui.offscreen(&w, 7, 5) ||
+       vk.draw(&s, &w, &cache) || !compare(&s, &w, &cache) { return 1 }
+    let file = backing(5)
+    let fd = connect(&s)
+    if !prepare(&s, fd, file, 12) || !submit(&s, fd) || receive(fd, 10, 0) != 0 ||
+       os_resize_file(file, 0) != 0 { return 2 }
+    os_close(file)
+    let base = s.focused
+    let peer = connect(&s)
+    let serial = configure(&s, peer)
+    var data: [4]u32 = [0x80400000, 0, 0xff55aa88, 0x80008000]
+    let overlay = os_memfd("alpha")
+    if os_write(overlay, (&data) as *u8, 16) != 16 || serial < 1 ||
+       !send(peer, [7, 4, serial], -1) || !send(peer, [4, 0, 9, 16], overlay) ||
+       !send(peer, [9, 0, 10, 0, 2, 2, 8, 0], -1) || !submit(&s, peer) ||
+       receive(peer, 10, 0) != 0 || !compare(&s, &w, &cache) { return 3 }
+    let top = s.focused
+    if !way.move(top, -1, 1) || !compare(&s, &w, &cache) ||
+       !way.fullscreen(top, true) || !compare(&s, &w, &cache) ||
+       !way.focus(base) || !compare(&s, &w, &cache) { return 4 }
+    // A commit can replace the pixels without changing their address or size.
+    data[0] = 0xff123456
+    if os_seek(overlay, 0, 0) != 0 || os_write(overlay, (&data) as *u8, 16) != 16 ||
+       !send(peer, [6, 1, 10, 0, 0], -1) || !send(peer, [6, 6], -1) ||
+       way.poll(&s, 100, -1) != 1 || !way.focus(top) || !compare(&s, &w, &cache) { return 5 }
+    if !send(peer, [6, 8, 2], -1) || way.poll(&s, 100, -1) != 1 || !compare(&s, &w, &cache) ||
+       !send(peer, [6, 6], -1) || way.poll(&s, 100, -1) != 1 || !compare(&s, &w, &cache) { return 6 }
+    if !way.fullscreen(top, false) || !way.move(top, 7, 0) || !compare(&s, &w, &cache) ||
+       !way.move(top, 6, 4) || !compare(&s, &w, &cache) { return 7 }
+    // Disconnect and map another peer in the same slot between renders.
+    let old = top.id
+    os_close(overlay)
+    os_close(peer)
+    if way.poll(&s, 100, -1) != 1 || way.window(&s, old) != null { return 8 }
+    let next = connect(&s)
+    let other = backing(0xabcdef)
+    if !prepare(&s, next, other, 12) || !submit(&s, next) || !compare(&s, &w, &cache) { return 9 }
+    if !send(next, [6, 1, 0, 0, 0], -1) || !send(next, [6, 6], -1) ||
+       way.poll(&s, 100, -1) != 1 || !compare(&s, &w, &cache) { return 10 }
+    // The compositor can paint its own background and overlays in one pass.
+    if !ui.clear(&w, 0x345678) || !vk.draw(&s, &w, &cache) ||
+       !ui.fill(&w, ui.rect(0, 0, 1, 1), 0xff1234) || !ui.present(&w) { return 11 }
+    let pixels = ui.read_pixels(&w) as *u32
+    if pixels == null || pixels[0] != 0xffff1234 || pixels[1] != 0xff000002 ||
+       pixels[34] != 0xff345678 { return 12 }
+    vk.release(&w, &cache)
+    vk.release(&w, &cache)
+    if !compare(&s, &w, &cache) { return 13 }
+    os_close(other)
+    os_close(next)
+    os_close(fd)
+    ui.close(&w)
+    way.close(&s)
+    0
+}

@@ -5,8 +5,8 @@ fn dimensions(w: i64, h: i64) -> bool {
 fn new_surface(c: *Client, id: i64, v: i64) -> bool {
     let s = c.server
     var i = 0
-    while i < WINDOWS && s.windows[i].client != null { i += 1 }
-    if i == WINDOWS { return false }
+    while i < MAX_WINDOWS && s.windows[i].client != null { i += 1 }
+    if i == MAX_WINDOWS { return false }
     let obj = create(c, id, SURFACE, v)
     if obj == null { return false }
     let w = s.windows + i
@@ -24,7 +24,10 @@ fn new_surface(c: *Client, id: i64, v: i64) -> bool {
 }
 
 fn discard_pixels(w: *Window) {
-    if w.pixels != null { os_unmap(w.pixels, w.size) }
+    if w.pixels != null {
+        os_unmap(w.pixels, w.size)
+        w.client.server.revision += 1
+    }
     w.pixels = null
     w.size = 0
 }
@@ -39,11 +42,12 @@ fn release_window(w: *Window) {
 fn unmap(w: *Window) {
     let c = w.client
     if c.server.focused == w { blur(c.server) }
-    if w.pixels != null && c.output != 0 { event(c, w.surface, 1, [c.output]) }
+    if w.pixels != null { notify_outputs(c, w, 1) }
     discard_pixels(w)
     w.configured = false
     w.acknowledged = false
     w.count = 0
+    w.pending_size = false
 }
 
 fn configure(w: *Window, width: i64, height: i64) -> bool {
@@ -71,6 +75,10 @@ fn acknowledge(w: *Window, serial: i64) -> bool {
     i = 0
     while i < w.count { w.configs[i] = w.configs[i + consumed]; i += 1 }
     w.acknowledged = true
+    if w.pending_size {
+        w.pending_size = false
+        return configure(w, w.client.server.width, w.client.server.height)
+    }
     true
 }
 
@@ -125,8 +133,8 @@ fn present(w: *Window, b: *Object) -> bool {
         w.pixels = storage as *u8
         w.size = size
     }
-    if b.dma {
-        let importer = w.client.server.importer
+    if b.importer != null {
+        let importer = b.importer
         if !importer.read(importer.context, &b.plane, w.pixels) { return false }
     } else if !read_rows(b, w.pixels) { return false }
     if b.format != 0 {
@@ -135,7 +143,8 @@ fn present(w: *Window, b: *Object) -> bool {
         while i < size / 4 { pixels[i] = pixels[i] | 0xff000000u32; i += 1 }
     }
     w.frame += 1
-    w.dma = b.dma
+    w.client.server.revision += 1
+    w.dma = b.importer != null
     w.width = b.width / w.scale
     w.height = b.height / w.scale
     true
@@ -167,6 +176,7 @@ fn commit(w: *Window) -> bool {
             w.width = wide / w.pending_scale
             w.height = high / w.pending_scale
             w.frame += 1
+            s.revision += 1
         }
         w.scale = w.pending_scale
     }
@@ -179,7 +189,7 @@ fn commit(w: *Window) -> bool {
         if w.top != 0 {
             if !present(w, buffer) { return false }
             if first {
-                if c.output != 0 { event(c, w.surface, 0, [c.output]) }
+                notify_outputs(c, w, 0)
                 if s.auto_focus { if !focus(w) { return false } }
                 else { s.depth += 1; w.z = s.depth }
             }
@@ -279,7 +289,7 @@ fn surface_request(c: *Client, obj: *Object, r: *Request) -> bool {
         return (op == 1 || op == 2) && r.n == 4
     }
     if kind == OUTPUT && op == 0 && obj.version >= 3 && r.n == 0 {
-        if c.output == id { c.output = 0 }
+        c.outputs -= 1
         return retire(c, id)
     }
     if kind == SHM && op == 0 && r.n == 2 {
@@ -327,10 +337,10 @@ fn surface_request(c: *Client, obj: *Object, r: *Request) -> bool {
     false
 }
 
-fn composite(s: *Server, w: *Window, pixels: *u32) {
+fn composite(s: *Scene, w: *Layer, pixels: *u32) {
     let source = w.pixels as *u32
-    let left = if w.fullscreen { 0 } else { w.x }
-    let top = if w.fullscreen { 0 } else { w.y }
+    let left = w.x
+    let top = w.y
     var y = if top < 0 { -top } else { 0 }
     while y < w.height && top + y < s.height {
         var x = if left < 0 { -left } else { 0 }

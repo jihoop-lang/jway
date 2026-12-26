@@ -1,0 +1,27 @@
+// The client can use a different Vulkan driver from the compositor.
+import "../automation.jhps" as way
+
+let dma = args[0] == "dma"
+let vars = env()
+if !dma {
+    let dir = "/usr/share/vulkan/icd.d/"
+    let driver = dir + "lvp_icd." + args[1] + ".json"
+    if "JWAY_LAVAPIPE" in vars {
+        assert(exists(vars.JWAY_LAVAPIPE), "JWAY_LAVAPIPE does not point to a driver manifest")
+        vars.VK_DRIVER_FILES = vars.JWAY_LAVAPIPE
+    }
+    else if exists(driver) { vars.VK_DRIVER_FILES = driver }
+    else if exists(dir + "lvp_icd.json") { vars.VK_DRIVER_FILES = dir + "lvp_icd.json" }
+    else { assert("VK_DRIVER_FILES" in vars, "set JWAY_LAVAPIPE to the software driver manifest") }
+}
+way.session(fn(d) {
+    let app = way.launch(d, ["vkcube", "--wsi", "wayland", "--width", "200", "--height", "140", "--c", "180"], vars)
+    let w = way.window(d, app=app)
+    let first = way.info(w)
+    let next = way.info(w, after=first.frame)
+    assert(next.width == 200 && next.height == 140 && next.dma == dma)
+    let image = way.output(d)
+    let mid = (70 * 240 + 100) * 4
+    assert(image[mid:mid+4] != image[:4] && image[-4:] == b"\0\0\0\xff")
+    assert(way.wait(app, 15000) == 0)
+}, width=240, height=180, dma=dma, vulkan=true)

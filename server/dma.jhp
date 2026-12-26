@@ -1,12 +1,16 @@
-// linux-dmabuf v3. Only the modifier we advertise (linear XR24) is
-// accepted. A failed asynchronous import leaves SHM fallback available.
-fn discard(c: *Client, obj: *Object) {
-    if obj.kind == BUFFER && obj.dma {
-        let importer = c.server.importer
-        importer.release(importer.context, &obj.plane)
-    }
+// linux-dmabuf v3. Each accepted buffer keeps its original importer until
+// release. A failed asynchronous import leaves SHM fallback available.
+fn discard(obj: *Object) {
+    let importer = obj.importer
+    if importer != null { importer.release(importer.context, &obj.plane) }
     if obj.fd >= 0 { os_close(obj.fd) }
     *obj = zeroed(Object)
+}
+
+fn plane_importer(s: *Server, format: i64) -> *Importer {
+    if format == XR24 { return s.importer }
+    if format == AR24 { return s.argb_importer }
+    null
 }
 
 fn dma_request(c: *Client, obj: *Object, r: *Request) -> bool {
@@ -20,7 +24,7 @@ fn dma_request(c: *Client, obj: *Object, r: *Request) -> bool {
         obj.fd = stream.take_fd(&c.link)
         obj.offset = argument(r, 1)
         obj.stride = argument(r, 2)
-        obj.dma = argument(r, 3) == 0 && argument(r, 4) == 0
+        obj.linear = argument(r, 3) == 0 && argument(r, 4) == 0
         return obj.fd >= 0
     }
     let immediate = r.op == 3 && obj.version >= 2
@@ -29,7 +33,9 @@ fn dma_request(c: *Client, obj: *Object, r: *Request) -> bool {
     let i = if immediate { 1 } else { 0 }
     let w = signed(r, i)
     let h = signed(r, i + 1)
-    if !obj.dma || !dimensions(w, h) || argument(r, i + 2) != 0x34325258 || argument(r, i + 3) != 0 ||
+    let format = argument(r, i + 2)
+    let importer = plane_importer(c.server, format)
+    if !obj.linear || !dimensions(w, h) || importer == null || argument(r, i + 3) != 0 ||
        obj.stride < w * 4 || obj.stride > 0x7fffffff || obj.offset > 0x7fffffff ||
        os_fd_info(obj.fd).size < obj.offset + (h - 1) * obj.stride + w * 4 {
         return !immediate && empty(c, r.id, 1)
@@ -41,17 +47,16 @@ fn dma_request(c: *Client, obj: *Object, r: *Request) -> bool {
     } else { id = server_object(c, BUFFER) }
     if id == 0 { return false }
     let b = lookup(c, id)
-    let importer = c.server.importer
     b.plane = Plane { fd: obj.fd, width: w, height: h, stride: obj.stride, offset: obj.offset, image: null }
     if !importer.acquire(importer.context, &b.plane) {
-        discard(c, b)
+        discard(b)
         return !immediate && empty(c, r.id, 1)
     }
-    b.dma = true
+    b.importer = importer
     b.fd = obj.fd
     obj.fd = -1
     b.width = w
     b.height = h
-    b.format = 1
+    b.format = if format == XR24 { 1 } else { 0 }
     immediate || event(c, r.id, 0, [id])
 }

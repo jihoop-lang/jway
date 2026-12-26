@@ -1,0 +1,225 @@
+group vulkan "Vulkan composition in a private session or a nested window" optional {
+    before {
+        needs build
+        needs vulkan
+        env "JWAY" "${bin}"
+        env "JWAY_VULKAN" "${root}/out/jway-vulkan"
+        env "JIHOOP_GUI_ASSETS" "${root}/../gui/assets"
+        unset "WAYLAND_DISPLAY"
+        unset "WAYLAND_SOCKET"
+        unset "DISPLAY"
+        prelude `import "automation.jhps" as way`
+    }
+    test output "Select a real Vulkan device, read an odd-sized empty output and reject the CPU binary" {
+        exec "out/jway-vulkan" "--help" contains "--device"
+        exec "out/jway-vulkan" "--device" timeout 10
+        script `
+            way.session(fn(d) {
+                let name = way.renderer(d)
+                assert(len(name) > 0 && name != "cpu")
+                println("Vulkan: {name}")
+                assert(way.output(d) == b"\0\0\0\xff" * 21)
+            }, width=7, height=3, vulkan=true)
+            assert(try {
+                way.session(fn(d) { throw "unexpected fallback" }, vulkan=true, executable=env("JWAY"))
+                false
+            } catch err { "requires jway-vulkan" in err.message })
+        `
+    }
+    test linux "Build the canvas compositor for both Linux architectures without a display" {
+        exec "${jihoop}" "build" "--offline" "-O3" "--target" "x86_64" "examples/vulkan/main.jhp" "-o" "${tmp}/x86_64"
+        exec "${jihoop}" "build" "--offline" "-O3" "--target" "aarch64" "examples/vulkan/main.jhp" "-o" "${tmp}/aarch64"
+        script `
+            import "@std/testing.jhps" { image_code_size }
+            for arch in ["x86_64", "aarch64"] {
+                assert(image_code_size(read_bytes(env("JBUILD_TMP") + "/" + arch), arch) > 0)
+            }
+        `
+    }
+    test scene "Use the public Vulkan adapter with scaled and translucent SHM clients across slot reuse" {
+        exec "cp" "-R" "../gui/canvas" "${tmp}/canvas"
+        write "${tmp}/jihoop.jihoop" `package "compositor" { entry "main.jhp" }
+dep jway path "../../.."
+dep canvas path "canvas"
+`
+        native "tests/vulkan.jhp" "scene" "-O0" stdout ""
+        native "tests/vulkan.jhp" "scene" "-O3" stdout ""
+    }
+    test manual "Run the matching compositor program in both language editions as a standalone package" {
+        script `
+            let fence = "\x60" * 3
+            let code = read_text("docs/vulkan.md").split(fence)[1::2]
+            assert(code == read_text("docs/ko/vulkan.md").split(fence)[1::2])
+            let native = [block for block in code if block.starts_with("jihoop\n")]
+            assert(len(native) == 1)
+            write_text(env("JBUILD_TMP") + "/main.jhp", native[0][7:])
+        `
+        write "${tmp}/jihoop.jihoop" `package "compositor" { entry "main.jhp" }
+dep jway path "../../.."
+dep canvas path "../../../../gui/canvas"
+`
+        exec "${jihoop}" "run" "--offline" "-O3" "${tmp}/main.jhp" timeout 15
+    }
+    test desktop "Run the same compositor against the full gui by changing only the dependency path" {
+        write "${tmp}/jihoop.jihoop" `package "desktop" { entry "main.jhp" }
+dep jway path "../../.."
+dep canvas path "../../../../gui"
+`
+        exec "ln" "-s" "${root}/../gui/.jihoop" "${tmp}/.jihoop"
+        script `
+            let pins = read_text("../gui/jihoop.lock").replace('pin "', 'pin "canvas/')
+            write_text(env("JBUILD_TMP") + "/jihoop.lock", pins)
+        `
+        native "tests/vulkan.jhp" "scene" "-O3" stdout ""
+    }
+    test unavailable "Remove the listener on Vulkan startup failure and keep the static server usable" {
+        env "VK_DRIVER_FILES" "${tmp}/missing.json"
+        env "VK_ICD_FILENAMES" "${tmp}/missing.json"
+        exec "out/jway-vulkan" "--device" status 1 diagnostic "cannot open Vulkan output" timeout 10
+        exec "out/jway-vulkan" "${tmp}/display" "48" "32" status 1 diagnostic "cannot open Vulkan output" timeout 10
+        exec "test" "!" "-e" "${tmp}/display"
+        script `
+            assert(try {
+                way.session(fn(d) { throw "unexpected fallback" }, vulkan=true)
+                false
+            } catch err { "cannot open Vulkan output" in err.message })
+            way.session(fn(d) {
+                assert(way.renderer(d) == "cpu" && way.output(d) == b"\0\0\0\xff")
+            }, width=1, height=1)
+        `
+    }
+    test launch-error "Report an invalid size or missing parent before spawning the nested client" {
+        env "XDG_RUNTIME_DIR" "${tmp}"
+        env "WAYLAND_DISPLAY" "missing"
+        script `
+            for width, message in [[0, "invalid output"], [640, "cannot open parent Wayland window"]] {
+                assert(try {
+                    way.run_nested(["no-such-client"], width=width)
+                    false
+                } catch err { message in err.message })
+            }
+        `
+    }
+    test hello "Compare CPU and Vulkan output byte for byte after a real client's redraw, resize and drag" {
+        needs client
+        exec "${script}" "run" "--offline" "examples/hello.jhps" "--" "${root}/../gui/out/hello" "${tmp}/cpu.bmp" timeout 25
+        exec "${script}" "run" "--offline" "examples/hello.jhps" "--" "${root}/../gui/out/hello" "${tmp}/vk.bmp" "--vulkan" contains "Vulkan: " timeout 25
+        exec "cmp" "${tmp}/cpu.bmp" "${tmp}/vk.bmp"
+    }
+    test nested "Route host input to two overlapping clients and repaint after a resize and disconnect" {
+        needs client
+        exec "${script}" "run" "--offline" "testing/nested.jhps" "--" "${root}/../gui/out/hello" timeout 30
+    }
+    test launch "Start a client after the first nested frame and clean up on either close" {
+        needs client
+        env "SCRIPT" "${script}"
+        exec "out/jway-vulkan" "--supervised" "${tmp}/display" "400" "300" status 2 diagnostic "private control socket"
+        script `
+            let command = [env("SCRIPT"), "run", "--offline", "examples/nested.jhps", "--",
+                           env("JBUILD_ROOT") + "/../gui/out/hello"]
+            for host in [false, true] {
+                way.session(fn(d) {
+                    let launcher = way.launch(d, command)
+                    let w = way.window(d, "jway Vulkan")
+                    let sample = (10 * 1280 + 10) * 4
+                    way.wait_pixels(w, img => img[sample:sample+4] != b"\0\0\0\xff")
+                    if host { way.request_close(w) } else { way.key(w, "Escape") }
+                    let status = way.wait(launcher)
+                    assert(status == 0, "host closed first = {host}, launcher status {status}")
+                })
+            }
+            way.session(fn(d) {
+                let args = command[:-1] + [env("SCRIPT"), "-c", "exit(17)"]
+                assert(way.wait(way.launch(d, args)) == 17)
+            })
+        `
+    }
+}
+
+group vulkan_wsi "External Vulkan Tools Wayland clients" optional {
+    before {
+        needs vulkan
+        env "JWAY_VULKAN" "${root}/out/jway-vulkan"
+        unset "DISPLAY"
+        unset "WAYLAND_DISPLAY"
+        unset "WAYLAND_SOCKET"
+    }
+    test dma "Receive a hardware vkcube swapchain over linear DMA-BUF" {
+        exec "${script}" "run" "--offline" "testing/cube.jhps" "--" "dma" timeout 30
+    }
+    test nested "Launch a hardware vkcube in a nested Vulkan window on a private outer display" {
+        needs build
+        env "JWAY" "${bin}"
+        env "SCRIPT" "${script}"
+        script `
+            import "automation.jhps" as way
+            way.session(fn(d) {
+                let args = [env("SCRIPT"), "run", "--offline", "examples/nested.jhps", "--", "--dma",
+                            "vkcube", "--wsi", "wayland", "--width", "200", "--height", "140", "--c", "180"]
+                let launcher = way.launch(d, args)
+                let w = way.window(d, "jway Vulkan")
+                let mid = (70 * 1280 + 100) * 4
+                way.wait_pixels(w, img => img[mid:mid+4] != img[:4] && img[-4:] == b"\0\0\0\xff")
+                assert(way.wait(launcher, 20000) == 0)
+            })
+        `
+    }
+    test shm "Receive a software vkcube swapchain over SHM" {
+        exec "${script}" "run" "--offline" "testing/cube.jhps" "--" "shm" "${arch}" timeout 30
+    }
+    test kwin "Run the nested compositor on an independent virtual KWin display" {
+        env "HOME" "${tmp}"
+        env "XDG_CONFIG_HOME" "${tmp}/config"
+        env "XDG_CACHE_HOME" "${tmp}/cache"
+        env "XDG_DATA_HOME" "${tmp}/data"
+        env "XDG_DATA_DIRS" "${tmp}/data"
+        env "XDG_STATE_HOME" "${tmp}/state"
+        env "XDG_RUNTIME_DIR" "${tmp}/run"
+        env "XDG_SESSION_TYPE" "wayland"
+        env "GSETTINGS_BACKEND" "memory"
+        env "DBUS_SYSTEM_BUS_ADDRESS" "unix:path=${tmp}/no-system-bus"
+        unset "XAUTHORITY"
+        unset "XDG_SESSION_ID"
+        unset "XDG_CURRENT_DESKTOP"
+        unset "KDE_FULL_SESSION"
+        unset "SESSION_MANAGER"
+        unset "DBUS_SESSION_BUS_ADDRESS"
+        exec "mkdir" "-m" "700" "${tmp}/run" "${tmp}/data" "${tmp}/config"
+        write "${tmp}/config/kwinrc" "[Wayland]\nInputMethod=\n"
+        // Do not activate desktop portals on the test bus. KWin itself
+        // still needs its installed platform data.
+        exec "dbus-run-session" "--" "env" "-u" "XDG_DATA_DIRS" "${script}" "run" "--offline" "testing/kwin.jhps" "--" "${script}" timeout 30
+    }
+}
+
+group vulkan_dma "Vulkan composition with EGL DMA-BUF import on hardware" optional {
+    test linear "Read a real XR24 client after a resize and composite a clipped row without padding" {
+        needs vulkan
+        needs client
+        env "JWAY_VULKAN" "${root}/out/jway-vulkan"
+        env "JIHOOP_GUI_ASSETS" "${root}/../gui/assets"
+        unset "JIHOOP_GUI_SHM"
+        unset "DISPLAY"
+        unset "WAYLAND_DISPLAY"
+        unset "WAYLAND_SOCKET"
+        script `
+            import "automation.jhps" as way
+            way.session(fn(d) {
+                let app = way.launch(d, [env("JBUILD_ROOT") + "/../gui/out/hello"])
+                let w = way.window(d, app=app)
+                assert(way.info(w).dma && way.resize(w, 773, 491).dma)
+                way.move(w, -5, 4)
+                let pixels = way.pixels(w)
+                let screen = way.output(d)
+                assert(screen[:4] == b"\0\0\0\xff")
+                for row in [0, 1, 225, 490] {
+                    let src = (row * 773 + 5) * 4
+                    let dst = (row + 4) * 800 * 4
+                    assert(screen[dst:dst+3072] == pixels[src:src+3072])
+                }
+                way.request_close(w)
+                assert(way.wait(app) == 0)
+            }, width=800, height=512, dma=true, vulkan=true)
+        `
+    }
+}

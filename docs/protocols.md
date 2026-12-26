@@ -8,11 +8,17 @@ physical display output are outside its scope.
 
 ## DMA-BUF support
 
-For a single linear XR24 DMA-BUF plane, build `jbuild -C jway build egl`
+For a single linear XR24 or AR24 DMA-BUF plane, build `jbuild -C jway build egl`
 and request `way.session(body, dma=true)`. This selects `JWAY_EGL` or
 `$JWAY-egl` with `--dma` and needs surfaceless EGL, GLES 2 and a compatible
 GPU. An embedded server can install an [importer](../output/mod.jhp) before
 clients connect. Keep its context alive until the server closes.
+
+`server.importer` handles opaque XR24. Set `server.argb_importer` separately
+for premultiplied AR24. With EGL, create `egl.importer` and `egl.argb_importer`
+from the same context. jway advertises only installed formats and releases
+each plane with the importer that acquired it. Some [Vulkan clients](vulkan.md)
+require both formats.
 
 ## Check a client
 

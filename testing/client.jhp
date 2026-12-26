@@ -1,0 +1,88 @@
+// Tiny independent client. The wire constants here are the public Wayland
+// object names, opcodes and layouts. No access to private server objects.
+fn connect(s: *way.Server) -> i64 {
+    var pair = zeroed([2]i32)
+    if socket.pair(&pair) != 0 || !way.attach(s, pair[0] as i64) { return -1 }
+    pair[1] as i64
+}
+
+fn send(comptime T: type, fd: i64, packet: T, passed: i64) -> bool {
+    let size = size_of(T) / 2
+    var words = zeroed([64]u32)
+    if size > 256 { return false }
+    var i = 0
+    while i < size / 4 { words[i] = packet[i] as u32; i += 1 }
+    words[1] = words[1] | ((size << 16) as u32)
+    socket.send_all(fd, (&words) as *u8, size, passed) == size
+}
+
+fn bind(fd: i64, name: *u8, kind: i64, id: i64) -> bool {
+    bind_version(fd, name, kind, id, if kind == 8 || kind == 1 { 3 } else { 1 })
+}
+
+fn bind_version(fd: i64, name: *u8, kind: i64, id: i64, version: i64) -> bool {
+    var data = zeroed([32]u32)
+    let n = length(name) + 1
+    let i = 4 + (n + 3) / 4
+    let size = (i + 2) * 4
+    data[0] = 2
+    data[1] = (size << 16) as u32
+    data[2] = kind as u32
+    data[3] = n as u32
+    copy_bytes((&data[4]) as *u8, name, n)
+    data[i] = version as u32
+    data[i + 1] = id as u32
+    socket.send_all(fd, (&data) as *u8, size, -1) == size
+}
+
+fn read(fd: i64, data: *u8, size: i64) -> bool {
+    var done = 0
+    while done < size {
+        if os_wait_fd(fd, POLLIN, 100) != 1 { return false }
+        let n = os_read(fd, data + done, size - done)
+        if n <= 0 { return false }
+        done += n
+    }
+    true
+}
+
+fn receive(fd: i64, object: i64, opcode: i64) -> i64 {
+    var packet = zeroed([128]u32)
+    while true {
+        if !read(fd, (&packet) as *u8, 8) { return -1 }
+        let n = (packet[1] as i64 >> 16) - 8
+        if n < 0 || n > 504 || !read(fd, (&packet[2]) as *u8, n) { return -1 }
+        if packet[0] as i64 == object && (packet[1] as i64 & 65535) == opcode {
+            return if n == 0 { 0 } else { packet[2] as i64 }
+        }
+    }
+    -1
+}
+
+fn configure(s: *way.Server, fd: i64) -> i64 {
+    if !send(fd, [1, 1, 2], -1) || !bind(fd, "wl_compositor", 1, 3) ||
+       !bind(fd, "wl_shm", 2, 4) || !bind(fd, "xdg_wm_base", 3, 5) ||
+       !send(fd, [3, 0, 6], -1) || !send(fd, [5, 2, 7, 6], -1) ||
+       !send(fd, [7, 1, 8], -1) || !send(fd, [6, 6], -1) ||
+       way.poll(s, 100, -1) != 1 { return -1 }
+    receive(fd, 7, 0)
+}
+
+fn prepare(s: *way.Server, fd: i64, file: i64, stride: i64) -> bool {
+    let serial = configure(s, fd)
+    return serial > 0 && send(fd, [7, 4, serial], -1) &&
+        send(fd, [4, 0, 9, 24], file) &&
+        send(fd, [9, 0, 10, 4, 2, 2, stride, 1], -1) && way.poll(s, 100, -1) == 1
+}
+
+fn submit(s: *way.Server, fd: i64) -> bool {
+    send(fd, [9, 1], -1) && send(fd, [6, 1, 10, 0, 0], -1) &&
+    send(fd, [6, 3, 11], -1) && send(fd, [6, 6], -1) && way.poll(s, 100, -1) == 1
+}
+
+fn backing(first: i64) -> i64 {
+    let file = os_memfd("padded")
+    var data: [6]u32 = [0, first as u32, 2, 0xdeadbeef, 3, 4]
+    if file < 0 || os_write(file, (&data) as *u8, 24) != 24 { return -1 }
+    file
+}

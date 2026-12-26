@@ -10,6 +10,23 @@ import libjihoop.socket
 
 struct Command { size: i32, window: i32, a: i32, b: i32, c: i32, timeout: i32 }
 
+// An optional output owns its device and its readback memory. The server
+// keeps accepting the same client buffers regardless of the renderer.
+struct Renderer {
+    context: *u8, name: *u8
+    open: fn(*u8, *way.Server) -> *u8
+    render: fn(*u8, *way.Server) -> *u8
+}
+
+struct Imports { opaque: way.Importer, alpha: way.Importer }
+
+fn install(s: *way.Server, imports: *Imports) {
+    if imports != null {
+        s.importer = &imports.opaque
+        s.argb_importer = &imports.alpha
+    }
+}
+
 fn read_exact(data: *u8, n: i64) -> bool {
     var pos = 0
     while pos < n {
@@ -29,6 +46,17 @@ fn send(data: *u8, n: i64) -> bool {
 }
 
 fn failure(message: *u8) -> bool { send(message, -length(message)) }
+
+// A launcher is waiting for a framed startup reply. Give it the same
+// diagnostic as an interactive caller before closing the control socket.
+fn startup_error(control: bool, message: *u8) -> i64 {
+    if control { failure(message) }
+    put(2, "jway: ")
+    put(2, message)
+    put(2, "\n")
+    1
+}
+
 fn done(ok: bool) -> bool {
     if !ok { return failure("request rejected") }
     send(null, 0)
@@ -63,7 +91,7 @@ fn inspect(s: *way.Server, w: *way.Window, after: i64, width: i64, height: i64, 
     failure("window closed while waiting for a frame")
 }
 
-fn request(s: *way.Server, arena: *mem.Arena) -> bool {
+fn request(s: *way.Server, arena: *mem.Arena, renderer: *Renderer) -> bool {
     var h = zeroed(Command)
     if !read_exact((&h) as *u8, size_of(Command)) { return false }
     let size = h.size as i64
@@ -79,6 +107,10 @@ fn request(s: *way.Server, arena: *mem.Arena) -> bool {
     let timeout = h.timeout as i64
     let until = os_millis() + timeout
     if equal(cmd, "find") { return find(s, data, a, until) }
+    if equal(cmd, "renderer") {
+        let name = if renderer == null { "cpu" } else { renderer.name }
+        return send(name, length(name))
+    }
     if equal(cmd, "set") { return done(way.set_selection(s, data, n)) }
     if equal(cmd, "clear") { way.clear_selection(s); return done(true) }
     if equal(cmd, "get") {
@@ -93,6 +125,11 @@ fn request(s: *way.Server, arena: *mem.Arena) -> bool {
     }
     if equal(cmd, "output") {
         let count = s.width * s.height * 4
+        if renderer != null {
+            let data = renderer.render(renderer.context, s)
+            if data == null { return failure("Vulkan composition failed") }
+            return send(data, count)
+        }
         let pixels = mem.alloc(arena, count)
         if !way.render(s, pixels, count) { return failure("composition failed") }
         return send(pixels, count)
@@ -139,34 +176,50 @@ fn number(value: *u8) -> i64 {
     n
 }
 
-fn drive(argc: i64, argv: **u8, importer: *way.Importer) -> i64 {
+fn drive(argc: i64, argv: **u8, imports: *Imports, renderer: *Renderer) -> i64 {
     if argc == 2 && equal(argv[1], "--version") { println("jway 0.1.1"); return 0 }
     let control = argc > 1 && equal(argv[1], "--control")
     let i = if control { 2 } else { 1 }
     let dma = argc == i + 4 && equal(argv[i + 3], "--dma")
     if argc != i + 3 && !dma {
-        println("Usage: jway [--control] /private/wayland-socket WIDTH HEIGHT [--dma]")
+        if renderer != null {
+            println("Usage: jway-vulkan [--control] /private/wayland-socket WIDTH HEIGHT [--dma]")
+            println("       jway-vulkan --nested /private/wayland-socket WIDTH HEIGHT [--dma]")
+            println("       jway-vulkan --device")
+        } else { println("Usage: jway [--control] /private/wayland-socket WIDTH HEIGHT [--dma]") }
         if argc == 2 && equal(argv[1], "--help") { return 0 }
         return 2
     }
-    if dma && importer == null { put(2, "jway: --dma requires the egl build\n"); return 2 }
+    if dma && imports == null { put(2, "jway: --dma requires the egl build\n"); return 2 }
     if control && socket.peer_pid(0) < 1 { put(2, "jway: expected a private control socket\n"); return 2 }
     var s = zeroed(way.Server)
     if !way.open(&s, argv[i], number(argv[i + 1]), number(argv[i + 2])) {
-        put(2, "jway: invalid output or unavailable socket\n")
-        return 1
+        return startup_error(control, "invalid output or unavailable socket")
     }
-    if dma { s.importer = importer }
+    if dma { install(&s, imports) }
     s.trace = env.get(argv + argc + 1, "JWAY_TRACE") != null
+    if renderer != null {
+        renderer.name = renderer.open(renderer.context, &s)
+        if renderer.name == null {
+            way.close(&s)
+            return startup_error(control, "cannot open Vulkan output")
+        }
+        if s.trace { put(2, "jway Vulkan device: "); put(2, renderer.name); put(2, "\n") }
+    }
     let arena = mem.arena()
     var status = 0
     if !control || done(true) {
+        var drawn = 0
         while true {
+            if !control && renderer != null && s.revision != drawn {
+                if renderer.render(renderer.context, &s) == null { status = 1; break }
+                drawn = s.revision
+            }
             let rc = way.poll(&s, -1, if control { 0 } else { -1 })
             if rc < 0 { status = 1; break }
             if rc == 2 {
                 mem.reset_arena(arena)
-                if !request(&s, arena) { break }
+                if !request(&s, arena, renderer) { break }
             }
         }
     }

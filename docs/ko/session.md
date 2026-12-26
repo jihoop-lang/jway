@@ -18,6 +18,19 @@ way.session(fn(d) {
 })
 ```
 
+## 출력 선택
+
+기본 세션에서 `way.renderer(d)`는 `"cpu"`를 반환합니다. `way.session(body, vulkan=true)`로
+실행하면 콜백 안에서 `way.renderer(d)`가 `JWAY_VULKAN` 또는 `$JWAY-vulkan`이 선택한
+장치 이름을 반환합니다. `executable`을 지정하면 그 경로를 우선합니다.
+`dma=true`는 입력 버퍼 형식에 적용됩니다.
+`way.info(w).dma`로 해당 창이 실제로 보낸 버퍼 종류를 확인하세요.
+
+`way.run_nested([program, ...args], width=1280, height=800, dma=false)`는
+부모 Wayland 창에 [Vulkan 컴포지터](vulkan.md)를 띄웁니다. 이 함수는 클라이언트의
+종료 코드를 반환하며 부모 창을 먼저 닫으면 0을 반환합니다. `vars`와 `directory`는
+클라이언트에만 적용됩니다.
+
 ## 세션 정리
 
 `session`은 전용 런타임 디렉터리를 만들고 컴포지터에 별도 제어 소켓을

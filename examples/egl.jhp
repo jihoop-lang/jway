@@ -1,11 +1,5 @@
-import "../output/egl.jhp" as egl
-include "driver.jhp"
+include "importer.jhp"
 
 fn main(argc: i64, argv: **u8) -> i64 {
-    var context = zeroed(egl.Context)
-    if !egl.open(&context) { put(2, "jway: cannot open surfaceless EGL\n"); return 1 }
-    var importer = egl.importer(&context)
-    let result = drive(argc, argv, &importer)
-    egl.close(&context)
-    result
+    drive_egl(argc, argv, null)
 }

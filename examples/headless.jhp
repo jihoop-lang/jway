@@ -1,2 +1,2 @@
 include "driver.jhp"
-fn main(argc: i64, argv: **u8) -> i64 { drive(argc, argv, null) }
+fn main(argc: i64, argv: **u8) -> i64 { drive(argc, argv, null, null) }

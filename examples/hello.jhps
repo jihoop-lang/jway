@@ -1,7 +1,10 @@
 // Pass the path to the sibling GUI example and an output BMP path.
 import "../automation.jhps" as way
 
+let vulkan = len(args) == 3 && args[2] == "--vulkan"
+assert(len(args) == 2 || vulkan, "expected CLIENT OUTPUT.bmp [--vulkan]")
 way.session(fn(d) {
+    if vulkan { println("Vulkan: {way.renderer(d)}") }
     let app = way.launch(d, [args[0]])
     let w = way.window(d, "Jihoop GUI", app)
     let first = way.info(w)
@@ -15,4 +18,4 @@ way.session(fn(d) {
     way.screenshot(d, args[1])
     way.request_close(w)
     assert(way.wait(app) == 0)
-}, width=960, height=640)
+}, width=960, height=640, vulkan=vulkan)

@@ -1,6 +1,6 @@
 // Independent EGL consumer. No Vulkan code or producer-side buffer mapping.
 import std.ffi
-import "mod.jhp" { Plane, Importer }
+import "mod.jhp" { Plane, Importer, XR24, AR24 }
 
 struct Api {
     display: cfn(u32, *u8, *i64) -> *u8
@@ -87,18 +87,21 @@ pub fn open(c: *Context) -> bool {
     false
 }
 
-fn acquire(state: *u8, p: *Plane) -> bool {
+fn acquire(state: *u8, p: *Plane, format: i64) -> bool {
     let c = state as *Context
     if c.ctx == null || p.image != null || p.fd < 0 || p.fd > 0x7fffffff || p.width < 1 || p.height < 1 ||
        p.width > 8192 || p.height > 8192 || p.offset < 0 || p.offset > 0x7fffffff ||
        p.stride < p.width * 4 || p.stride > 0x7fffffff { return false }
-    // EGL_LINUX_DMA_BUF_EXT, XRGB8888, single plane with linear modifier.
-    var attrs: [17]i32 = [0x3057, p.width as i32, 0x3056, p.height as i32, 0x3271, 0x34325258,
+    // EGL_LINUX_DMA_BUF_EXT, single plane with linear modifier.
+    var attrs: [17]i32 = [0x3057, p.width as i32, 0x3056, p.height as i32, 0x3271, format as i32,
                            0x3272, p.fd as i32, 0x3273, p.offset as i32, 0x3274, p.stride as i32,
                            0x3443, 0, 0x3444, 0, 0x3038]
     p.image = c.api.image(c.display, null, 0x3270, null, &attrs[0])
     p.image != null
 }
+
+fn opaque(state: *u8, p: *Plane) -> bool { acquire(state, p, XR24) }
+fn alpha(state: *u8, p: *Plane) -> bool { acquire(state, p, AR24) }
 
 fn read(state: *u8, p: *Plane, pixels: *u8) -> bool {
     let c = state as *Context
@@ -128,5 +131,9 @@ fn release(state: *u8, p: *Plane) {
 }
 
 pub fn importer(c: *Context) -> Importer {
-    Importer { context: c as *u8, acquire: acquire, read: read, release: release }
+    Importer { context: c as *u8, acquire: opaque, read: read, release: release }
+}
+
+pub fn argb_importer(c: *Context) -> Importer {
+    Importer { context: c as *u8, acquire: alpha, read: read, release: release }
 }

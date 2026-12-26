@@ -1,0 +1,7 @@
+// Only this example connects to the user's parent Wayland window.
+import "../automation.jhps" as way
+
+let dma = len(args) > 0 && args[0] == "--dma"
+let command = if dma { args[1:] } else { args }
+assert(len(command) > 0, "expected [--dma] CLIENT [ARG ...]")
+exit(way.run_nested(command, dma=dma))

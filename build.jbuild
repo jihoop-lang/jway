@@ -1,3 +1,5 @@
+toolchain "toolchain"
+
 group cli "Private compositor startup" {
     test version "Report the package version without starting a display" {
         run "--version" stdout "jway 0.1.1\n" stderr ""
@@ -20,12 +22,16 @@ group protocol "Embedded Wayland clients and buffers" {
     case isolation "Handle a split header and a bad serial without stalling or dropping a second client" "isolation" diagnostic "opcode 4"
     case bounds "Reject an undersized pool and a file truncated before commit" "bounds" diagnostic "opcode 6"
     case scene "Composite overlapping clients and raise a focused window" "scene"
+    case layers "Expose visible snapshots in paint order and hit test clipped and fullscreen windows" "layers"
+    case output "Update the advertised mode and coalesce fullscreen resizes while acknowledgements lag" "output"
+    case watches "Wake an external loop for client data and continue draining already buffered requests" "watches"
     case blend "Blend premultiplied ARGB over XRGB and uncover the original pixels on disconnect" "blend"
     case selection "Drain a full-size clipboard through a pipe and reject stale offers without mixing owners" "selection"
     case scale "Apply the buffer scale on commit and reject fractional surface sizes" "scale" diagnostic "opcode 6"
     case chord "Send modifiers and release a shortcut in reverse order without changing held keys on rejection" "chord"
     case drag "Honor a move only for the active pointer press and end the grab on release" "drag"
     case dmabuf "Reject an unsupported modifier and release an imported buffer on disconnect" "dma"
+    case dma-alpha "Advertise both plane formats and preserve premultiplied alpha with create_immed" "dma_alpha"
 }
 
 group control "Private headless sessions" {
@@ -130,6 +136,9 @@ group control "Private headless sessions" {
 }
 
 group package "Public imports and builds" {
+    test cache "Reuse moved textures, balance clips after upload failure and retire only owned images" {
+        native "tests/cache.jhp" "cache" "-O3" stdout ""
+    }
     test library "Use the server from a separate Jihoop package without a display" {
         exec "cp" "tests/consumer.jhp" "${tmp}/main.jhp"
         write "${tmp}/jihoop.jihoop" `package "consumer" { entry "main.jhp" }
@@ -149,10 +158,14 @@ dep jway path "../../.."
     }
 }
 
+target client "Build the sibling Wayland example" {
+    exec "${self}" "-C" "../gui" "build"
+}
+
 group example "Real Wayland client with Vulkan" optional {
     before {
         needs build
-        exec "${self}" "-C" "../gui" "build"
+        needs client
         env "JWAY" "${bin}"
         env "JIHOOP_GUI_ASSETS" "${root}/../gui/assets"
     }
@@ -191,3 +204,10 @@ target egl "Build the optional hardware DMA-BUF importer" {
     needs build
     exec "${jihoop}" "build" "--offline" "-O3" "examples/egl.jhp" "-o" "out/jway-egl"
 }
+
+target vulkan "Build the Vulkan compositor with the standalone canvas" {
+    exec "mkdir" "-p" "out"
+    exec "${jihoop}" "build" "--offline" "-O3" "examples/vulkan/main.jhp" "-o" "out/jway-vulkan"
+}
+
+include "tests/vulkan.jtest"
