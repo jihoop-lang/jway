@@ -16,8 +16,8 @@ connected Unix socket. See [the external consumer](../tests/consumer.jhp).
   Keep its `id` and resolve it with `way.window` after polling. A client can
   close or reuse a slot while handling a request.
 - `way.render` writes `width * height * 4` bytes in stacking order and clips
-  to the output. Each window keeps its own snapshot after releasing the
-  client's buffer. `way.close` releases the snapshots, descriptors and listener.
+  to the output. `way.close` releases snapshots, retained planes, descriptors
+  and the listener.
 - The [headless driver](../examples/driver.jhp) is one policy and control loop.
   Run `out/jway /absolute/private/socket WIDTH HEIGHT` for a server without
   an input controller. `--control` requires an inherited local socket on
@@ -28,10 +28,16 @@ connected Unix socket. See [the external consumer](../tests/consumer.jhp).
 `way.scene(&server, &view)` fills the first `view.count` layers of a
 `way.Scene` in back-to-front order. Fully offscreen windows are skipped.
 Coordinates and sizes are logical. Partially clipped windows keep their
-full rectangle. `layer.pixels` is tightly packed premultiplied BGRA8 at
-`width * scale` by `height * scale`. Borrow these pixels only until the
-next dispatch or close. The pair `id`, `frame` lets a renderer reuse a
-texture when only the position changes.
+full rectangle. SHM and copied buffers expose tightly packed premultiplied
+BGRA8 in `layer.pixels` at `width * scale` by `height * scale`. The pair
+`id`, `frame` lets a renderer reuse a texture when only the position changes.
+
+Use `way.mapped(w)` to check for committed content. With a
+[direct importer](protocols.md), prefer `layer.plane` whenever it is non-null.
+`layer.pixels` can be null until an explicit `way.snapshot(w)` or CPU render
+requests a readback. A successful snapshot is cached for that commit.
+Finish reading or drawing the borrowed pixels or plane before dispatching
+again or closing the server.
 
 - Compose when `server.revision` changes or the parent requests a redraw.
 - `way.hit(&server, x, y)` finds the frontmost window. Use `way.focus` to

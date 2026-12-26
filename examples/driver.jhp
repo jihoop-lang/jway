@@ -79,7 +79,7 @@ fn find(s: *way.Server, title: *u8, pid: i64, until: i64) -> bool {
 fn inspect(s: *way.Server, w: *way.Window, after: i64, width: i64, height: i64, until: i64) -> bool {
     let id = w.id
     while w.id == id {
-        if w.pixels != null && w.frame > after && (width == 0 || w.width == width) &&
+        if way.mapped(w) && w.frame > after && (width == 0 || w.width == width) &&
            (height == 0 || w.height == height) {
             var fields = [w.width, w.height, w.x, w.y, w.frame, w.pid, w.dma as i64,
                           (s.focused == w) as i64, w.fullscreen as i64, w.scale]
@@ -138,7 +138,11 @@ fn request(s: *way.Server, arena: *mem.Arena, renderer: *Renderer) -> bool {
     if w == null { return failure("unknown or closed window") }
     if equal(cmd, "info") { return inspect(s, w, a, b, h.c as i64, until) }
     if equal(cmd, "title") { return send(w.title, length(w.title)) }
-    if equal(cmd, "pixels") { return send(w.pixels, w.size) }
+    if equal(cmd, "pixels") {
+        let pixels = way.snapshot(w)
+        if pixels == null { return failure("cannot read window pixels") }
+        return send(pixels, w.size)
+    }
     if equal(cmd, "sync") { return done(way.sync(w, timeout)) }
     if equal(cmd, "focus") { return done(way.focus(w)) }
     if equal(cmd, "resize") { return done(way.resize(w, a, b)) }

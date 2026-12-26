@@ -107,7 +107,7 @@ fn server_object(c: *Client, kind: i64) -> i64 {
 fn retire(c: *Client, id: i64) -> bool {
     let obj = lookup(c, id)
     if obj == null || obj.kind == 0 || id == 1 { return false }
-    discard(obj)
+    discard(c, obj)
     id >= HIGH || event(c, 1, 1, [id])
 }
 

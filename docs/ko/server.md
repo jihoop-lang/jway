@@ -16,8 +16,7 @@ Jihoop에서 `import jway as way`로 불러옵니다. `way.Server`를 0으로 �
   창을 반환합니다. 이벤트를 처리하는 동안 클라이언트가 창을 닫거나 같은
   슬롯을 다시 쓸 수 있으므로 `id`를 보관하고 `way.window`로 다시 찾으세요.
 - `way.render`는 창을 쌓인 순서대로 합성하고 화면 영역으로 잘라
-  `width * height * 4`바이트를 씁니다. 클라이언트 버퍼를 반환한 뒤에도
-  창마다 독립된 프레임을 보관합니다. `way.close`가 프레임, 디스크립터와
+  `width * height * 4`바이트를 씁니다. `way.close`가 스냅샷, 보관한 평면, 디스크립터와
   수신 소켓을 정리합니다.
 - [헤드리스 드라이버](../../examples/driver.jhp)는 창 관리와 제어 루프의 예입니다.
   `out/jway /absolute/private/socket WIDTH HEIGHT`로 입력 제어기 없이
@@ -28,10 +27,17 @@ Jihoop에서 `import jway as way`로 불러옵니다. `way.Server`를 0으로 �
 
 `way.scene(&server, &view)`는 `way.Scene`의 처음 `view.count`개 레이어를
 뒤에서 앞으로 채웁니다. 완전히 화면 밖인 창은 건너뜁니다. 좌표와 크기는
-논리 픽셀이고 일부가 잘린 창도 전체 사각형을 유지합니다. `layer.pixels`는
+논리 픽셀이고 일부가 잘린 창도 전체 사각형을 유지합니다.
+공유 메모리와 복사한 버퍼의 `layer.pixels`는
 미리 알파를 곱한 BGRA8이며 원본 크기는 `width * scale` × `height * scale`입니다.
-다음 요청 처리나 서버 종료 전까지만 빌려 쓰세요. `id`와 `frame`을 함께
+`id`와 `frame`을 함께
 확인하면 위치만 달라진 창의 텍스처를 재사용할 수 있습니다.
+
+커밋한 내용이 있는지는 `way.mapped(w)`로 확인하세요.
+[직접 가져오기](protocols.md)를 쓸 때 `layer.plane`이 있으면 우선 사용하세요.
+`way.snapshot(w)`나 CPU 렌더링이 픽셀을 요청하기 전까지 `layer.pixels`는
+비어 있을 수 있습니다. 성공한 스냅샷은 해당 커밋 동안 재사용합니다.
+빌린 픽셀이나 평면을 읽고 그리는 작업은 다음 요청 처리나 서버 종료 전에 끝내세요.
 
 - `server.revision`이 바뀌거나 부모가 다시 그리기를 요청하면 합성합니다.
 - `way.hit(&server, x, y)`는 가장 앞쪽 창을 찾습니다. `way.focus`로 선택하고

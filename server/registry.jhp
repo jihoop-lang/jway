@@ -45,7 +45,7 @@ fn version(kind: i64) -> i64 {
 }
 
 fn globals(s: *Server) -> i64 {
-    if s.importer != null || s.argb_importer != null { DMA } else { TEXT_MANAGER }
+    if plane_importer(s, XR24) != null || plane_importer(s, AR24) != null { DMA } else { TEXT_MANAGER }
 }
 
 fn advertise_plane(c: *Client, id: i64, v: i64, format: i64) {
@@ -119,7 +119,7 @@ fn registry_request(c: *Client, obj: *Object, r: *Request) -> bool {
         var i = 0
         while i < MAX_WINDOWS {
             let w = c.server.windows + i
-            if w.client == c && w.pixels != null { event(c, w.surface, 0, [id]) }
+            if w.client == c && mapped(w) { event(c, w.surface, 0, [id]) }
             i += 1
         }
         return !c.link.failed
@@ -130,8 +130,8 @@ fn registry_request(c: *Client, obj: *Object, r: *Request) -> bool {
         event(c, id, 0, [3])
     }
     if k == DMA {
-        if c.server.importer != null { advertise_plane(c, id, v, XR24) }
-        if c.server.argb_importer != null { advertise_plane(c, id, v, AR24) }
+        if plane_importer(c.server, XR24) != null { advertise_plane(c, id, v, XR24) }
+        if plane_importer(c.server, AR24) != null { advertise_plane(c, id, v, AR24) }
     }
     !c.link.failed
 }

@@ -1,0 +1,249 @@
+// A GPU-free importer that records every read and verifies the descriptor
+// and plane address are still valid when the server retires the image.
+import "../mod.jhp" as way
+import libjihoop.socket
+import libjihoop.linux *
+import std.bytes { length, copy_bytes }
+include "../testing/client.jhp"
+
+struct State {
+    attempts: i64, reads: i64, releases: i64, fd: i64
+    reject: bool, unreadable: bool, bad: bool
+}
+
+fn acquire(context: *u8, p: *way.Plane) -> bool {
+    let state = context as *State
+    state.attempts += 1
+    state.fd = p.fd
+    if state.reject || p.width != 2 || p.height != 2 || p.stride != 12 || p.offset != 4 { return false }
+    p.image = p as *u8
+    true
+}
+
+fn pixels(context: *u8, p: *way.Plane, dst: *u8) -> bool {
+    let state = context as *State
+    state.reads += 1
+    !state.unreadable && p.image == p as *u8 && os_read_at(p.fd, dst, 8, p.offset) == 8 &&
+        os_read_at(p.fd, dst + 8, 8, p.offset + p.stride) == 8
+}
+
+fn destroy(context: *u8, p: *way.Plane) {
+    let state = context as *State
+    state.releases += 1
+    if p.image != p as *u8 || os_fd_info(p.fd).status != 0 { state.bad = true }
+    p.image = null
+}
+
+fn importer(state: *State) -> way.Importer {
+    way.Importer { context: state as *u8, acquire: acquire, read: pixels, release: destroy }
+}
+
+fn start(s: *way.Server, source: *way.Importer, format: i64) -> i64 {
+    if !way.open(s, null, 2, 2) { return -1 }
+    if format == way.XR24 { s.direct_importer = source }
+    else { s.direct_argb_importer = source }
+    let fd = connect(s)
+    let serial = configure(s, fd)
+    if serial <= 0 || !send(fd, [7, 4, serial], -1) ||
+       !bind(fd, "zwp_linux_dmabuf_v1", 8, 12) || way.poll(s, 100, -1) != 1 ||
+       receive(fd, 12, 1) != format { return -1 }
+    fd
+}
+
+fn params(fd: i64, file: i64) -> bool {
+    send(fd, [12, 1, 13], -1) && send(fd, [13, 1, 0, 4, 12, 0, 0], file)
+}
+
+fn immediate(s: *way.Server, fd: i64, file: i64, id: i64, format: i64) -> bool {
+    params(fd, file) && send(fd, [13, 3, id, 2, 2, format, 0], -1) &&
+        send(fd, [13, 0], -1) && way.poll(s, 100, -1) == 1 && receive(fd, 1, 1) == 13
+}
+
+fn commit(s: *way.Server, fd: i64, surface: i64, buffer: i64) -> bool {
+    send(fd, [surface, 1, buffer, 0, 0], -1) && send(fd, [surface, 6], -1) && way.poll(s, 100, -1) == 1
+}
+
+fn quiet(fd: i64) -> bool { os_wait_fd(fd, POLLIN, 0) == 0 }
+
+pub fn lazy() -> i64 {
+    var s = zeroed(way.Server)
+    var state = zeroed(State)
+    var source = importer(&state)
+    let fd = start(&s, &source, way.XR24)
+    let file = backing(9)
+    if fd < 0 || way.mapped(null) || way.snapshot(null) != null ||
+       !immediate(&s, fd, file, 14, way.XR24) || !commit(&s, fd, 6, 14) { return 1 }
+    let w = way.find(&s, null, 0)
+    if !way.mapped(w) || !w.dma || w.plane == null || w.plane.fd != state.fd || w.pixels != null ||
+       s.focused != w || way.hit(&s, 1, 1) != w || state.reads != 0 || !quiet(fd) { return 2 }
+    var scene = zeroed(way.Scene)
+    let revision = s.revision
+    if !way.move(w, -1, 0) || s.revision == revision || !way.scene(&s, &scene) || scene.count != 1 ||
+       scene.layers[0].plane != w.plane || scene.layers[0].pixels != null ||
+       scene.layers[0].size != 16 || !way.move(w, 0, 0) { return 3 }
+    way.blur(&s)
+    if !way.focus(w) || !send(fd, [6, 8, 2], -1) || !send(fd, [6, 6], -1) ||
+       way.poll(&s, 100, -1) != 1 || w.width != 1 || w.height != 1 || state.reads != 0 { return 4 }
+    // A read failure leaves the direct plane available for display or retry.
+    state.unreadable = true
+    if way.snapshot(w) != null || w.pixels != null || !way.mapped(w) || state.reads != 1 { return 5 }
+    state.unreadable = false
+    let data = way.snapshot(w)
+    if data == null || (data as *u32)[0] != 0xff000009 || (data as *u32)[2] != 0xff000003 ||
+       way.snapshot(w) != data || w.plane == null || state.reads != 2 { return 6 }
+    var output = zeroed([4]u32)
+    if !way.render(&s, (&output) as *u8, 16) || output[0] != 0xff000009 ||
+       output[1] != 0xff000000 || state.reads != 2 || !quiet(fd) { return 7 }
+    if !commit(&s, fd, 6, 14) || w.pixels != null || state.reads != 2 ||
+       !way.render(&s, (&output) as *u8, 16) || state.reads != 3 { return 8 }
+    os_close(file)
+    os_close(fd)
+    way.close(&s)
+    if state.bad || state.releases != 1 || os_fd_info(state.fd).status == 0 { return 9 }
+    0
+}
+
+pub fn release() -> i64 {
+    var s = zeroed(way.Server)
+    var state = zeroed(State)
+    var source = importer(&state)
+    let fd = start(&s, &source, way.XR24)
+    let file = backing(9)
+    if fd < 0 || !params(fd, file) || !send(fd, [13, 2, 2, 2, way.XR24, 0], -1) ||
+       !send(fd, [13, 0], -1) || way.poll(&s, 100, -1) != 1 { return 1 }
+    let id = receive(fd, 13, 0)
+    if id < 0xff000000 || receive(fd, 1, 1) != 13 || !immediate(&s, fd, file, 14, way.XR24) ||
+       !commit(&s, fd, 6, id) || !quiet(fd) { return 2 }
+    let w = s.focused
+    // Replacing a pending attachment without a commit cannot release it.
+    if w == null || !send(fd, [6, 1, 14, 0, 0], -1) || !commit(&s, fd, 6, id) ||
+       !quiet(fd) || w.frame != 2 || state.reads != 0 { return 3 }
+    if !commit(&s, fd, 6, 14) || receive(fd, id, 0) != 0 || !quiet(fd) || state.releases != 0 ||
+       !commit(&s, fd, 6, id) || receive(fd, 14, 0) != 0 || !quiet(fd) { return 4 }
+    if !commit(&s, fd, 6, 0) || receive(fd, id, 0) != 0 || !quiet(fd) ||
+       way.mapped(w) || w.plane != null || w.size != 0 || way.snapshot(w) != null { return 5 }
+    if !send(fd, [id, 0], -1) || !send(fd, [14, 0], -1) || way.poll(&s, 100, -1) != 1 ||
+       receive(fd, 1, 1) != 14 || state.releases != 2 { return 6 }
+    os_close(file)
+    os_close(fd)
+    way.close(&s)
+    if state.bad || state.attempts != 2 || state.releases != 2 || state.reads != 0 { return 7 }
+    0
+}
+
+pub fn reuse() -> i64 {
+    var s = zeroed(way.Server)
+    var state = zeroed(State)
+    var source = importer(&state)
+    let fd = start(&s, &source, way.XR24)
+    let a = backing(9)
+    let b = backing(15)
+    if fd < 0 || !immediate(&s, fd, a, 14, way.XR24) || !commit(&s, fd, 6, 14) ||
+       !send(fd, [14, 0], -1) || way.poll(&s, 100, -1) != 1 || receive(fd, 1, 1) != 14 { return 1 }
+    let first = state.fd
+    let w = way.find(&s, null, 0)
+    if w == null || !immediate(&s, fd, b, 14, way.XR24) || !send(fd, [6, 1, 14, 0, 0], -1) ||
+       !send(fd, [14, 0], -1) || way.poll(&s, 100, -1) != 1 || receive(fd, 1, 1) != 14 { return 2 }
+    let second = state.fd
+    if !immediate(&s, fd, a, 14, way.XR24) || w.plane.fd != first || state.releases != 0 ||
+       !send(fd, [6, 6], -1) || way.poll(&s, 100, -1) != 1 || state.releases != 1 ||
+       os_fd_info(first).status == 0 || w.plane.fd != second || !quiet(fd) { return 3 }
+    let data = way.snapshot(w)
+    if data == null || (data as *u32)[0] != 0xff00000f || !send(fd, [6, 1, 14, 0, 0], -1) ||
+       way.poll(&s, 100, -1) != 1 { return 4 }
+    // Disconnect with both a live attachment and an orphaned current image.
+    os_close(a)
+    os_close(b)
+    os_close(fd)
+    if way.poll(&s, 100, -1) != 1 || state.releases != 3 || state.bad || way.find(&s, null, 0) != null ||
+       os_fd_info(second).status == 0 || os_fd_info(state.fd).status == 0 { return 5 }
+    way.close(&s)
+    if state.releases != 3 { return 6 }
+    0
+}
+
+pub fn shared() -> i64 {
+    var s = zeroed(way.Server)
+    var state = zeroed(State)
+    var source = importer(&state)
+    let fd = start(&s, &source, way.AR24)
+    let file = backing(0x80402010)
+    if fd < 0 || !immediate(&s, fd, file, 14, way.AR24) || !commit(&s, fd, 6, 14) ||
+       !send(fd, [3, 0, 20], -1) || !send(fd, [5, 2, 21, 20], -1) ||
+       !send(fd, [21, 1, 22], -1) || !send(fd, [20, 6], -1) || way.poll(&s, 100, -1) != 1 { return 1 }
+    let serial = receive(fd, 21, 0)
+    if serial <= 0 || !send(fd, [21, 4, serial], -1) || !commit(&s, fd, 20, 14) || !quiet(fd) { return 2 }
+    var scene = zeroed(way.Scene)
+    if !way.scene(&s, &scene) || scene.count != 2 || scene.layers[0].plane != scene.layers[1].plane ||
+       !commit(&s, fd, 6, 0) || state.reads != 0 || !quiet(fd) { return 3 }
+    let data = way.snapshot(s.focused)
+    if data == null || (data as *u32)[0] != 0x80402010 || !commit(&s, fd, 20, 0) ||
+       receive(fd, 14, 0) != 0 || !quiet(fd) { return 4 }
+    os_close(file)
+    os_close(fd)
+    way.close(&s)
+    if state.bad || state.attempts != 1 || state.releases != 1 || state.reads != 1 { return 5 }
+    0
+}
+
+pub fn fallback() -> i64 {
+    var s = zeroed(way.Server)
+    var state = zeroed(State)
+    var other = zeroed(State)
+    var source = importer(&state)
+    var copied = importer(&other)
+    let fd = start(&s, &source, way.XR24)
+    s.importer = &copied
+    let file = backing(9)
+    state.reject = true
+    if fd < 0 || !params(fd, file) || !send(fd, [13, 2, 2, 2, way.XR24, 0], -1) ||
+       !send(fd, [13, 0], -1) || way.poll(&s, 100, -1) != 1 || receive(fd, 13, 1) != 0 ||
+       receive(fd, 1, 1) != 13 || state.attempts != 1 || os_fd_info(state.fd).status == 0 { return 1 }
+    if !send(fd, [4, 0, 9, 24], file) || !send(fd, [9, 0, 10, 4, 2, 2, 12, 1], -1) ||
+       !commit(&s, fd, 6, 10) || receive(fd, 10, 0) != 0 { return 2 }
+    let w = s.focused
+    if w == null || w.dma || w.plane != null || w.pixels == null || way.snapshot(w) != w.pixels { return 3 }
+    state.reject = false
+    if !immediate(&s, fd, file, 14, way.XR24) || !commit(&s, fd, 6, 14) ||
+       !quiet(fd) || !w.dma || w.plane == null || w.pixels != null { return 4 }
+    if !commit(&s, fd, 6, 10) || receive(fd, 14, 0) != 0 || receive(fd, 10, 0) != 0 ||
+       w.dma || w.plane != null || (w.pixels as *u32)[0] != 0xff000009 { return 5 }
+    os_close(file)
+    os_close(fd)
+    way.close(&s)
+    if state.bad || state.attempts != 2 || state.releases != 1 || state.reads != 0 || other.attempts != 0 { return 6 }
+    0
+}
+
+pub fn fence() -> i64 {
+    var s = zeroed(way.Server)
+    var state = zeroed(State)
+    var source = importer(&state)
+    let fd = start(&s, &source, way.XR24)
+    let file = backing(9)
+    let peer = connect(&s)
+    if fd < 0 || !prepare(&s, peer, file, 12) || !submit(&s, peer) || receive(peer, 10, 0) != 0 ||
+       !immediate(&s, fd, file, 14, way.XR24) || !commit(&s, fd, 6, 14) { return 1 }
+    // Substitute an unsignalled descriptor for the imported test memfd.
+    // Recommitting a live plane must check the producer on every frame.
+    var gate = zeroed(Pipe)
+    if os_pipe(&gate) != 0 || os_dup(gate.read_fd, state.fd) != state.fd ||
+       !commit(&s, fd, 6, 14) || receive(fd, 1, 0) != 6 || state.releases != 1 { return 2 }
+    os_close_pipe(&gate)
+    os_close(fd)
+    let bad = connect(&s)
+    let serial = configure(&s, bad)
+    if serial < 1 || !send(bad, [7, 4, serial], -1) || !bind(bad, "zwp_linux_dmabuf_v1", 8, 12) ||
+       !immediate(&s, bad, file, 14, way.XR24) || os_pipe(&gate) != 0 ||
+       os_dup(gate.read_fd, state.fd) != state.fd { return 3 }
+    os_close_pipe(&gate)
+    // A hung-up descriptor is ready for poll but has no completed write.
+    if !commit(&s, bad, 6, 14) || receive(bad, 1, 0) != 6 || state.releases != 2 ||
+       !commit(&s, peer, 6, 10) || receive(peer, 10, 0) != 0 || way.find(&s, null, 0) == null { return 4 }
+    os_close(bad)
+    os_close(peer)
+    os_close(file)
+    way.close(&s)
+    if state.bad || state.releases != 2 || state.reads != 0 { return 5 }
+    0
+}

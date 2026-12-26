@@ -1,0 +1,81 @@
+// Keep backing storage independent of reusable Wayland object ids. The
+// lifetime is bounded by live wl_buffers and two references per surface
+// (one pending attachment, one committed direct plane).
+struct Buffer {
+    id: i64, pending: i64, readers: i64, next: *Buffer
+    plane: Plane, opaque: bool, importer: *Importer, direct: bool
+}
+
+fn new_buffer(c: *Client, id: i64, plane: Plane, opaque: bool) -> *Buffer {
+    var b = c.free_buffers
+    if b == null { b = mem.alloc_one(Buffer, c.arena) }
+    else {
+        c.free_buffers = b.next
+        *b = zeroed(Buffer)
+    }
+    b.id = id
+    b.plane = plane
+    b.opaque = opaque
+    lookup(c, id).buffer = b
+    b
+}
+
+fn recycle(c: *Client, b: *Buffer) {
+    if b.id != 0 || b.pending != 0 || b.readers != 0 { return }
+    let importer = b.importer
+    if importer != null { importer.release(importer.context, &b.plane) }
+    if b.plane.fd >= 0 { os_close(b.plane.fd) }
+    b.next = c.free_buffers
+    c.free_buffers = b
+}
+
+fn discard(c: *Client, obj: *Object) {
+    if obj.buffer != null {
+        obj.buffer.id = 0
+        recycle(c, obj.buffer)
+    }
+    if obj.fd >= 0 { os_close(obj.fd) }
+    *obj = zeroed(Object)
+}
+
+fn drop_pending(w: *Window) {
+    if w.attachment != null {
+        w.attachment.pending -= 1
+        recycle(w.client, w.attachment)
+        w.attachment = null
+    }
+    w.pending = 0
+    w.attached = false
+}
+
+// The caller completes any draw using a borrowed plane before dispatch.
+// A wl_buffer shared across windows is busy until its last reader leaves.
+fn drop_plane(w: *Window) {
+    let b = w.held
+    if b == null { return }
+    w.held = null
+    w.plane = null
+    b.readers -= 1
+    if b.readers == 0 && b.id != 0 { empty(w.client, b.id, 0) }
+    recycle(w.client, b)
+}
+
+fn clear_pixels(w: *Window) {
+    if w.pixels != null { os_unmap(w.pixels, w.size) }
+    w.pixels = null
+    w.size = 0
+}
+
+fn read_buffer(b: *Buffer, pixels: *u8) -> bool {
+    let importer = b.importer
+    if importer != null {
+        if !importer.read(importer.context, &b.plane, pixels) { return false }
+    } else if !read_rows(&b.plane, pixels) { return false }
+    if b.opaque {
+        let colors = pixels as *u32
+        let count = b.plane.width * b.plane.height
+        var i = 0
+        while i < count { colors[i] = colors[i] | 0xff000000u32; i += 1 }
+    }
+    true
+}

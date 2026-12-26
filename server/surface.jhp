@@ -23,18 +23,17 @@ fn new_surface(c: *Client, id: i64, v: i64) -> bool {
     true
 }
 
-fn discard_pixels(w: *Window) {
-    if w.pixels != null {
-        os_unmap(w.pixels, w.size)
-        w.client.server.revision += 1
-    }
-    w.pixels = null
-    w.size = 0
+fn discard_content(w: *Window) {
+    if mapped(w) { w.client.server.revision += 1 }
+    drop_pending(w)
+    drop_plane(w)
+    clear_pixels(w)
+    w.dma = false
 }
 
 fn release_window(w: *Window) {
     let title = w.title
-    discard_pixels(w)
+    discard_content(w)
     *w = zeroed(Window)
     w.title = title
 }
@@ -42,8 +41,8 @@ fn release_window(w: *Window) {
 fn unmap(w: *Window) {
     let c = w.client
     if c.server.focused == w { blur(c.server) }
-    if w.pixels != null { notify_outputs(c, w, 1) }
-    discard_pixels(w)
+    if mapped(w) { notify_outputs(c, w, 1) }
+    discard_content(w)
     w.configured = false
     w.acknowledged = false
     w.count = 0
@@ -93,18 +92,16 @@ fn make_buffer(c: *Client, pool: *Object, r: *Request) -> bool {
     let format = argument(r, 5)
     if offset < 0 || !dimensions(w, h) || stride < w * 4 || format > 1 ||
        offset + (h - 1) * stride + w * 4 > pool.size { return false }
-    let b = create(c, argument(r, 0), BUFFER, 1)
-    if b == null { return false }
-    b.fd = os_duplicate(pool.fd)
-    b.width = w
-    b.height = h
-    b.offset = offset
-    b.stride = stride
-    b.format = format
-    b.fd >= 0
+    let id = argument(r, 0)
+    if create(c, id, BUFFER, 1) == null { return false }
+    let fd = os_duplicate(pool.fd)
+    if fd < 0 { return false }
+    let p = Plane { fd: fd, width: w, height: h, offset: offset, stride: stride, image: null }
+    new_buffer(c, id, p, format != 0)
+    true
 }
 
-fn read_rows(b: *Object, data: *u8) -> bool {
+fn read_rows(b: *Plane, data: *u8) -> bool {
     // pread avoids SIGBUS if a peer truncates a pool during a commit.
     let row = b.width * 4
     let unit = if b.stride == row { row * b.height } else { row }
@@ -123,30 +120,36 @@ fn read_rows(b: *Object, data: *u8) -> bool {
     true
 }
 
-fn present(w: *Window, b: *Object) -> bool {
-    if !w.acknowledged || b.width % w.scale != 0 || b.height % w.scale != 0 { return false }
-    let size = b.width * b.height * 4
-    if w.size != size {
-        discard_pixels(w)
-        let storage = os_map(size)
-        if storage < 0 { return false }
-        w.pixels = storage as *u8
+fn present(w: *Window, b: *Buffer) -> bool {
+    let p = &b.plane
+    if !w.acknowledged || p.width % w.scale != 0 || p.height % w.scale != 0 { return false }
+    let size = p.width * p.height * 4
+    if b.direct {
+        if !producer_ready(p.fd) { return false }
+        clear_pixels(w)
         w.size = size
-    }
-    if b.importer != null {
-        let importer = b.importer
-        if !importer.read(importer.context, &b.plane, w.pixels) { return false }
-    } else if !read_rows(b, w.pixels) { return false }
-    if b.format != 0 {
-        let pixels = w.pixels as *u32
-        var i = 0
-        while i < size / 4 { pixels[i] = pixels[i] | 0xff000000u32; i += 1 }
+        if w.held != b {
+            drop_plane(w)
+            b.readers += 1
+            w.held = b
+            w.plane = p
+        }
+    } else {
+        if w.pixels == null || w.size != size {
+            let storage = os_map(size)
+            if storage < 0 { return false }
+            clear_pixels(w)
+            w.pixels = storage as *u8
+            w.size = size
+        }
+        if !read_buffer(b, w.pixels) { return false }
+        drop_plane(w)
     }
     w.frame += 1
     w.client.server.revision += 1
     w.dma = b.importer != null
-    w.width = b.width / w.scale
-    w.height = b.height / w.scale
+    w.width = p.width / w.scale
+    w.height = p.height / w.scale
     true
 }
 
@@ -169,7 +172,7 @@ fn commit(w: *Window) -> bool {
     // set_buffer_scale is double-buffered. Until this commit, render()
     // must still sample the old snapshot with the old stride.
     if w.scale != w.pending_scale {
-        if !w.attached && w.pixels != null {
+        if !w.attached && mapped(w) {
             let wide = w.width * w.scale
             let high = w.height * w.scale
             if wide % w.pending_scale != 0 || high % w.pending_scale != 0 { return false }
@@ -181,11 +184,9 @@ fn commit(w: *Window) -> bool {
         w.scale = w.pending_scale
     }
     if w.attached {
-        w.attached = false
         if w.pending == 0 { unmap(w); return callbacks(w) }
-        if !is_object(c, w.pending, BUFFER) { return false }
-        let buffer = lookup(c, w.pending)
-        let first = w.pixels == null
+        let buffer = w.attachment
+        let first = !mapped(w)
         if w.top != 0 {
             if !present(w, buffer) { return false }
             if first {
@@ -194,8 +195,8 @@ fn commit(w: *Window) -> bool {
                 else { s.depth += 1; w.z = s.depth }
             }
         }
-        if !empty(c, w.pending, 0) { return false }
-        w.pending = 0
+        if buffer.readers == 0 && buffer.id != 0 && !empty(c, buffer.id, 0) { return false }
+        drop_pending(w)
     } else if w.top != 0 && !w.configured {
         if !configure(w, if w.fullscreen { s.width } else { 0 }, if w.fullscreen { s.height } else { 0 }) { return false }
     }
@@ -214,8 +215,13 @@ fn wl_surface(c: *Client, obj: *Object, r: *Request) -> bool {
     if r.op == 1 && r.n == 3 {
         let id = argument(r, 0)
         if id != 0 && !is_object(c, id, BUFFER) { return false }
+        drop_pending(w)
         w.attached = true
         w.pending = id
+        if id != 0 {
+            w.attachment = lookup(c, id).buffer
+            w.attachment.pending += 1
+        }
         return true
     }
     if r.op == 3 && r.n == 1 {

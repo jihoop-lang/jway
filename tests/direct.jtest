@@ -1,0 +1,10 @@
+group direct "Direct DMA-BUF composition with an instrumented importer" {
+    matrix "-O0" "-O3"
+    each { native "tests/direct.jhp" "${source}" "${variant}" expect }
+    case lazy "Map and arrange a direct plane without a CPU snapshot, then cache an explicit read" "lazy"
+    case release "Release each direct buffer only after replacement or unmap, including reattachment" "release"
+    case reuse "Retain destroyed pending and current planes across wl_buffer id reuse and disconnect" "reuse"
+    case shared "Keep a shared AR24 plane busy until its last window unmaps" "shared"
+    case fallback "Recover from a failed import with SHM and retire a direct plane on a later SHM commit" "fallback"
+    case fence "Reject a hung or failed producer on buffer reuse and preserve the other client" "fence" diagnostic "opcode 6"
+}

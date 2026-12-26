@@ -20,6 +20,15 @@ from the same context. jway advertises only installed formats and releases
 each plane with the importer that acquired it. Some [Vulkan clients](vulkan.md)
 require both formats.
 
+To retain a plane for direct rendering, provide `server.direct_importer`
+for XR24 and `server.direct_argb_importer` for AR24. They take precedence
+over copy importers of the same format. The server checks the implicit
+writer fence on each commit with a one-second deadline. It sends
+`wl_buffer.release` after the last surface switches buffers or unmaps.
+Destroying a buffer object leaves pending and displayed planes alive.
+The importer's `release` runs once after the last reference is gone, with
+the descriptor still open. See [scene lifetimes](server.md).
+
 ## Check a client
 
 ```sh

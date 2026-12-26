@@ -1,5 +1,5 @@
 // Single-threaded Linux Wayland server. The caller drives the event loop.
-// Sessions, clients and snapshots have independent lifetimes.
+// Sessions, clients and committed buffers have independent lifetimes.
 import libjihoop.linux *
 import libjihoop.socket
 import std.socket_stream as stream
@@ -25,6 +25,7 @@ pub struct Server {
     revision: i64
     serial: i64, last_window: i64, depth: i64, keymap: i64, keymap_size: i64
     auto_focus: bool, trace: bool, importer: *Importer, argb_importer: *Importer
+    direct_importer: *Importer, direct_argb_importer: *Importer
     selection: Selection, keys: [256]bool
 }
 
@@ -35,11 +36,13 @@ pub struct Window {
     x: i64, y: i64, z: i64, width: i64, height: i64, scale: i64, pending_scale: i64
     min_w: i64, min_h: i64, restore_w: i64, restore_h: i64, fullscreen: bool
     attached: bool, pending: i64, pixels: *u8, size: i64, frame: i64, dma: bool
+    plane: *Plane, private attachment: *Buffer, private held: *Buffer
 }
 
 struct Client {
     server: *Server, arena: *mem.Arena, link: stream.Stream, pid: i64
-    objects: *Object, outgoing: *u8, used: i64, pending: bool, batching: bool, queued: i64
+    objects: *Object, free_buffers: *Buffer
+    outgoing: *u8, used: i64, pending: bool, batching: bool, queued: i64
     wm: i64, outputs: i64, pointer: i64, keyboard: i64, text: i64, device: i64
     text_serial: i64, enabled: bool, next_enabled: bool, pong: i64
     last_input: i64, serials: [32]u32, cursor: i64
@@ -48,12 +51,13 @@ struct Client {
 
 struct Object {
     kind: i64, version: i64, window: *Window
-    fd: i64, size: i64, offset: i64, width: i64, height: i64, stride: i64, format: i64
-    linear: bool, importer: *Importer, plane: Plane, generation: i64, mime: *u8
+    fd: i64, size: i64, offset: i64, stride: i64, linear: bool
+    buffer: *Buffer, generation: i64, mime: *u8
 }
 
 include "wire.jhp"
 include "registry.jhp"
+include "buffer.jhp"
 include "surface.jhp"
 include "seat.jhp"
 include "clipboard.jhp"
@@ -65,13 +69,34 @@ fn next_serial(s: *Server) -> i64 {
     s.serial
 }
 
+pub fn mapped(w: *Window) -> bool {
+    w != null && w.client != null && w.top != 0 && w.size > 0
+}
+
+// Return tightly packed BGRA, borrowed until dispatch or close. A CPU
+// snapshot of a direct plane is allocated only on explicit readback.
+pub fn snapshot(w: *Window) -> *u8 {
+    if !mapped(w) { return null }
+    if w.pixels == null {
+        if w.held == null { return null }
+        let storage = os_map(w.size)
+        if storage < 0 { return null }
+        let pixels = storage as *u8
+        if !read_buffer(w.held, pixels) {
+            os_unmap(pixels, w.size)
+            return null
+        }
+        w.pixels = pixels
+    }
+    w.pixels
+}
+
 pub fn find(s: *Server, title: *u8, pid: i64) -> *Window {
     if s == null || s.arena == null { return null }
     var i = 0
     while i < MAX_WINDOWS {
         let w = s.windows + i
-        if w.client != null && w.top != 0 && w.pixels != null &&
-           (pid == 0 || pid == w.pid) && (title == null || equal(title, w.title)) { return w }
+        if mapped(w) && (pid == 0 || pid == w.pid) && (title == null || equal(title, w.title)) { return w }
         i += 1
     }
     null
@@ -95,14 +120,16 @@ fn disconnect(c: *Client) {
         s.keys = zeroed([256]bool)
     }
     if s.selection.owner == c { clear_selection(s) }
+    // Invalidate all wire ids before dropping the windows. No release
+    // should be sent to a disconnected client.
     var i = 0
-    while i < MAX_WINDOWS {
-        if s.windows[i].client == c { release_window(s.windows + i) }
+    while i < OBJECTS + SERVER_IDS {
+        if c.objects[i].kind != 0 { discard(c, c.objects + i) }
         i += 1
     }
     i = 0
-    while i < OBJECTS + SERVER_IDS {
-        if c.objects[i].kind != 0 { discard(c.objects + i) }
+    while i < MAX_WINDOWS {
+        if s.windows[i].client == c { release_window(s.windows + i) }
         i += 1
     }
     stream.close(&c.link)
@@ -258,7 +285,7 @@ pub fn fullscreen(w: *Window, enabled: bool) -> bool {
     }
     w.fullscreen = enabled
     w.pending_size = false
-    if w.pixels != null { s.revision += 1 }
+    if mapped(w) { s.revision += 1 }
     if !w.configured { return true }
     if enabled { return configure(w, s.width, s.height) }
     configure(w, w.restore_w, w.restore_h)
@@ -266,7 +293,7 @@ pub fn fullscreen(w: *Window, enabled: bool) -> bool {
 
 pub fn move(w: *Window, x: i64, y: i64) -> bool {
     if w == null || w.top == 0 || x < -LIMIT || x > LIMIT || y < -LIMIT || y > LIMIT { return false }
-    if (w.x != x || w.y != y) && w.pixels != null && !w.fullscreen { w.client.server.revision += 1 }
+    if (w.x != x || w.y != y) && mapped(w) && !w.fullscreen { w.client.server.revision += 1 }
     w.x = x
     w.y = y
     true
@@ -297,7 +324,7 @@ pub fn blur(s: *Server) {
 }
 
 pub fn focus(w: *Window) -> bool {
-    if w == null || w.client == null || w.top == 0 || w.pixels == null { return false }
+    if !mapped(w) { return false }
     let c = w.client
     let s = c.server
     if s.focused == w { return true }
@@ -487,11 +514,12 @@ pub fn sync(w: *Window, timeout: i64) -> bool {
     false
 }
 
-// The scene borrows each visible snapshot until the next dispatch or close.
+// The scene borrows each visible plane or snapshot until dispatch or close.
+// A direct plane can be displayed without ever materializing CPU pixels.
 // Coordinates include the full window, even where it crosses an output edge.
 pub struct Layer {
     id: i64, frame: i64, x: i64, y: i64, width: i64, height: i64, scale: i64
-    pixels: *u8, size: i64
+    pixels: *u8, size: i64, plane: *Plane
 }
 
 pub struct Scene {
@@ -513,7 +541,7 @@ pub fn scene(s: *Server, out: *Scene) -> bool {
     var i = 0
     while i < MAX_WINDOWS {
         let w = s.windows + i
-        if w.pixels != null { order[count] = w; count += 1 }
+        if mapped(w) { order[count] = w; count += 1 }
         i += 1
     }
     sort.by(order[..count], below)
@@ -525,7 +553,7 @@ pub fn scene(s: *Server, out: *Scene) -> bool {
         let y = if w.fullscreen { 0 } else { w.y }
         if x >= s.width || y >= s.height || x + w.width <= 0 || y + w.height <= 0 { continue }
         out.layers[out.count] = Layer { id: w.id, frame: w.frame, x: x, y: y, width: w.width, height: w.height,
-                                        scale: w.scale, pixels: w.pixels, size: w.size }
+                                        scale: w.scale, pixels: w.pixels, size: w.size, plane: w.plane }
         out.count += 1
     }
     true
@@ -552,6 +580,14 @@ pub fn render(s: *Server, data: *u8, capacity: i64) -> bool {
     var i = 0
     while i < view.width * view.height { pixels[i] = 0xff000000u32; i += 1 }
     i = 0
-    while i < view.count { composite(&view, &view.layers[i], pixels); i += 1 }
+    while i < view.count {
+        let layer = &view.layers[i]
+        if layer.pixels == null {
+            layer.pixels = snapshot(window(s, layer.id))
+            if layer.pixels == null { return false }
+        }
+        composite(&view, layer, pixels)
+        i += 1
+    }
     true
 }
