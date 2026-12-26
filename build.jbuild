@@ -212,3 +212,5 @@ target vulkan "Build the Vulkan compositor with the standalone canvas" {
 
 include "tests/vulkan.jtest"
 include "tests/direct.jtest"
+include "tests/evdev.jtest"
+include "tests/kms.jtest"

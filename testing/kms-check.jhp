@@ -1,0 +1,199 @@
+// Integration fixture for virtual KMS devices in an isolated Linux guest.
+// Keep physical cards and ordinary desktop sessions out of modeset tests.
+import "../output/kms.jhp" as kms
+import std.io { print, print_int, println, put, put_int }
+import std.bytes { equal, equal_bytes }
+import std.env
+import libjihoop.linux *
+import "../output/kms/abi.jhp" *
+
+struct Version {
+    major: i32, minor: i32, patch: i32, name_size: i64, name: *u8
+    date_size: i64, date: *u8, description_size: i64, description: *u8
+}
+
+fn virtual(fd: i64) -> bool {
+    var name = zeroed([32]u8)
+    var v = zeroed(Version)
+    v.name = &name[0]
+    v.name_size = 31
+    if request(fd, 0, &v) != 0 { return false }
+    equal(&name[0], "vkms") || equal(&name[0], "virtio_gpu")
+}
+
+struct Outputs { count: i64, crtcs: [32]Crtc }
+struct CreateLease { ids: *u32, count: u32, flags: u32, owner: u32, fd: u32 }
+
+fn snapshot(fd: i64, outputs: *Outputs) -> bool {
+    var ids = zeroed([32]u32)
+    var r = zeroed(Resources)
+    r.crtcs = &ids[0]
+    r.ncrtc = 32
+    if request(fd, GET_RESOURCES, &r) != 0 || r.ncrtc == 0 || r.ncrtc > 32 { return false }
+    outputs.count = r.ncrtc as i64
+    var i = 0
+    while i < outputs.count {
+        let old = &outputs.crtcs[i]
+        old.id = ids[i]
+        if request(fd, GET_CRTC, old) != 0 { return false }
+        i += 1
+    }
+    true
+}
+
+fn describe(d: *kms.Display) {
+    var i = 0
+    while i < d.count {
+        let c = &d.connectors[i]
+        print_int(c.id)
+        print(" ")
+        print(kms.kind_name(c.kind))
+        print("-")
+        print_int(c.index)
+        if c.connected { print(" connected ") } else if c.unknown { print(" unknown ") }
+        else { print(" disconnected ") }
+        print_int(c.width)
+        print("x")
+        print_int(c.height)
+        print("@")
+        print_int(c.refresh)
+        if c.active { print(" active") }
+        println("")
+        i += 1
+    }
+}
+
+// Export a buffer from a different file description so PRIME import
+// really crosses the GEM handle namespace.
+fn export_frame(path: *u8, d: *kms.Display, pitch: *i64) -> i64 {
+    let fd = os_open_flags(path, 0x80002, 0)
+    if fd < 0 { return -1 }
+    var create = zeroed(CreateDumb)
+    create.width = d.width as u32
+    create.height = d.height as u32
+    create.bpp = 32
+    var p = Prime { fd: -1, handle: 0, flags: 0x80002 }
+    if request(fd, CREATE_DUMB, &create) == 0 {
+        p.handle = create.handle
+        *pitch = create.pitch as i64
+        if request(fd, 0x2d, &p) != 0 { p.fd = -1 }
+    }
+    os_close(fd)
+    p.fd as i64
+}
+
+fn flips(d: *kms.Display, frame: *u8, n: i64, path: *u8, pause: bool) -> i64 {
+    let pixels = frame as *u32
+    var i = 0
+    while i < n / 4 {
+        pixels[i] = (0xff1e4d88 + ((i % d.width) * 96 / d.width << 16)) as u32
+        i += 1
+    }
+    if !kms.dumb(d, 0) || !kms.dumb(d, 1) || !kms.dumb(d, 0) { return 11 }
+    if kms.write(d, 0, frame, n - 1) || !kms.write(d, 0, frame, n) || !kms.test(d, 0) ||
+       d.front != -1 || !kms.present(d, 0) { return 12 }
+    if d.front != 0 || kms.dumb(d, 0) || kms.write(d, 0, frame, n) || kms.present(d, 0) { return 13 }
+    if pause { os_pause(1000) }
+    i = 0
+    while i < n / 4 {
+        pixels[i] = (0xff08867e + (i / d.width) * 96 / d.height) as u32
+        i += 1
+    }
+    if !kms.write(d, 1, frame, n) || !kms.test(d, 1) || !kms.present(d, 1) ||
+       d.front != 1 || !kms.present(d, 0) { return 14 }
+    if pause { os_pause(1000) }
+    var stride = 0
+    let dma = export_frame(path, d, &stride)
+    if dma < 0 { return 15 }
+    let imported = !kms.import_bgra(d, 1, dma, d.width * 4 - 1) &&
+                   kms.import_bgra(d, 1, dma, stride) && !kms.import_bgra(d, 1, dma, stride)
+    os_close(dma)
+    if !imported || !kms.test(d, 1) || !kms.present(d, 1) ||
+       !kms.present(d, 0) || !kms.dumb(d, 1) { return 16 }
+    println("KMS dumb and PRIME flips passed")
+    0
+}
+
+// The owner presents a frame, lets a dedicated lease display its own,
+// then verifies that a revoked lease cannot present or restore.
+fn leases(d: *kms.Display, frame: *u8, n: i64) -> i64 {
+    if !kms.connected(d) || !kms.dumb(d, 0) || !kms.write(d, 0, frame, n) ||
+       !kms.present(d, 0) { return 20 }
+    var old = zeroed(Outputs)
+    var restored = zeroed(Outputs)
+    if !snapshot(d.fd, &old) { return 21 }
+    var ids = [d.connector as u32, d.crtc as u32, d.plane as u32]
+    var lease = CreateLease { ids: &ids[0], count: 3, flags: 0x80000, owner: 0, fd: 0 }
+    if request(d.fd, 0xc6, &lease) != 0 { return 22 }
+    let fd = lease.fd as i64
+    var child = zeroed(kms.Display)
+    var status = 0
+    if !kms.open_fd(&child, fd, d.connector) || !kms.connected(&child) ||
+       child.crtc != d.crtc || child.plane != d.plane ||
+       !kms.dumb(&child, 0) || !kms.write(&child, 0, frame, n) || !kms.present(&child, 0) ||
+       !kms.close(&child) || !snapshot(d.fd, &restored) ||
+       !equal_bytes((&old) as *u8, (&restored) as *u8, size_of(Outputs)) { status = 23 }
+    else if !kms.open_fd(&child, fd, 0) || !kms.dumb(&child, 0) ||
+            !kms.write(&child, 0, frame, n) || !kms.present(&child, 0) { status = 24 }
+    else if request(d.fd, 0xc9, &lease.owner) != 0 || kms.connected(&child) || !child.lost ||
+            kms.present(&child, 1) || kms.close(&child) || child.fd != -1 ||
+            kms.open_fd(&child, fd, 0) || !child.lost { status = 25 }
+    if status != 0 { put(2, kms.error(&child)); put(2, "\n") }
+    kms.close(&child)
+    os_close(fd)
+    if status == 0 { println("KMS lease and revocation passed") }
+    status
+}
+
+fn run(fd: i64, path: *u8, d: *kms.Display, pause: bool, lease: bool) -> i64 {
+    var before = zeroed(Outputs)
+    var after = zeroed(Outputs)
+    if !snapshot(fd, &before) || !kms.probe_fd(d, fd) { return 5 }
+    describe(d)
+    if !kms.close(d) || kms.open_fd(d, fd, 0xffffffff) || !kms.open_fd(d, fd, 0) { return 6 }
+    let n = d.width * d.height * 4
+    let address = os_map(n)
+    if address < 0 { return 7 }
+    let status = if lease { leases(d, address as *u8, n) }
+                 else { flips(d, address as *u8, n, path, pause) }
+    os_unmap(address as *u8, n)
+    if status != 0 { return status }
+    if !kms.close(d) || !snapshot(fd, &after) ||
+       !equal_bytes((&before) as *u8, (&after) as *u8, size_of(Outputs)) { return 8 }
+    println("KMS restored the prior CRTC and framebuffer")
+    0
+}
+
+fn main(argc: i64, argv: **u8) -> i64 {
+    if argc < 2 || argc > 3 { return 2 }
+    var d = zeroed(kms.Display)
+    if argc == 3 && equal(argv[1], "--probe") {
+        if !kms.probe(&d, argv[2]) { put(2, kms.error(&d)); put(2, "\n"); return 1 }
+        describe(&d)
+        if !kms.close(&d) { return 1 }
+        return 0
+    }
+    let pause = equal(argv[1], "--virtual-delay")
+    let lease = equal(argv[1], "--lease")
+    let verify = equal(argv[1], "--verify-virtual")
+    if !verify && !lease && !pause && !equal(argv[1], "--virtual") { return 2 }
+    let path = if argc == 3 { argv[2] } else { env.get(argv + argc + 1, "JWAY_KMS_VIRTUAL") }
+    if path == null { put(2, "set JWAY_KMS_VIRTUAL to a dedicated VKMS or virtio-gpu card\n"); return 2 }
+    let fd = os_open_flags(path, if verify { 0x80000 } else { 0x80002 }, 0)
+    if fd < 0 { return 3 }
+    if !virtual(fd) { os_close(fd); put(2, "expected a VKMS or virtio-gpu test device\n"); return 4 }
+    if verify { os_close(fd); return 0 }
+    let status = run(fd, path, &d, pause, lease)
+    if status != 0 {
+        put(2, "KMS check ")
+        put_int(2, status)
+        put(2, " ")
+        put(2, kms.error(&d))
+        put(2, " (")
+        put_int(2, d.status)
+        put(2, ")\n")
+    }
+    if !kms.close(&d) { put(2, kms.error(&d)); put(2, "\n") }
+    os_close(fd)
+    status
+}

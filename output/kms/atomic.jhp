@@ -1,0 +1,161 @@
+const CONNECTOR = 0xc0c0c0c0
+const CRTC = 0xcccccccc
+const PLANE = 0xeeeeeeee
+const TEST_ONLY: u32 = 0x0100
+const ALLOW_MODESET: u32 = 0x0400
+
+// Discover IDs by name. Capture each old value next to its ID so the
+// inverse commit restores every property that we touch.
+fn properties(d: *Display, id: u32, kind: i64, names: **u8, count: i64, ids: *u32, values: *i64) -> bool {
+    var keys = zeroed([128]u32)
+    var old = zeroed([128]i64)
+    var info = ObjectProperties { ids: &keys[0], values: &old[0], count: 128, id: id, kind: kind as u32 }
+    let rc = request(d.fd, GET_PROPERTIES, &info)
+    if rc < 0 { return result(d, rc, "cannot read KMS object properties") }
+    if info.count > 128 { return result(d, -7, "too many KMS properties") }
+    var found = 0
+    var i = 0
+    while i < info.count as i64 && found < count {
+        var p = zeroed(Property)
+        p.id = keys[i]
+        let status = request(d.fd, GET_PROPERTY, &p)
+        if status < 0 { return result(d, status, "cannot read a KMS property") }
+        p.name[31] = 0
+        var j = 0
+        while j < count {
+            if equal(&p.name[0], names[j]) {
+                ids[j] = keys[i]
+                values[j] = old[i]
+                found += 1
+                break
+            }
+            j += 1
+        }
+        i += 1
+    }
+    if found != count { return result(d, -95, "missing required atomic KMS property") }
+    true
+}
+
+// Reuse the current primary plane or choose an idle primary supporting
+// XR24. Do not cover a prior cursor or overlay and leave it on screen.
+fn primary(d: *Display, crtc: u32, mask: i64) -> bool {
+    var ids = zeroed([256]u32)
+    var list = PlaneList { ids: &ids[0], count: 256 }
+    let rc = request(d.fd, GET_PLANES, &list)
+    if rc < 0 { return result(d, rc, "cannot enumerate KMS planes") }
+    if list.count > 256 { return result(d, -7, "too many KMS planes") }
+    var attrs = ["type"]
+    var chosen = 0u32
+    var i = 0
+    while i < list.count as i64 {
+        var formats = zeroed([512]u32)
+        var p = zeroed(Plane)
+        p.id = ids[i]
+        p.count = 512
+        p.formats = &formats[0]
+        let status = request(d.fd, GET_PLANE, &p)
+        if status < 0 { return result(d, status, "cannot read KMS plane") }
+        i += 1
+        if (p.possible as i64 & mask) == 0 || (p.crtc != 0 && p.crtc != crtc) { continue }
+        var key = 0u32
+        var kind = 0
+        if !properties(d, p.id, PLANE, &attrs[0], 1, &key, &kind) { return false }
+        if kind != 1 {
+            if p.crtc == crtc && p.fb != 0 { return result(d, -16, "CRTC has active cursor or overlay planes") }
+            continue
+        }
+        var j = 0
+        while j < p.count as i64 && j < 512 && formats[j] as i64 != XR24 { j += 1 }
+        if j == p.count as i64 || p.count > 512 { continue }
+        if chosen == 0 || p.crtc == crtc { chosen = p.id }
+    }
+    if chosen == 0 { return result(d, -95, "no compatible XR24 primary plane") }
+    let s = &d.state
+    s.objects[2] = chosen
+    var names = ["FB_ID", "CRTC_ID", "SRC_X", "SRC_Y", "SRC_W", "SRC_H",
+                 "CRTC_X", "CRTC_Y", "CRTC_W", "CRTC_H"]
+    properties(d, chosen, PLANE, &names[0], 10, &s.props[3], &s.saved[3])
+}
+
+fn configure(d: *Display, crtc: u32, mask: i64, mode: *Mode) -> bool {
+    let s = &d.state
+    s.objects[0] = d.connector as u32
+    s.objects[1] = crtc
+    s.counts = [1u32, 2u32, 10u32]
+    var link = ["CRTC_ID"]
+    var pipe = ["MODE_ID", "ACTIVE"]
+    if !properties(d, s.objects[0], CONNECTOR, &link[0], 1, &s.props[0], &s.saved[0]) ||
+       !properties(d, crtc, CRTC, &pipe[0], 2, &s.props[1], &s.saved[1]) ||
+       !primary(d, crtc, mask) { return false }
+    if (s.saved[0] != 0 && s.saved[0] != crtc as i64) ||
+       (s.saved[4] != 0 && s.saved[4] != crtc as i64) {
+        return result(d, -16, "KMS route changed during discovery")
+    }
+
+    // Preserve the current mode blob by retaining it in the live CRTC
+    // state. Only an unconfigured CRTC needs a new blob.
+    var blob = s.saved[1]
+    if blob == 0 {
+        var create = Blob { data: mode as *u8, size: size_of(Mode) as u32, id: 0 }
+        let rc = request(d.fd, CREATE_BLOB, &create)
+        if rc < 0 { return result(d, rc, "cannot create a DRM mode blob") }
+        s.blob = create.id
+        blob = create.id as i64
+    }
+    // Plane source coordinates are unsigned 16.16. Destination is in pixels.
+    s.next = [crtc as i64, blob, 1, 0, crtc as i64, 0, 0,
+              d.width << 16, d.height << 16, 0, 0, d.width, d.height]
+    d.crtc = crtc as i64
+    d.plane = s.objects[2] as i64
+    true
+}
+
+// No NONBLOCK flag. The kernel completes a flip before returning, so the
+// old slot is safe to draw into immediately and no events accumulate.
+fn commit(d: *Display, slot: i64, check: bool) -> bool {
+    let s = &d.state
+    var a = zeroed(Atomic)
+    if slot >= 0 { s.next[3] = d.slots[slot].fb as i64 }
+    if slot < 0 || d.front < 0 {
+        a.flags = ALLOW_MODESET
+        a.count = 3
+        a.objects = &s.objects[0]
+        a.counts = &s.counts[0]
+        a.props = &s.props[0]
+        a.values = if slot < 0 { &s.saved[0] } else { &s.next[0] }
+    } else {
+        // Subsequent flips only update FB_ID on the primary plane.
+        a.count = 1
+        a.objects = &s.objects[2]
+        a.counts = &s.counts[0]
+        a.props = &s.props[3]
+        a.values = &s.next[3]
+    }
+    if check { a.flags = a.flags | TEST_ONLY }
+    let rc = request(d.fd, ATOMIC, &a)
+    if rc < 0 {
+        if rc == -13 || rc == -1 || rc == -19 || rc == -2 || rc == -5 { d.lost = true }
+        if slot < 0 { return result(d, rc, "failed to restore prior KMS state") }
+        if d.lost { return result(d, rc, "lost DRM master, lease or output") }
+        if check { return result(d, rc, "atomic KMS test rejected this framebuffer") }
+        return result(d, rc, "atomic KMS commit failed")
+    }
+    if !check { d.front = slot }
+    success(d)
+}
+
+fn back(d: *Display, slot: i64) -> bool {
+    if d == null { return false }
+    if !d.opened || d.connector == 0 { return result(d, -9, "KMS output is not open") }
+    if d.lost { return false }
+    if slot < 0 || slot > 1 { return result(d, -22, "invalid KMS buffer slot") }
+    if slot == d.front { return result(d, -16, "buffer is being scanned out") }
+    true
+}
+
+fn ready(d: *Display, slot: i64) -> bool {
+    if !back(d, slot) { return false }
+    if d.slots[slot].fb == 0 { return result(d, -22, "empty KMS buffer slot") }
+    true
+}

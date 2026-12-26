@@ -1,0 +1,29 @@
+group kms "Linux atomic KMS without access to a display" {
+    matrix "-O0" "-O3"
+    test lifecycle "Refuse an invalid display and keep the caller's descriptor open on failure" {
+        native "tests/kms.jhp" "lifecycle" "${variant}" stdout ""
+    }
+    test layout "Keep ioctl sizes, field offsets and 16-bit mode timings compatible with Linux" {
+        native "tests/kms.jhp" "layout" "${variant}" stdout ""
+    }
+    test linux "Build a standalone KMS client and reject non-DRM files during read-only discovery" {
+        exec "${jihoop}" "build" "--offline" "${variant}" "testing/kms-check.jhp" "-o" "${tmp}/check"
+        exec "${tmp}/check" "--probe" "/dev/null" status 1 diagnostic "cannot query KMS resources"
+        env "JWAY_KMS_VIRTUAL" "/dev/null"
+        exec "${tmp}/check" "--verify-virtual" status 4 diagnostic "expected a VKMS or virtio-gpu test device"
+        unset "JWAY_KMS_VIRTUAL"
+        exec "${tmp}/check" "--virtual" status 2 diagnostic "set JWAY_KMS_VIRTUAL"
+    }
+}
+
+group kms_virtual "Atomic scanout on a dedicated VKMS or virtio-gpu test card" optional {
+    before {
+        exec "${jihoop}" "build" "--offline" "-O3" "testing/kms-check.jhp" "-o" "${tmp}/check"
+    }
+    test flips "Test both framebuffer paths, flip and restore every CRTC and its original framebuffer" {
+        exec "${tmp}/check" "--virtual" timeout 20 contains "KMS restored the prior CRTC and framebuffer"
+    }
+    test lease "Present via a borrowed DRM lease and detect revocation before the next frame" {
+        exec "${tmp}/check" "--lease" timeout 20 contains "KMS lease and revocation passed"
+    }
+}

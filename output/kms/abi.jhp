@@ -1,0 +1,88 @@
+import libjihoop.linux { os_ioctl }
+
+// Linux drm.h and drm_mode.h, LP64. The pointer fields in DRM's UAPI
+// are always 64 bits. Both Linux targets use the same _IOC encoding.
+pub const GET_CAP = 0x0c
+pub const SET_CLIENT_CAP = 0x0d
+pub const GEM_CLOSE = 0x09
+pub const PRIME_FD_TO_HANDLE = 0x2e
+pub const GET_RESOURCES = 0xa0
+pub const GET_CRTC = 0xa1
+pub const GET_ENCODER = 0xa6
+pub const GET_CONNECTOR = 0xa7
+pub const GET_PROPERTY = 0xaa
+pub const RM_FB = 0xaf
+pub const CREATE_DUMB = 0xb2
+pub const MAP_DUMB = 0xb3
+pub const DESTROY_DUMB = 0xb4
+pub const GET_PLANES = 0xb5
+pub const GET_PLANE = 0xb6
+pub const ADD_FB2 = 0xb8
+pub const GET_PROPERTIES = 0xb9
+pub const ATOMIC = 0xbc
+pub const CREATE_BLOB = 0xbd
+pub const DESTROY_BLOB = 0xbe
+pub const GET_LEASE = 0xc8
+pub const CLOSE_FB = 0xd0
+
+pub struct Capability { id: i64, value: i64 }
+pub struct Lease { count: u32, pad: u32, objects: *u32 }
+pub struct Resources {
+    fbs: *u32, crtcs: *u32, connectors: *u32, encoders: *u32
+    nfb: u32, ncrtc: u32, nconnector: u32, nencoder: u32
+    min_w: u32, max_w: u32, min_h: u32, max_h: u32
+}
+pub struct Mode {
+    clock: u32
+    width: u16, hstart: u16, hend: u16, htotal: u16, hskew: u16
+    height: u16, vstart: u16, vend: u16, vtotal: u16, vscan: u16
+    refresh: u32, flags: u32, kind: u32, name: [32]u8
+}
+pub struct GetConnector {
+    encoders: *u32, modes: *Mode, props: *u32, values: *i64
+    nmode: u32, nprop: u32, nencoder: u32
+    encoder: u32, id: u32, kind: u32, index: u32, status: u32
+    width_mm: u32, height_mm: u32, subpixel: u32, pad: u32
+}
+pub struct Encoder { id: u32, kind: u32, crtc: u32, possible: u32, clones: u32 }
+pub struct Crtc {
+    connectors: *u32, count: u32, id: u32, fb: u32, x: u32, y: u32
+    gamma: u32, valid: u32, mode: Mode
+}
+pub struct PlaneList { ids: *u32, count: u32 }
+pub struct Plane {
+    id: u32, crtc: u32, fb: u32, possible: u32, gamma: u32
+    count: u32, formats: *u32
+}
+pub struct ObjectProperties { ids: *u32, values: *i64, count: u32, id: u32, kind: u32 }
+pub struct Property {
+    values: *i64, enums: *u8, id: u32, flags: u32, name: [32]u8
+    nvalues: u32, nenums: u32
+}
+pub struct Blob { data: *u8, size: u32, id: u32 }
+pub struct Atomic {
+    flags: u32, count: u32
+    objects: *u32, counts: *u32, props: *u32, values: *i64
+    reserved: i64, user: i64
+}
+pub struct Framebuffer {
+    id: u32, width: u32, height: u32, format: u32, flags: u32
+    handles: [4]u32, pitches: [4]u32, offsets: [4]u32, modifiers: [4]i64
+}
+pub struct CreateDumb {
+    height: u32, width: u32, bpp: u32, flags: u32
+    handle: u32, pitch: u32, size: i64
+}
+pub struct MapDumb { handle: u32, pad: u32, offset: i64 }
+pub struct Prime { handle: u32, flags: u32, fd: i32 }
+pub struct CloseObject { id: u32, pad: u32 }
+
+// _IOWR('d', command, T) except for two _IOW commands. Keep the
+// request size tied to the type actually passed to the kernel.
+pub fn request(comptime T: type, fd: i64, command: i64, data: *T) -> i64 {
+    let flags = if command == SET_CLIENT_CAP || command == GEM_CLOSE { 0x40000000 } else { 0xc0000000 }
+    let code = flags | (size_of(T) << 16) | 0x6400 | command
+    var rc = os_ioctl(fd, code, data as *u8)
+    while rc == -4 { rc = os_ioctl(fd, code, data as *u8) }
+    rc
+}

@@ -1,0 +1,206 @@
+// One atomic Linux KMS output. Read-only probe() never requests ownership
+// or forces detection. A dedicated DRM file or a lease must already
+// have modesetting rights before any scanout state can be prepared.
+import libjihoop.linux { os_open_flags, os_duplicate, os_close, os_fd_info, os_unmap }
+import libjihoop.numbers { LINUX_NR_MMAP }
+import std.bytes { equal, copy_bytes }
+import "mod.jhp" { XR24 }
+
+import "kms/abi.jhp" *
+
+pub struct Connector {
+    id: i64, kind: i64, index: i64, connected: bool, active: bool, unknown: bool
+    width: i64, height: i64, refresh: i64
+    private mode: Mode, private crtc: u32, private possible: i64
+}
+
+struct Slot {
+    fb: u32, handle: u32, stride: i64, size: i64, pixels: *u8
+    dumb: bool
+}
+
+struct State {
+    // Connector CRTC_ID, CRTC MODE_ID + ACTIVE and primary plane geometry.
+    objects: [3]u32, counts: [3]u32, props: [13]u32
+    saved: [13]i64, next: [13]i64, blob: u32
+}
+
+pub struct Display {
+    fd: i64, count: i64, connectors: [64]Connector
+    connector: i64, crtc: i64, plane: i64
+    width: i64, height: i64, refresh: i64, front: i64
+    status: i64, lost: bool
+    private opened: bool, private message: *u8, private modifiers: bool
+    private state: State, private slots: [2]Slot
+}
+
+pub fn kind_name(kind: i64) -> *u8 {
+    let names = ["Unknown", "VGA", "DVI-I", "DVI-D", "DVI-A", "Composite", "SVIDEO", "LVDS",
+                 "Component", "DIN", "DP", "HDMI-A", "HDMI-B", "TV", "eDP", "Virtual",
+                 "DSI", "DPI", "Writeback", "SPI", "USB"]
+    if kind < 0 || kind > 20 { return names[0] }
+    names[kind]
+}
+
+pub fn error(d: *Display) -> *u8 {
+    if d == null { return "missing KMS display" }
+    if d.message == null { return "" }
+    d.message
+}
+
+fn result(d: *Display, status: i64, message: *u8) -> bool {
+    d.status = status
+    d.message = if status == 0 { null } else { message }
+    status == 0
+}
+
+fn success(d: *Display) -> bool { result(d, 0, null) }
+
+include "kms/connectors.jhp"
+include "kms/atomic.jhp"
+include "kms/buffers.jhp"
+
+// Four public constructors take a zeroed Display. The fd variants
+// duplicate the descriptor. Dedicate its file description to this output
+// because client capabilities and GEM handles belong to that description.
+fn begin(d: *Display, path: *u8, fd: i64, connector: i64, scanout: bool) -> bool {
+    if d == null { return false }
+    if d.opened { return result(d, -16, "KMS display is already open") }
+    *d = zeroed(Display)
+    d.front = -1
+    d.fd = -1
+    if connector < 0 || connector > 0xffffffff { return result(d, -22, "invalid connector id") }
+    if path != null {
+        // O_CLOEXEC | O_NONBLOCK, O_RDWR only for direct output.
+        d.fd = os_open_flags(path, if scanout { 0x80802 } else { 0x80800 }, 0)
+    } else if fd >= 0 && fd <= 0x7fffffff { d.fd = os_duplicate(fd) }
+    else { return result(d, -9, "invalid DRM descriptor") }
+    if d.fd < 0 { return result(d, d.fd, "cannot open DRM card or duplicate its descriptor") }
+    d.opened = true
+    if discover(d, connector, scanout) { return true }
+    close(d)
+    false
+}
+
+pub fn probe(d: *Display, path: *u8) -> bool { begin(d, path, -1, 0, false) }
+pub fn probe_fd(d: *Display, fd: i64) -> bool { begin(d, null, fd, 0, false) }
+pub fn open(d: *Display, path: *u8, connector: i64) -> bool { begin(d, path, -1, connector, true) }
+pub fn open_fd(d: *Display, fd: i64, connector: i64) -> bool { begin(d, null, fd, connector, true) }
+
+// Check an idle output periodically. Revoked leases and a disconnected
+// monitor must not leave an event loop waiting forever for a new frame.
+pub fn connected(d: *Display) -> bool {
+    if d == null { return false }
+    if !d.opened || d.connector == 0 { return result(d, -9, "KMS output is not open") }
+    if d.lost || !authority(d) { return false }
+    var mode = zeroed(Mode)
+    var query = zeroed(GetConnector)
+    query.id = d.connector as u32
+    query.nmode = 1
+    query.modes = &mode
+    let rc = request(d.fd, GET_CONNECTOR, &query)
+    if rc < 0 || query.status != 1 {
+        d.lost = true
+        return result(d, if rc < 0 { rc } else { -19 }, "lost KMS connector")
+    }
+    success(d)
+}
+
+// Restore before retiring the front buffer. Even a failed restore must
+// close the owned descriptor, and must remain visible to the caller.
+pub fn close(d: *Display) -> bool {
+    if d == null || !d.opened { return true }
+    let restored = d.front < 0 || commit(d, -1, false)
+    var ok = true
+    var i = 0
+    while i < 2 {
+        if !release(d, &d.slots[i], !restored && d.front == i) { ok = false }
+        i += 1
+    }
+    if d.state.blob != 0 && request(d.fd, DESTROY_BLOB, &d.state.blob) < 0 { ok = false }
+    if os_close(d.fd) < 0 { ok = false }
+    d.opened = false
+    d.fd = -1
+    d.front = -1
+    if !restored { return false }
+    if !ok { return result(d, -5, "failed to release KMS resources") }
+    true
+}
+
+pub fn test(d: *Display, slot: i64) -> bool { ready(d, slot) && commit(d, slot, true) }
+
+pub fn present(d: *Display, slot: i64) -> bool {
+    ready(d, slot) && (d.front >= 0 || commit(d, slot, true)) && commit(d, slot, false)
+}
+
+// Import a single linear XRGB8888 plane at offset zero. PRIME gives us
+// a GEM handle, so the caller can close its DMA-BUF fd on return.
+pub fn import_bgra(d: *Display, slot: i64, fd: i64, stride: i64) -> bool {
+    if !back(d, slot) { return false }
+    if fd < 0 || fd > 0x7fffffff || stride < d.width * 4 || stride > 0x7fffffff ||
+       (stride & 3) != 0 || os_fd_info(fd).size < stride * (d.height - 1) + d.width * 4 {
+        return result(d, -22, "invalid scanout descriptor, stride or extent")
+    }
+    var p = Prime { handle: 0, flags: 0, fd: fd as i32 }
+    let rc = request(d.fd, PRIME_FD_TO_HANDLE, &p)
+    if rc < 0 { return result(d, rc, "cannot import DMA-BUF into the DRM card") }
+    // Re-importing the same object returns the same GEM handle without
+    // adding a reference. A back buffer must never alias the front.
+    if d.slots[0].handle == p.handle || d.slots[1].handle == p.handle {
+        return result(d, -16, "DMA-BUF is already registered for scanout")
+    }
+    var next = zeroed(Slot)
+    next.handle = p.handle
+    next.stride = stride
+    attach(d, slot, &next)
+}
+
+// Fallback for devices where the renderer cannot export a suitable buffer.
+pub fn dumb(d: *Display, slot: i64) -> bool {
+    if !back(d, slot) { return false }
+    var create = zeroed(CreateDumb)
+    create.width = d.width as u32
+    create.height = d.height as u32
+    create.bpp = 32
+    let rc = request(d.fd, CREATE_DUMB, &create)
+    if rc < 0 { return result(d, rc, "cannot allocate a KMS dumb buffer") }
+    var next = zeroed(Slot)
+    next.dumb = true
+    next.handle = create.handle
+    next.stride = create.pitch as i64
+    next.size = create.size
+    if next.stride < d.width * 4 || next.size < next.stride * d.height || next.size > 1073741824 {
+        release(d, &next, false)
+        return result(d, -22, "invalid dumb buffer layout")
+    }
+    var map = MapDumb { handle: create.handle, pad: 0, offset: 0 }
+    let status = request(d.fd, MAP_DUMB, &map)
+    if status < 0 {
+        release(d, &next, false)
+        return result(d, status, "cannot obtain the dumb buffer mapping offset")
+    }
+    // Jihoop 0.18.1 os_map_shared always uses offset zero. DRM requires
+    // the opaque MAP_DUMB offset with PROT_READ|PROT_WRITE and MAP_SHARED.
+    let address = __jihoop_syscall6(LINUX_NR_MMAP, 0, next.size, 3, 1, d.fd, map.offset)
+    if address < 0 {
+        release(d, &next, false)
+        return result(d, address, "cannot map the dumb buffer")
+    }
+    next.pixels = address as *u8
+    attach(d, slot, &next)
+}
+
+pub fn write(d: *Display, slot: i64, pixels: *u8, bytes: i64) -> bool {
+    if !ready(d, slot) { return false }
+    let b = &d.slots[slot]
+    let row = d.width * 4
+    if b.pixels == null || pixels == null || bytes < row * d.height {
+        return result(d, -22, "expected a mapped KMS buffer and a full BGRA frame")
+    }
+    var y = 0
+    while y < d.height {
+        copy_bytes(b.pixels + y * b.stride, pixels + y * row, row)
+        y += 1
+    }
+    success(d)
+}

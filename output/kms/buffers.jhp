@@ -1,0 +1,46 @@
+fn release(d: *Display, b: *Slot, live: bool) -> bool {
+    var ok = true
+    if b.fb != 0 {
+        // On a failed restore, RMFB could disable a still-active output.
+        // CLOSEFB only drops our reference, keeping the last frame visible.
+        if live {
+            var obj = CloseObject { id: b.fb, pad: 0 }
+            ok = request(d.fd, CLOSE_FB, &obj) == 0
+        } else { ok = request(d.fd, RM_FB, &b.fb) == 0 }
+    }
+    if b.pixels != null { os_unmap(b.pixels, b.size) }
+    if b.handle != 0 {
+        if b.dumb {
+            if request(d.fd, DESTROY_DUMB, &b.handle) < 0 { ok = false }
+        } else {
+            var obj = CloseObject { id: b.handle, pad: 0 }
+            if request(d.fd, GEM_CLOSE, &obj) < 0 { ok = false }
+        }
+    }
+    *b = zeroed(Slot)
+    ok
+}
+
+fn attach(d: *Display, slot: i64, next: *Slot) -> bool {
+    var fb = zeroed(Framebuffer)
+    fb.width = d.width as u32
+    fb.height = d.height as u32
+    fb.format = XR24 as u32
+    fb.handles[0] = next.handle
+    fb.pitches[0] = next.stride as u32
+    // A zero modifier is explicit DRM_FORMAT_MOD_LINEAR when the flag
+    // is present. A KMS dumb buffer is always linear.
+    if d.modifiers && !next.dumb { fb.flags = 2 }
+    let rc = request(d.fd, ADD_FB2, &fb)
+    if rc < 0 {
+        release(d, next, false)
+        return result(d, rc, "cannot register a linear XR24 framebuffer")
+    }
+    next.fb = fb.id
+    if !release(d, &d.slots[slot], false) {
+        release(d, next, false)
+        return result(d, -5, "failed to retire a KMS framebuffer")
+    }
+    d.slots[slot] = *next
+    success(d)
+}

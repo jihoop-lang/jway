@@ -1,0 +1,38 @@
+import "../output/kms.jhp" as kms
+import "../output/kms/abi.jhp" as drm
+import std.bytes { equal }
+import libjihoop.linux { os_fd_info, os_open_private, os_close }
+
+pub fn lifecycle() -> i64 {
+    var d = zeroed(kms.Display)
+    if !kms.close(&d) || kms.open(null, "/dev/null", 0) || kms.probe(&d, null) ||
+       kms.open_fd(&d, -1, 1) || kms.open(&d, "/dev/null", -1) ||
+       kms.open(&d, "/dev/null", 0x100000000) { return 1 }
+    if kms.connected(&d) || kms.test(&d, 0) || kms.dumb(&d, 0) || kms.present(&d, 0) ||
+       kms.write(&d, 0, null, 0) || kms.import_bgra(&d, 1, -1, 4) { return 2 }
+    let fd = os_open_private("/dev/null")
+    if fd < 0 || kms.probe_fd(&d, fd) || d.status != -25 ||
+       d.fd != -1 || d.front != -1 || os_fd_info(fd).status != 0 { return 3 }
+    if kms.open_fd(&d, fd, 0) || d.status != -25 || !d.lost || d.fd != -1 ||
+       !kms.close(&d) || !kms.close(&d) || os_close(fd) < 0 { return 4 }
+    if !equal(kms.kind_name(11), "HDMI-A") || !equal(kms.kind_name(10), "DP") ||
+       !equal(kms.kind_name(-1), "Unknown") || !equal(kms.kind_name(21), "Unknown") { return 5 }
+    0
+}
+
+// _IOC embeds the size. Wrong field offsets can still pass that size check.
+pub fn layout() -> i64 {
+    if size_of(drm.Capability) != 16 || size_of(drm.Lease) != 16 ||
+       size_of(drm.Resources) != 64 || size_of(drm.GetConnector) != 80 ||
+       offset_of(drm.GetConnector, id) != 48 || size_of(drm.Encoder) != 20 { return 1 }
+    if size_of(drm.Mode) != 68 || offset_of(drm.Mode, height) != 14 ||
+       size_of(drm.Crtc) != 104 || offset_of(drm.Crtc, mode) != 36 { return 2 }
+    if size_of(drm.PlaneList) != 16 || size_of(drm.Plane) != 32 ||
+       size_of(drm.ObjectProperties) != 32 || size_of(drm.Property) != 64 ||
+       offset_of(drm.Property, name) != 24 || size_of(drm.Blob) != 16 { return 3 }
+    if size_of(drm.Atomic) != 56 || offset_of(drm.Atomic, values) != 32 ||
+       size_of(drm.Framebuffer) != 104 || offset_of(drm.Framebuffer, modifiers) != 72 ||
+       size_of(drm.CreateDumb) != 32 || size_of(drm.MapDumb) != 16 ||
+       size_of(drm.Prime) != 12 || size_of(drm.CloseObject) != 8 { return 4 }
+    0
+}

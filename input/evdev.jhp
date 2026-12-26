@@ -1,0 +1,193 @@
+// One explicitly selected, non-exclusive Linux input device. Keep the
+// event loop and all compositor policy in the caller.
+import libjihoop.linux { os_open_flags, os_close, os_ioctl, os_read, os_nonblocking }
+
+// Key and button codes are evdev codes. Positive wheel steps go right
+// and down. Motion contains relative device units before acceleration.
+pub type Event = Key(i64, bool) | Button(i64, bool) | Motion(i64, i64) | Scroll(i64, i64)
+
+// Linux input_event on x86-64 and AArch64.
+struct Record { seconds: i64, micros: i64, kind: u16, code: u16, value: i32 }
+const EVIOCGVERSION = 0x80044501
+const EV_SYN = 0
+const EV_KEY = 1
+const EV_REL = 2
+const SYN_REPORT = 0
+const SYN_DROPPED = 3
+const REL_X = 0
+const REL_Y = 1
+const REL_HWHEEL = 6
+const REL_WHEEL = 8
+const REL_WHEEL_HI_RES = 11
+const REL_HWHEEL_HI_RES = 12
+const BTN_LEFT = 0x110
+const CODES = 0x113 // Through BTN_MIDDLE inclusive.
+const READ_BATCH = 32
+const MAX_REPORT = 512
+
+struct Edge { code: u16, down: bool }
+struct Wheel { steps: i64, units: i64, precise: bool }
+struct Report {
+    records: i64, complete: bool
+    dx: i64, dy: i64, horizontal: Wheel, vertical: Wheel
+    edges: [MAX_REPORT]Edge, head: i64, count: i64
+}
+
+pub struct Device {
+    fd: i64
+    private active: bool, private failed: bool, private dropping: bool
+    private buffer: [READ_BATCH]Record, private index: i64, private count: i64
+    private report: Report, private wheel_x: i64, private wheel_y: i64
+    private held: [CODES]bool, private releasing: i64
+}
+
+pub fn close(d: *Device) {
+    if d == null { return }
+    if d.active { os_close(d.fd) }
+    *d = zeroed(Device)
+    d.fd = -1
+}
+
+// Accept an already opened evdev stream, e.g. from a seat manager. The
+// device owns the descriptor and sets it nonblocking only on success.
+pub fn attach(d: *Device, fd: i64) -> bool {
+    if d == null || d.active || fd < 0 || os_nonblocking(fd, true) < 0 { return false }
+    d.fd = fd
+    d.active = true
+    true
+}
+
+pub fn open(d: *Device, path: *u8) -> bool {
+    if d == null || d.active || path == null || path[0] != '/' { return false }
+    // O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOCTTY. Do not grab the device.
+    let fd = os_open_flags(path, 0x80900, 0)
+    if fd < 0 { return false }
+    var version = 0i32
+    if os_ioctl(fd, EVIOCGVERSION, (&version) as *u8) == 0 && version > 0 && attach(d, fd) { return true }
+    os_close(fd)
+    false
+}
+
+// Ignore an incomplete report. Cancel every exposed press, including a
+// pointer grab, and require fresh presses after the next SYN_REPORT.
+fn cancel(d: *Device) {
+    d.report = zeroed(Report)
+    d.wheel_x = 0
+    d.wheel_y = 0
+    d.dropping = true
+    d.releasing = 1
+}
+
+fn collect(d: *Device, r: *Record) {
+    let f = &d.report
+    let kind = r.kind as i64
+    let code = r.code as i64
+    if kind == EV_SYN {
+        if code == SYN_DROPPED { cancel(d) }
+        if code == SYN_REPORT {
+            if !d.dropping { f.complete = true }
+            d.dropping = false
+        }
+        return
+    }
+    if d.dropping { return }
+    if f.records == MAX_REPORT { cancel(d); return }
+    f.records += 1
+    let value = r.value as i64
+    if kind == EV_KEY && (value == 0 || value == 1) &&
+       ((code > 0 && code < 256) || (code >= BTN_LEFT && code < CODES)) {
+        f.edges[f.count] = Edge { code: r.code, down: value == 1 }
+        f.count += 1
+    } else if kind == EV_REL {
+        if code == REL_X { f.dx += value }
+        if code == REL_Y { f.dy += value }
+        if code == REL_HWHEEL { f.horizontal.steps += value }
+        if code == REL_WHEEL { f.vertical.steps -= value }
+        if code == REL_WHEEL_HI_RES { f.vertical.precise = true; f.vertical.units -= value }
+        if code == REL_HWHEEL_HI_RES { f.horizontal.precise = true; f.horizontal.units += value }
+    }
+}
+
+// REL_WHEEL_HI_RES and REL_HWHEEL_HI_RES can accompany legacy steps in
+// the same report. Count only the precise stream and keep partial detents.
+fn detents(wheel: *Wheel, remainder: *i64) -> i64 {
+    if !wheel.precise { return wheel.steps }
+    let value = *remainder + wheel.units
+    *remainder = value % 120
+    value / 120
+}
+
+fn edge(code: i64, down: bool) -> Event {
+    if code >= BTN_LEFT { Button(code, down) } else { Key(code, down) }
+}
+
+fn deliver(d: *Device, event: *Event) -> bool {
+    while d.releasing != 0 {
+        let code = d.releasing
+        d.releasing = if code + 1 == CODES { 0 } else { code + 1 }
+        if d.held[code] {
+            d.held[code] = false
+            *event = edge(code, false)
+            return true
+        }
+    }
+    let f = &d.report
+    if !f.complete { return false }
+    // The button in a packet targets the updated pointer position.
+    if f.dx != 0 || f.dy != 0 {
+        *event = Motion(f.dx, f.dy)
+        f.dx = 0
+        f.dy = 0
+        return true
+    }
+    while f.head < f.count {
+        let e = f.edges[f.head]
+        f.head += 1
+        let code = e.code as i64
+        if d.held[code] == e.down { continue }
+        d.held[code] = e.down
+        *event = edge(code, e.down)
+        return true
+    }
+    let x = detents(&f.horizontal, &d.wheel_x)
+    let y = detents(&f.vertical, &d.wheel_y)
+    *f = zeroed(Report)
+    if x == 0 && y == 0 { return false }
+    *event = Scroll(x, y)
+    true
+}
+
+// A caller that bounds its work per tick can check for buffered work
+// before sleeping on the descriptor again.
+pub fn pending(d: *Device) -> bool {
+    d != null && d.active &&
+        (d.failed || d.releasing != 0 || d.report.complete || d.index < d.count)
+}
+
+// 1 gives an event, 0 asks the caller to poll again, -1 ends this stream.
+// Drain synthetic releases before returning an I/O error or disconnection.
+pub fn next(d: *Device, event: *Event) -> i64 {
+    if d == null || !d.active || event == null { return -1 }
+    var reads = 0
+    while true {
+        if deliver(d, event) { return 1 }
+        if d.failed { return -1 }
+        if d.index == d.count {
+            if reads == 16 { return 0 }
+            reads += 1
+            let n = os_read(d.fd, (&d.buffer) as *u8, size_of([READ_BATCH]Record))
+            if n == -4 { continue }
+            if n == -11 { return 0 }
+            if n <= 0 || n % size_of(Record) != 0 {
+                cancel(d)
+                d.failed = true
+                continue
+            }
+            d.index = 0
+            d.count = n / size_of(Record)
+        }
+        collect(d, &d.buffer[d.index])
+        d.index += 1
+    }
+    -1
+}

@@ -1,0 +1,158 @@
+fn dimensions(m: *Mode) -> bool {
+    m.width > 0 && m.height > 0 && m.width <= 8192 && m.height <= 8192
+}
+
+fn preferred(modes: *Mode, count: i64) -> *Mode {
+    var first: *Mode = null
+    var i = 0
+    while i < count {
+        let m = modes + i
+        if dimensions(m) {
+            if (m.kind & 8) != 0 { return m } // DRM_MODE_TYPE_PREFERRED
+            if first == null { first = m }
+        }
+        i += 1
+    }
+    first
+}
+
+fn read_connector(d: *Display, item: *Connector, id: u32, detect: bool) -> bool {
+    // Supply storage in the first request. A zero count_modes would force
+    // a probe for a master, which can disrupt a running display.
+    var ids = zeroed([64]u32)
+    var modes = zeroed([512]Mode)
+    var query = zeroed(GetConnector)
+    query.id = id
+    query.encoders = &ids[0]
+    query.nencoder = 64
+    query.modes = &modes[0]
+    query.nmode = 512
+    var rc = request(d.fd, GET_CONNECTOR, &query)
+    // Without fbdev emulation the first master can see no cached EDID
+    // or modes. Only force detection on a requested output during open.
+    if rc == 0 && detect && query.kind != 18 &&
+       (query.status == 3 || (query.status == 1 && query.nmode == 0)) {
+        var probe = zeroed(GetConnector)
+        probe.id = id
+        rc = request(d.fd, GET_CONNECTOR, &probe)
+        if rc == 0 {
+            query.nencoder = 64
+            query.nmode = 512
+            query.nprop = 0
+            rc = request(d.fd, GET_CONNECTOR, &query)
+        }
+    }
+    if rc < 0 { return result(d, rc, "cannot read DRM connector") }
+    if query.nencoder > 64 || query.nmode > 512 {
+        return result(d, -7, "too many DRM encoders or modes")
+    }
+    item.id = id as i64
+    item.kind = query.kind as i64
+    item.index = query.index as i64
+    item.unknown = query.status == 3
+    item.connected = query.status == 1 && item.kind != 18 // skip writeback
+    var i = 0
+    while i < query.nencoder as i64 {
+        var e = zeroed(Encoder)
+        e.id = ids[i]
+        let status = request(d.fd, GET_ENCODER, &e)
+        if status < 0 { return result(d, status, "cannot read DRM encoder") }
+        item.possible = item.possible | (e.possible as i64)
+        if query.encoder == e.id { item.crtc = e.crtc }
+        i += 1
+    }
+    if item.crtc != 0 {
+        var crtc = zeroed(Crtc)
+        crtc.id = item.crtc
+        let status = request(d.fd, GET_CRTC, &crtc)
+        if status < 0 { return result(d, status, "cannot read the current DRM mode") }
+        item.active = crtc.valid != 0
+        if item.active { item.mode = crtc.mode }
+    }
+    if !item.active && item.connected {
+        let mode = preferred(&modes[0], query.nmode as i64)
+        if mode != null { item.mode = *mode }
+    }
+    item.width = item.mode.width as i64
+    item.height = item.mode.height as i64
+    item.refresh = item.mode.refresh as i64
+    true
+}
+
+// Prefer the existing route. Never commandeer another connector's CRTC
+// or change the image on a second monitor sharing a cloned route.
+fn route(d: *Display, c: *Connector, crtcs: *u32, n: i64) -> bool {
+    var i = 0
+    while i < n {
+        let id = crtcs[i]
+        let mask = 1 << i
+        i += 1
+        if (c.possible & mask) == 0 || (c.crtc != 0 && c.crtc != id) { continue }
+        var busy = false
+        var j = 0
+        while j < d.count {
+            if d.connectors[j].id != c.id && d.connectors[j].crtc == id { busy = true }
+            j += 1
+        }
+        if busy { continue }
+        if c.crtc == 0 {
+            var crtc = zeroed(Crtc)
+            crtc.id = id
+            if request(d.fd, GET_CRTC, &crtc) < 0 || crtc.valid != 0 { continue }
+        }
+        d.connector = c.id
+        d.width = c.width
+        d.height = c.height
+        d.refresh = c.refresh
+        return configure(d, id, mask, &c.mode)
+    }
+    result(d, -16, "no dedicated CRTC for this DRM connector")
+}
+
+// GET_LEASE is master-only and does not change ownership. In particular
+// we never attempt SET_MASTER on a desktop's card.
+fn authority(d: *Display) -> bool {
+    var lease = zeroed(Lease)
+    let status = request(d.fd, GET_LEASE, &lease)
+    if status < 0 || lease.count == 0 {
+        d.lost = true
+        return result(d, if status < 0 { status } else { -13 }, "need DRM master or a live KMS lease")
+    }
+    true
+}
+
+fn discover(d: *Display, connector: i64, scanout: bool) -> bool {
+    if scanout {
+        if !authority(d) { return false }
+        var cap = Capability { id: 3, value: 1 } // DRM_CLIENT_CAP_ATOMIC
+        let rc = request(d.fd, SET_CLIENT_CAP, &cap)
+        if rc < 0 { return result(d, rc, "atomic modesetting is unavailable") }
+        cap = Capability { id: 0x10, value: 0 } // DRM_CAP_ADDFB2_MODIFIERS
+        d.modifiers = request(d.fd, GET_CAP, &cap) == 0 && cap.value != 0
+    }
+    var crtcs = zeroed([32]u32)
+    var ids = zeroed([64]u32)
+    var r = zeroed(Resources)
+    r.crtcs = &crtcs[0]
+    r.ncrtc = 32
+    r.connectors = &ids[0]
+    r.nconnector = 64
+    let rc = request(d.fd, GET_RESOURCES, &r)
+    if rc < 0 { return result(d, rc, "cannot query KMS resources on this DRM card") }
+    if r.ncrtc > 32 || r.nconnector > 64 { return result(d, -7, "too many DRM CRTCs or connectors") }
+    d.count = r.nconnector as i64
+    var choice: *Connector = null
+    var i = 0
+    while i < d.count {
+        let c = &d.connectors[i]
+        let detect = scanout && choice == null && (connector == 0 || ids[i] as i64 == connector)
+        if !read_connector(d, c, ids[i], detect) { return false }
+        if choice == null && (connector == 0 || c.id == connector) && c.connected && dimensions(&c.mode) {
+            choice = c
+        }
+        i += 1
+    }
+    if !scanout { return true }
+    if choice == null { return result(d, -19, "no connected DRM connector with a usable mode") }
+    route(d, choice, &crtcs[0], r.ncrtc as i64)
+}

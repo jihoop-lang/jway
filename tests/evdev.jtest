@@ -1,0 +1,9 @@
+group evdev "Linux input reports from private pipes" {
+    matrix "-O0" "-O3"
+    each { native "tests/evdev.jhp" "${source}" "${variant}" expect }
+    case lifecycle "Reject non-input paths and close only an owned descriptor" "lifecycle"
+    case keyboard "Deliver key edges at report boundaries and suppress hardware repeats" "keyboard"
+    case pointer "Group relative axes, buttons and wheel detents without double counting" "pointer"
+    case dropped "Cancel held keys and discard damaged reports through the next synchronization" "dropped"
+    case disconnect "Release held buttons and keys before reporting a lost device" "disconnect"
+}
