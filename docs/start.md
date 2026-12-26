@@ -15,7 +15,7 @@ export JIHOOP_GUI_ASSETS="$PWD/gui/assets"
 jihoop-script run --offline jway/examples/hello.jhps -- "$PWD/gui/out/hello" jway/out/hello.bmp
 ```
 
-The version command prints `jway 0.1.1`. Open `jway/out/hello.bmp`. The 960 × 640 image shows the output after changing theme, resizing and dragging the window. Keep automated input inside this private session.
+The version command prints `jway 0.2.0`. Open `jway/out/hello.bmp`. The 960 × 640 image shows the output after changing theme, resizing and dragging the window. Keep automated input inside this private session.
 
 ![Full display after moving the example window](@/hello.png)
 

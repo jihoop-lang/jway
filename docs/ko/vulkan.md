@@ -5,13 +5,26 @@ jway는 클라이언트 소켓, 창 상태, 커밋한 픽셀을 관리합니다.
 보이는 창마다 텍스처가 있는 사각형을 만들고 Vulkan으로 화면 경계를 잘라
 창을 순서대로 합성합니다.
 
-## 장치 선택
+## 릴리스에서 받아 실행하기
 
-현재 jway와 gui 소스를 나란히 두세요. Vulkan 컴포지터 빌드에는 gui의
-[canvas](https://github.com/jihoop-lang/gui/tree/main/canvas) 디렉터리만
-필요합니다. 글꼴, 위젯, 이미지 디코더나 별도 패키지를 받지 않아도 됩니다.
 실행 환경에는 Linux, glibc 2.34 이상, `libvulkan.so.1`, Vulkan 1.1 드라이버가
-필요합니다. 작업 공간 루트에서 Jihoop 0.18.1로 빌드하세요.
+필요합니다. [v0.2.0](https://github.com/jihoop-lang/jway/releases/tag/v0.2.0)에서
+CPU에 맞는 `jway-vulkan` 압축 파일(`x86_64` 또는 `aarch64`)과
+짝이 맞는 `.sha256` 파일을 받으세요. 빈 디렉터리에 두 파일만 놓고 다음 명령을 실행하세요.
+
+```sh
+sha256sum -c jway-vulkan-*.tar.gz.sha256 && tar -xzf jway-vulkan-*.tar.gz
+export JWAY_VULKAN="$PWD/bin/jway-vulkan"
+"$JWAY_VULKAN" --version
+"$JWAY_VULKAN" --device
+```
+
+## 소스에서 빌드하기
+
+jway 0.2.0과 gui 0.5.0 소스를 나란히 두세요. Vulkan 컴포지터 빌드에는 gui의
+[canvas](https://github.com/jihoop-lang/gui/tree/v0.5.0/canvas) 디렉터리만
+필요합니다. 글꼴, 위젯, 이미지 디코더나 별도 패키지를 받지 않아도 됩니다.
+작업 공간 루트에서 Jihoop 0.18.1로 빌드하세요.
 
 ```sh
 export PATH="$PWD/jbuild/out:$PWD/jihoop-script/out:$PWD/jihoop/out:$PATH"
@@ -20,6 +33,8 @@ jbuild -C jway build vulkan
 export JWAY_VULKAN="$PWD/jway/out/jway-vulkan"
 "$JWAY_VULKAN" --device
 ```
+
+## 장치 선택
 
 장치 이름에 Radeon 같은 GPU 이름이 나오면 GPU로 렌더링합니다.
 Mesa lavapipe는 보통 `llvmpipe`로 표시되며 CPU에서 Vulkan을 실행합니다.

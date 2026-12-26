@@ -5,13 +5,26 @@ decides how to position windows and what to draw around them. The
 [Vulkan adapter](../output/vulkan.jhp) turns each visible window into a
 textured rectangle and lets Vulkan clip and blend the stack.
 
-## Choose a device
+## Run the prebuilt compositor
 
-Use the current jway and gui checkouts side by side. The optional compositor
-build reads only [canvas](https://github.com/jihoop-lang/gui/tree/main/canvas)
-from gui. It needs no fonts, widgets, image decoders or other packages.
 The runtime needs Linux, glibc 2.34 or later, `libvulkan.so.1` and a Vulkan 1.1
-driver. Build from the workspace root with Jihoop 0.18.1.
+driver. Download the `jway-vulkan` archive for your CPU (`x86_64` or `aarch64`)
+and its matching `.sha256` file from [v0.2.0](https://github.com/jihoop-lang/jway/releases/tag/v0.2.0).
+Put just these two files in an empty directory and run the following commands there.
+
+```sh
+sha256sum -c jway-vulkan-*.tar.gz.sha256 && tar -xzf jway-vulkan-*.tar.gz
+export JWAY_VULKAN="$PWD/bin/jway-vulkan"
+"$JWAY_VULKAN" --version
+"$JWAY_VULKAN" --device
+```
+
+## Build from source
+
+Place jway 0.2.0 and gui 0.5.0 side by side. The compositor build reads only
+[canvas](https://github.com/jihoop-lang/gui/tree/v0.5.0/canvas) from gui.
+It needs no fonts, widgets, image decoders or other packages.
+Build from the workspace root with Jihoop 0.18.1.
 
 ```sh
 export PATH="$PWD/jbuild/out:$PWD/jihoop-script/out:$PWD/jihoop/out:$PATH"
@@ -20,6 +33,8 @@ jbuild -C jway build vulkan
 export JWAY_VULKAN="$PWD/jway/out/jway-vulkan"
 "$JWAY_VULKAN" --device
 ```
+
+## Choose a device
 
 A Radeon device name, for example, means GPU rendering. Mesa lavapipe
 usually reports `llvmpipe` and runs Vulkan on the CPU. To try it, select

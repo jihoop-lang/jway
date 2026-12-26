@@ -45,6 +45,16 @@ group vulkan "Vulkan composition in a private session or a nested window" option
             } catch err { "either EGL import or Vulkan zero-copy" in err.message })
         `
     }
+    test stage "Install the standalone Vulkan compositor with its version and license" {
+        env "JIHOOP" "${jihoop}"
+        exec "${self}" "-C" "examples/vulkan" "stage" "--offline" "--dest" "${tmp}/vulkan"
+        exec "${tmp}/vulkan/bin/jway-vulkan" "--version" stdout "jway 0.2.0\n" stderr ""
+        exec "cmp" "LICENSE" "${tmp}/vulkan/LICENSE"
+        script `
+            let receipt = read_text(env("JBUILD_TMP") + "/vulkan/package.jbuild")
+            assert('package "jway-vulkan"' in receipt && 'version "0.2.0"' in receipt)
+        `
+    }
     test linux "Build the canvas compositor for both Linux architectures without a display" {
         exec "${jihoop}" "build" "--offline" "-O3" "--target" "x86_64" "examples/vulkan/main.jhp" "-o" "${tmp}/x86_64"
         exec "${jihoop}" "build" "--offline" "-O3" "--target" "aarch64" "examples/vulkan/main.jhp" "-o" "${tmp}/aarch64"

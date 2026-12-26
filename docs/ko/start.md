@@ -15,7 +15,7 @@ export JIHOOP_GUI_ASSETS="$PWD/gui/assets"
 jihoop-script run --offline jway/examples/hello.jhps -- "$PWD/gui/out/hello" jway/out/hello.bmp
 ```
 
-버전 확인 명령은 `jway 0.1.1`을 출력합니다. `jway/out/hello.bmp`를 여세요. 테마를 바꾸고 창 크기와 위치를 조정한 결과가 960 × 640 이미지에 나타납니다. 자동 입력은 이 전용 세션에서만 사용하세요.
+버전 확인 명령은 `jway 0.2.0`을 출력합니다. `jway/out/hello.bmp`를 여세요. 테마를 바꾸고 창 크기와 위치를 조정한 결과가 960 × 640 이미지에 나타납니다. 자동 입력은 이 전용 세션에서만 사용하세요.
 
 ![예제 창을 이동한 뒤의 전체 화면](@/hello.png)
 

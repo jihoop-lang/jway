@@ -2,8 +2,12 @@ toolchain "toolchain"
 
 group cli "Private compositor startup" {
     test version "Report the package version without starting a display" {
-        run "--version" stdout "jway 0.1.1\n" stderr ""
-        script `assert('version "0.1.1"' in read_text("jihoop.jihoop"))`
+        run "--version" stdout "jway 0.2.0\n" stderr ""
+        script `
+            for file in ["jihoop.jihoop", "examples/vulkan/jihoop.jihoop"] {
+                assert('version "0.2.0"' in read_text(file))
+            }
+        `
     }
     test help "Show the socket and output arguments" { run "--help" contains "/private/wayland-socket" }
     test invalid "Refuse an invalid size before listening" {
