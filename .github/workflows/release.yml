@@ -22,7 +22,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: jihoop-lang/gui
-          ref: 3296e4e4581264cc03f1caf4b7a6261162ef87b8 # gui 0.5.1
+          ref: 364a67b89709d6338796441957686e57a9b45f93 # gui 0.5.1
           path: gui
           sparse-checkout: canvas
           persist-credentials: false
