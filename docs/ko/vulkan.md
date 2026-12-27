@@ -180,7 +180,7 @@ fn main() -> i64 {
 
 ## 컴포지터 검증하기
 
-`jihoop -C jway test vulkan/scene vulkan/nested`로 독립 canvas 빌드와
+`jihoop -C jway test vulkan/canvas vulkan/scene vulkan/nested`로 독립 canvas 빌드와
 전용 화면에서 두 창이 겹칠 때의 동작을 확인합니다. `vulkan/desktop`은
 같은 코드를 전체 gui로 빌드하므로 gui의 의존성도 필요합니다. 이 세 검사는
 GPU와 lavapipe에서 모두 실행할 수 있습니다.

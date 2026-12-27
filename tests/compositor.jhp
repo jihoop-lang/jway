@@ -174,3 +174,11 @@ pub fn test_launch(ctx: *Context) {
     expect_equal(way.wait(app), 17)
     way.close(d)
 }
+
+// Reuse staging in a detached canvas package without a font atlas.
+pub fn test_canvas(ctx: *Context) {
+    ctx.timeout_ms = 15000
+    let canvas = format(ctx.mem, f"{ctx.tmp}/standalone")
+    run(ctx, ["cp", "-R", "canvas", canvas])
+    fixture.consumer(ctx, read(ctx, "tests/canvas.jhp"), canvas, ctx.opt, "")
+}

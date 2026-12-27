@@ -179,7 +179,7 @@ the borrowed [scene](server.md) or supply a module matching `gpu.Canvas`.
 
 ## Check the compositor
 
-Run `jihoop -C jway test vulkan/scene vulkan/nested` to check a standalone
+Run `jihoop -C jway test vulkan/canvas vulkan/scene vulkan/nested` to check a standalone
 canvas build and two overlapping clients on a private display.
 `vulkan/desktop` compiles the same consumer with the full gui and requires
 its dependencies. These tests work with either a GPU or lavapipe.

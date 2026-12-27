@@ -1,0 +1,28 @@
+import canvas as ui
+
+fn check(w: *ui.Window) -> i64 {
+    if w.renderer.side != 1 || w.renderer.upload.size != 4 || w.masks.context != null { return 2 }
+    var data: [4]u32 = [0xff123456, 0xff112233, 0xff223344, 0xff445566]
+    var img = zeroed(ui.Image)
+    if !ui.clear(w, 0xabcdef) || !ui.upload_bgra(w, &img, 2, 2, (&data) as *u8, 16) ||
+       !ui.blit(w, img, ui.rect(0, 0, 2, 2)) || !ui.fill(w, ui.rect(1, 1, 1, 1), 0xff00ff) ||
+       !ui.present(w) { return 3 }
+    let pixels = ui.read_pixels(w) as *u32
+    if pixels == null || pixels[0] != data[0] || pixels[4] != 0xffff00ff || pixels[5] != 0xffabcdef { return 4 }
+    let staging = w.renderer.upload.handle
+    let id = img.id
+    data[0] = 0xff987654
+    if !ui.clear(w, 0) || !ui.upload_bgra(w, &img, 2, 2, (&data) as *u8, 16) ||
+       !ui.blit(w, img, ui.rect(0, 0, 1, 1)) || !ui.present(w) { return 5 }
+    if (ui.read_pixels(w) as *u32)[0] != data[0] || w.renderer.upload.handle != staging ||
+       img.id != id || !ui.free_image(w, img) { return 6 }
+    0
+}
+
+fn main() -> i64 {
+    var w = zeroed(ui.Window)
+    if !ui.offscreen(&w, 3, 2) { return 1 }
+    let result = check(&w)
+    ui.close(&w)
+    result
+}
