@@ -1,4 +1,4 @@
-# jway 0.2.0
+# jway 0.2.1
 
 [사용 설명서](https://jihoop-lang.github.io/jway/ko/) · [English](README.md) · [Jihoop API](mod.jhp) · [Script API](automation.jhps) · [Apache-2.0](LICENSE)
 
@@ -15,12 +15,12 @@ GPU, 데스크톱 세션은 필요하지 않습니다.
 
 ## 실행해 보기
 
-`jpm install jway --tag v0.2.0`은 GitHub 릴리스에서 헤드리스 컴포지터를 받거나
+`jpm install jway --tag v0.2.1`은 GitHub 릴리스에서 헤드리스 컴포지터를 받거나
 jbuild로 빌드합니다. Wayland 서버가 필요할 때 따로 설치하세요.
 jterm 같은 프로그램은 화면 테스트에서만 jway를 사용합니다.
 `jway --version`으로 설치한 컴포지터의 버전을 확인하세요.
 
-Vulkan이나 DRM/KMS를 쓰려면 [v0.2.0](https://github.com/jihoop-lang/jway/releases/tag/v0.2.0)에서
+Vulkan이나 DRM/KMS를 쓰려면 [v0.2.1](https://github.com/jihoop-lang/jway/releases/tag/v0.2.1)에서
 별도 `jway-vulkan` 압축 파일과 짝이 맞는 `.sha256` 파일을 받으세요.
 파일 검증과 장치 선택 방법은 [Vulkan 안내서](docs/ko/vulkan.md)에 있습니다.
 

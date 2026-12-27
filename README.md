@@ -1,4 +1,4 @@
-# jway 0.2.0
+# jway 0.2.1
 
 [Manual](https://jihoop-lang.github.io/jway/) · [한국어](README.ko.md) · [Jihoop API](mod.jhp) · [Script API](automation.jhps) · [Apache-2.0](LICENSE)
 
@@ -15,13 +15,13 @@ You can use the same drawing code in a desktop built with the full gui.
 
 ## Try it
 
-`jpm install jway --tag v0.2.0` installs the headless compositor from a matching GitHub
+`jpm install jway --tag v0.2.1` installs the headless compositor from a matching GitHub
 release or builds it with jbuild. Install it separately when you need a
 Wayland server. Programs such as jterm only use it for display tests.
 Run `jway --version` to check the installed compositor.
 
 For Vulkan or DRM/KMS, download the separate `jway-vulkan` archive and its
-`.sha256` file from [v0.2.0](https://github.com/jihoop-lang/jway/releases/tag/v0.2.0).
+`.sha256` file from [v0.2.1](https://github.com/jihoop-lang/jway/releases/tag/v0.2.1).
 Follow the [Vulkan guide](docs/vulkan.md) to verify the archive and select a device.
 
 Run these commands at the workspace root with the current sibling

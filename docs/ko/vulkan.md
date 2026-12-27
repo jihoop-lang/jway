@@ -8,7 +8,7 @@ jway는 클라이언트 소켓, 창 상태, 커밋한 픽셀을 관리합니다.
 ## 릴리스에서 받아 실행하기
 
 실행 환경에는 Linux, glibc 2.34 이상, `libvulkan.so.1`, Vulkan 1.1 드라이버가
-필요합니다. [v0.2.0](https://github.com/jihoop-lang/jway/releases/tag/v0.2.0)에서
+필요합니다. [v0.2.1](https://github.com/jihoop-lang/jway/releases/tag/v0.2.1)에서
 CPU에 맞는 `jway-vulkan` 압축 파일(`x86_64` 또는 `aarch64`)과
 짝이 맞는 `.sha256` 파일을 받으세요. 빈 디렉터리에 두 파일만 놓고 다음 명령을 실행하세요.
 
@@ -21,7 +21,7 @@ export JWAY_VULKAN="$PWD/bin/jway-vulkan"
 
 ## 소스에서 빌드하기
 
-jway 0.2.0과 gui 0.5.0 소스를 나란히 두세요. Vulkan 컴포지터 빌드에는 gui의
+jway 0.2.1과 gui 0.5.0 소스를 나란히 두세요. Vulkan 컴포지터 빌드에는 gui의
 [canvas](https://github.com/jihoop-lang/gui/tree/v0.5.0/canvas) 디렉터리만
 필요합니다. 글꼴, 위젯, 이미지 디코더나 별도 패키지를 받지 않아도 됩니다.
 작업 공간 루트에서 Jihoop 0.18.1로 빌드하세요.
