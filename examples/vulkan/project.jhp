@@ -2,7 +2,7 @@ import std.package *
 
 pub fn project() = Package {
     name: "jway-vulkan",
-    version: "0.2.1",
+    version: "0.3.0",
     entry: "main.jhp",
 }
 

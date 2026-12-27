@@ -1,4 +1,4 @@
-# jway 0.2.1
+# jway 0.3.0
 
 [Manual](https://jihoop-lang.github.io/jway/) · [한국어](README.ko.md) · [Jihoop API](mod.jhp) · [Automation API](automation.jhp) · [Apache-2.0](LICENSE)
 
@@ -15,8 +15,7 @@ You can use the same drawing code in a desktop built with the full gui.
 
 ## Try it
 
-Use Git and a [Jihoop build from main](https://github.com/jihoop-lang/jihoop/tree/main).
-The catalog and project tasks were added after the `v0.19.0` tag.
+Use Git and [Jihoop 0.20.0 or later](https://jihoop-lang.github.io/jihoop/#install).
 Install the headless compositor and check its version with
 
 ```sh

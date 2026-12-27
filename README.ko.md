@@ -1,4 +1,4 @@
-# jway 0.2.1
+# jway 0.3.0
 
 [사용 설명서](https://jihoop-lang.github.io/jway/ko/) · [English](README.md) · [Jihoop API](mod.jhp) · [Automation API](automation.jhp) · [Apache-2.0](LICENSE)
 
@@ -15,8 +15,7 @@ GPU, 데스크톱 세션은 필요하지 않습니다.
 
 ## 실행해 보기
 
-[Jihoop main 브랜치](https://github.com/jihoop-lang/jihoop/tree/main)에서 빌드한 컴파일러와
-Git을 준비하세요. 카탈로그와 프로젝트 작업은 `v0.19.0` 태그 이후에 추가됐습니다.
+Git과 [Jihoop 0.20.0 이상](https://jihoop-lang.github.io/jihoop/#install)을 준비하세요.
 다음 명령으로 헤드리스 컴포지터를 설치하고 버전을 확인하세요.
 
 ```sh

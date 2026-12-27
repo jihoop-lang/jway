@@ -1,4 +1,5 @@
 import "../automation.jhp" as way
+import "../examples/vulkan/project.jhp" as manifest
 import "../testing/fixture.jhp" as fixture
 import "../testing/nested.jhp" { black, nested }
 import libjihoop.linux { os_symlink }
@@ -60,11 +61,11 @@ pub fn test_stage(ctx: *Context) {
     jihoop(ctx, ["-C", "examples/vulkan", "stage", "--offline", "--dest", dest])
     let result = output(ctx, [format(ctx.mem, f"{dest}/bin/jway-vulkan"), "--version"])
     expect_equal(result.code, 0)
-    expect_equal(result.stdout, "jway 0.2.1\n")
+    let project = manifest.project()
+    expect_equal(result.stdout, format(ctx.mem, f"jway {project.version}\n"))
     expect_equal(result.stderr, "")
     expect_equal(read(ctx, format(ctx.mem, f"{dest}/LICENSE")), read(ctx, "LICENSE"))
-    let project = read(ctx, "examples/vulkan/project.jhp")
-    expect(contains(project, "name: \"jway-vulkan\"") && contains(project, "version: \"0.2.1\""))
+    expect_equal(project.name, "jway-vulkan")
 }
 
 // Inspect the canvas compositor on both Linux architectures without a display.

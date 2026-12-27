@@ -1,5 +1,7 @@
 import "../testing/fixture.jhp" { server, exists, reject }
-import std.task { Context, output, read, capture }
+import "../project.jhp" as headless
+import "../examples/vulkan/project.jhp" as vk
+import std.task { Context, output, capture }
 import std.testing { expect, expect_equal }
 import std.text { contains }
 
@@ -7,11 +9,10 @@ import std.text { contains }
 pub fn test_version(ctx: *Context) {
     let result = output(ctx, [server(ctx), "--version"])
     expect_equal(result.code, 0)
-    expect_equal(result.stdout, "jway 0.2.1\n")
+    let version = headless.project().version
+    expect_equal(result.stdout, format(ctx.mem, f"jway {version}\n"))
     expect_equal(result.stderr, "")
-    for path in ["project.jhp", "examples/vulkan/project.jhp"] {
-        expect(contains(read(ctx, path), "version: \"0.2.1\""))
-    }
+    expect_equal(vk.project().version, version)
 }
 
 // Show the socket and output arguments.

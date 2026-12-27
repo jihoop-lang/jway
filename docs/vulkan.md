@@ -9,7 +9,7 @@ textured rectangle and lets Vulkan clip and blend the stack.
 
 The runtime needs Linux, glibc 2.34 or later, `libvulkan.so.1` and a Vulkan 1.1
 driver. Download the `jway-vulkan` archive for your CPU (`x86_64` or `aarch64`)
-and its matching `.sha256` file from [v0.2.1](https://github.com/jihoop-lang/jway/releases/tag/v0.2.1).
+and its matching `.sha256` file from [v0.3.0](https://github.com/jihoop-lang/jway/releases/tag/v0.3.0).
 Put just these two files in an empty directory and run the following commands there.
 
 ```sh
