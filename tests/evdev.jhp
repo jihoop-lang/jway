@@ -52,7 +52,8 @@ fn expect_axes(f: *Fixture, x: i64, y: i64, scroll: bool) -> bool {
     }
 }
 
-pub fn lifecycle() -> i64 {
+// Reject non-input paths and close only an owned descriptor.
+pub fn test_lifecycle() -> i64 {
     var f = zeroed(Fixture)
     if open(null, "/dev/null") || open(&f.d, null) || open(&f.d, "/dev/null") ||
        open(&f.d, "event0") || attach(&f.d, -1) || pending(&f.d) || status(&f) != -1 { return 1 }
@@ -67,7 +68,8 @@ pub fn lifecycle() -> i64 {
     0
 }
 
-pub fn keyboard() -> i64 {
+// Deliver key edges at report boundaries and suppress hardware repeats.
+pub fn test_keyboard() -> i64 {
     var f = zeroed(Fixture)
     if !setup(&f) || !send(&f, 1, 42, 1) || !send(&f, 1, 30, 1) ||
        status(&f) != 0 || pending(&f.d) { return 1 }
@@ -81,7 +83,8 @@ pub fn keyboard() -> i64 {
     0
 }
 
-pub fn pointer() -> i64 {
+// Group relative axes, buttons and wheel detents without double counting.
+pub fn test_pointer() -> i64 {
     var f = zeroed(Fixture)
     if !setup(&f) || !send(&f, 1, 0x110, 1) || !send(&f, 2, 0, -8) ||
        !send(&f, 2, 1, 3) || !send(&f, 2, 0, 2) || !send(&f, 2, 8, 1) ||
@@ -97,7 +100,8 @@ pub fn pointer() -> i64 {
     0
 }
 
-pub fn dropped() -> i64 {
+// Cancel held keys and discard damaged reports through the next synchronization.
+pub fn test_dropped() -> i64 {
     var f = zeroed(Fixture)
     if !setup(&f) || !send(&f, 1, 29, 1) || !send(&f, 1, 0x112, 1) ||
        !send(&f, 2, 11, 100) || !report(&f) || !expect_edge(&f, 29, true) ||
@@ -118,7 +122,8 @@ pub fn dropped() -> i64 {
     0
 }
 
-pub fn disconnect() -> i64 {
+// Release held buttons and keys before reporting a lost device.
+pub fn test_disconnect() -> i64 {
     var f = zeroed(Fixture)
     if !setup(&f) || !send(&f, 1, 0x111, 1) || !send(&f, 1, 57, 1) ||
        !report(&f) || !expect_edge(&f, 0x111, true) || !expect_edge(&f, 57, true) { return 1 }

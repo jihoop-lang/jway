@@ -1,0 +1,94 @@
+import std.vec
+import std.build { Context, executable, jihoop }
+import std.string { to_c }
+import std.task { set_env, unset_env, read, write }
+import std.testing { expect_equal, expect, expect_image, expect_dynamic_image, expect_command, AnyOutput, includes }
+import std.text { split, starts_with }
+import libjihoop.linux { os_file_info, os_symlink }
+
+pub fn exists(ctx: *Context, path: str) -> bool {
+    os_file_info(to_c(ctx.mem, path), false).status == 0
+}
+
+pub fn reject(ctx: *Context, args: []str, status: i64, message: str) {
+    expect_command(ctx, args, status, AnyOutput, includes(message))
+}
+
+pub fn server(ctx: *Context) -> str {
+    let bin = format(ctx.mem, f"{ctx.tmp}/jway")
+    executable(ctx, "examples/headless.jhp", bin)
+    set_env(ctx, "JWAY", bin)
+    bin
+}
+
+pub fn vulkan(ctx: *Context) -> str {
+    for key in ["WAYLAND_DISPLAY", "WAYLAND_SOCKET", "DISPLAY", "JWAY_TRACE"] { unset_env(ctx, key) }
+    let bin = format(ctx.mem, f"{ctx.tmp}/jway-vulkan")
+    executable(ctx, "examples/vulkan/main.jhp", bin)
+    set_env(ctx, "JWAY_VULKAN", bin)
+    bin
+}
+
+pub fn client(ctx: *Context) -> str {
+    let bin = format(ctx.mem, f"{ctx.tmp}/hello")
+    jihoop(ctx, ["-C", "../gui", "build", "--offline", ctx.opt, "examples/hello.jhp", "-o", bin])
+    set_env(ctx, "JIHOOP_GUI_ASSETS", format(ctx.mem, f"{ctx.root}/../gui/assets"))
+    bin
+}
+
+pub fn linux(ctx: *Context, source: str, dynamic: bool) {
+    for arch in ["x86_64", "aarch64"] {
+        let path = format(ctx.mem, f"{ctx.tmp}/jway-{arch}")
+        jihoop(ctx, ["build", "--offline", "-O3", "--target", arch, source, "-o", path])
+        if dynamic { expect_dynamic_image(path, arch) } else { expect_image(path, arch) }
+    }
+}
+
+pub fn kms_check(ctx: *Context) -> str {
+    let path = format(ctx.mem, f"{ctx.tmp}/check")
+    executable(ctx, "testing/kms-check.jhp", path)
+    path
+}
+
+// Keep checkout names out of generated Jihoop source and use the same
+// dependency declarations for the documented and compiled examples.
+pub fn consumer(ctx: *Context, source: str, canvas: str, opt: str, arg: str) {
+    let tmp = ctx.tmp
+    expect_equal(os_symlink(to_c(ctx.mem, ctx.root), to_c(ctx.mem, format(ctx.mem, f"{tmp}/jway-src"))), 0)
+    if canvas.len > 0 {
+        expect_equal(os_symlink(to_c(ctx.mem, canvas), to_c(ctx.mem, format(ctx.mem, f"{tmp}/canvas"))), 0)
+    }
+    let extra: str = if canvas.len > 0 { ", path(\"canvas\", \"canvas\")" } else { "" }
+    let project = "import std.package *\npub fn project() = Package { name: \"consumer\", version: \"0.1.0\", entry: \"main.jhp\" }\n"
+    let deps = format(ctx.mem, f"pub fn dependencies() = [path(\"jway\", \"jway-src\"){extra}]\n")
+    write(ctx, format(ctx.mem, f"{tmp}/project.jhp"), format(ctx.mem, f"{project}{deps}"))
+    write(ctx, format(ctx.mem, f"{tmp}/main.jhp"), source)
+    if arg.len > 0 { jihoop(ctx, ["-C", tmp, "run", "--offline", opt, "main.jhp", "--", arg]) }
+    else { jihoop(ctx, ["-C", tmp, "run", "--offline", opt, "main.jhp"]) }
+}
+
+fn snippets(ctx: *Context, path: str) -> []str {
+    let blocks = vec.new(str, ctx.mem)
+    for i, part in split(read(ctx, path), "\x60\x60\x60") {
+        if i % 2 != 0 { vec.push(blocks, part) }
+    }
+    vec.view(blocks)
+}
+
+// The English and Korean guides run identical commands and include exactly
+// one complete Jihoop example each.
+pub fn manual(ctx: *Context, en: str, ko: str) -> str {
+    let english = snippets(ctx, en)
+    let korean = snippets(ctx, ko)
+    expect_equal(english.len, korean.len)
+    var code: str = ""
+    for i, block in english {
+        expect_equal(block, korean[i])
+        if starts_with(block, "jihoop\n") {
+            expect(code.len == 0)
+            code = block[7..]
+        }
+    }
+    expect(code.len > 0)
+    code
+}

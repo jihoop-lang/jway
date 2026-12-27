@@ -1,0 +1,14 @@
+import std.package *
+
+pub fn project() = Package {
+    name: "jway-vulkan",
+    version: "0.2.1",
+    entry: "main.jhp",
+}
+
+pub fn dependencies() = [
+    path("jway", "../.."),
+    path("canvas", "../../../gui/canvas"),
+]
+
+pub fn resources() = [file("@jway/LICENSE", "LICENSE")]

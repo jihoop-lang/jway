@@ -1,6 +1,7 @@
 # Wayland 서버 내장하기
 
-Jihoop에서 `import jway as way`로 불러옵니다. `way.Server`를 0으로 초기화하고
+`jihoop add jway`로 라이브러리를 추가한 뒤 Jihoop에서 `import jway as way`로
+불러오세요. `way.Server`를 0으로 초기화하고
 `way.open(&server, path, width, height)`를 호출하세요. 경로는 전용 디렉터리의
 사용하지 않는 절대 경로로 지정합니다. 직접 소켓을 넘길 때는 `null`로 열고
 `way.attach(&server, fd)`로 연결합니다. 성공하면 연결된 유닉스 소켓의 소유권이

@@ -1,0 +1,314 @@
+// A synchronous controller for one private compositor. The controller's
+// socket and the Wayland listener are separate. Only the compositor inherits
+// the control endpoint. All returned values live in the caller's task arena.
+import libjihoop.linux as os
+import libjihoop.socket as sockets
+import std.arena as mem
+import std.env
+import std.process
+import std.result { Result, Ok, Err }
+import std.string { to_c, append }
+import std.task { Context, command, getenv }
+import std.testing { fail }
+
+pub struct Options {
+    dma: bool, vulkan: bool, zero_copy: bool, executable: str
+}
+
+pub struct Display {
+    ctx: *Context, width: i64, height: i64, dir: str, socket: str, closed: bool
+    private fd: i64, private compositor: process.Child, private apps: *App
+}
+
+pub struct App {
+    pid: i64, status: i64, exited: bool
+    private child: process.Child, display: *Display, private next: *App
+}
+
+pub struct Window { display: *Display, app: *App, id: i64 }
+
+pub struct Info {
+    width: i64, height: i64, x: i64, y: i64, frame: i64, pid: i64
+    dma: bool, focused: bool, fullscreen: bool, scale: i64, direct: bool, snapshot: bool
+}
+
+pub const TIMEOUT = 4000
+
+fn status(result: process.Exit) -> i64 {
+    if result.signal == 0 { result.code } else { 128 + result.signal }
+}
+
+fn stop(child: *process.Child) -> i64 {
+    var result = zeroed(process.Exit)
+    if process.wait(child, 0, &result) == 1 { return status(result) }
+    process.terminate(child, false)
+    if process.wait(child, 500, &result) == 1 { return status(result) }
+    process.terminate(child, true)
+    if process.wait(child, 2000, &result) == 1 { return status(result) }
+    -1
+}
+
+fn shutdown(d: *Display) -> bool {
+    if d.closed { return true }
+    d.closed = true
+    var ok = true
+    var client = d.apps
+    while client != null {
+        if !client.exited {
+            client.status = stop(&client.child)
+            client.exited = true
+            if client.status < 0 { ok = false }
+        }
+        client = client.next
+    }
+    if d.fd >= 0 { os.os_close(d.fd); d.fd = -1 }
+    if d.compositor.pid > 0 {
+        var result = zeroed(process.Exit)
+        if process.wait(&d.compositor, 2000, &result) != 1 {
+            stop(&d.compositor)
+            ok = false
+        } else if status(result) != 0 { ok = false }
+    }
+    if d.dir.len > 0 {
+        os.os_unlink(to_c(d.ctx.mem, d.socket))
+        if os.os_rmdir(to_c(d.ctx.mem, d.dir)) != 0 { ok = false }
+    }
+    ok
+}
+
+// Close once all clients have finished, including on an early return.
+pub fn close(d: *Display) {
+    if !shutdown(d) { fail("jway could not shut down its private display cleanly") }
+}
+
+pub fn abort_display(d: *Display, message: str) {
+    shutdown(d)
+    fail(message)
+}
+
+// Use a single deadline per operation, even when the peer supplies one byte
+// at a time or a write blocks on a full socket.
+fn transfer(fd: i64, data: *u8, n: i64, sending: bool, timeout: i64) -> bool {
+    let deadline = os.os_millis() + timeout
+    var at = 0
+    while at < n {
+        let left = deadline - os.os_millis()
+        if left < 0 { return false }
+        let events = if sending { os.POLLOUT } else { os.POLLIN }
+        let ready = os.os_wait_fd(fd, events, left)
+        if ready == -4 { continue }
+        if ready <= 0 { return false }
+        let size = if sending { sockets.send(fd, data + at, n - at, -1) }
+        else { os.os_read(fd, data + at, n - at) }
+        if os.os_retryable_io(size) { continue }
+        if size <= 0 { return false }
+        at += size
+    }
+    true
+}
+
+fn reply(d: *Display, name: str, timeout: i64, arena: *mem.Arena) -> Result(str, str) {
+    var count: i32 = 0
+    if !transfer(d.fd, (&count) as *u8, 4, false, timeout + 1500) {
+        return Err(format(d.ctx.mem, f"jway {name} did not reply"))
+    }
+    let n = count as i64
+    if n < -4096 || n > 268435456 { return Err("invalid jway response size") }
+    let size = if n < 0 { -n } else { n }
+    let p = mem.alloc(arena, size)
+    if !transfer(d.fd, p, size, false, TIMEOUT) { return Err("incomplete jway response") }
+    let data = str(slice_from(p, size))
+    if n < 0 { return Err(format(d.ctx.mem, f"jway {name}: {data}")) }
+    Ok(data)
+}
+
+pub fn request(d: *Display, name: str, id: i64, a: i64, b: i64, c: i64, data: str,
+    timeout: i64, arena: *mem.Arena) -> Result(str, str) {
+    if d.closed { return Err("closed display") }
+    let n = name.len + 1 + data.len
+    if n > 262208 { return Err("jway payload is too large") }
+    if timeout < 0 || timeout > 2147483647 { return Err("invalid jway timeout") }
+    for value in [id, a, b, c] {
+        if value < -2147483648 || value > 2147483647 { return Err("jway argument exceeds 32 bits") }
+    }
+    var fields = [n as i32, id as i32, a as i32, b as i32, c as i32, timeout as i32]
+    let packet = mem.buffer(arena)
+    mem.append(packet, (&fields) as *u8, 24)
+    append(packet, name)
+    mem.push(packet, 0)
+    append(packet, data)
+    if !transfer(d.fd, packet.data, packet.len, true, TIMEOUT) { return Err("cannot send jway request") }
+    reply(d, name, timeout, arena)
+}
+
+pub fn required(d: *Display, result: Result(str, str)) -> str {
+    match result {
+        Ok(data) => data
+        Err(message) => { abort_display(d, message); "" }
+    }
+}
+
+pub fn call(d: *Display, name: str, id: i64, a: i64, b: i64, data: str) -> str {
+    required(d, request(d, name, id, a, b, 0, data, TIMEOUT, d.ctx.mem))
+}
+
+pub fn renderer(d: *Display) -> str { call(d, "renderer", 0, 0, 0, "") }
+
+fn executable(ctx: *Context, options: Options) -> str {
+    if options.executable.len != 0 { return options.executable }
+    var base = getenv(ctx, "JWAY")
+    if base.len == 0 { base = "jway" }
+    if options.vulkan || options.zero_copy {
+        let vk = getenv(ctx, "JWAY_VULKAN")
+        if vk.len != 0 { return vk }
+        return format(ctx.mem, f"{base}-vulkan")
+    }
+    if options.dma {
+        let egl = getenv(ctx, "JWAY_EGL")
+        if egl.len != 0 { return egl }
+        return format(ctx.mem, f"{base}-egl")
+    }
+    base
+}
+
+fn begin(ctx: *Context, width: i64, height: i64, options: Options, nested: bool) -> Result(*Display, str) {
+    if options.dma && options.zero_copy { return Err("choose either EGL import or Vulkan zero-copy") }
+    let d = mem.alloc_one(Display, ctx.mem)
+    d.ctx = ctx
+    d.width = width
+    d.height = height
+    d.fd = -1
+    let pid = os.os_id()
+    let stamp = os.os_clock_ns(true)
+    // The native test driver also cleans this directory if an expectation
+    // aborts the test. Leave room for the AF_UNIX name in long checkouts.
+    let base: str = if ctx.tmp.len > 0 && ctx.tmp.len < 60 && ctx.tmp[0] == '/' { ctx.tmp } else { "/tmp" }
+    for i in 0..32 {
+        let dir = format(ctx.mem, f"{base}/jway-{pid}-{stamp}-{i}")
+        let created = os.os_mkdir(to_c(ctx.mem, dir))
+        if created == 0 { d.dir = dir; break }
+        if created != -17 { break }
+    }
+    if d.dir.len == 0 { return Err("cannot create private jway directory") }
+    d.socket = format(ctx.mem, f"{d.dir}/display")
+    var pair = zeroed([2]i32)
+    if sockets.pair(&pair) != 0 { shutdown(d); return Err("cannot create jway control socket") }
+    d.fd = pair[0] as i64
+    let mode: str = if nested { "--supervised" } else { "--control" }
+    let flags: str = if options.zero_copy { "--zero-copy" } else if options.dma { "--dma" } else { "" }
+    let program = executable(ctx, options)
+    let args = [program, mode, d.socket, format(ctx.mem, f"{width}"), format(ctx.mem, f"{height}"), flags]
+    let n = if flags.len == 0 { 5 } else { 6 }
+    var cmd = command(ctx, args[..n])
+    cmd.stdin = pair[1] as i64
+    let started = os.os_nonblocking(d.fd, true) == 0 && process.start(ctx.mem, &cmd, &d.compositor) == 0
+    os.os_close(cmd.stdin)
+    if !started { shutdown(d); return Err(format(ctx.mem, f"cannot launch {program}")) }
+    match reply(d, "start", 3000, ctx.mem) {
+        Err(message) => { shutdown(d); return Err(message) }
+        Ok(_) => {}
+    }
+    if (options.vulkan || options.zero_copy) && !nested && renderer(d) == "cpu" {
+        shutdown(d)
+        return Err("Vulkan session requires jway-vulkan")
+    }
+    Ok(d)
+}
+
+// Inspect startup failures without leaving a socket or child behind.
+pub fn try_open(ctx: *Context, width: i64, height: i64, options: Options) -> Result(*Display, str) {
+    begin(ctx, width, height, options, false)
+}
+
+pub fn open(ctx: *Context, width: i64, height: i64, options: Options) -> *Display {
+    match try_open(ctx, width, height, options) {
+        Ok(d) => d
+        Err(message) => { fail(message); null }
+    }
+}
+
+pub fn session(ctx: *Context, width: i64, height: i64) -> *Display {
+    open(ctx, width, height, zeroed(Options))
+}
+
+// Preserve client-specific settings and remove all inherited desktop links.
+// The supplied environment and the caller's command remain unchanged.
+pub fn environment(d: *Display, entries: **u8) -> **u8 {
+    if d.closed { return null }
+    var vars = entries
+    for key in ["DISPLAY", "XAUTHORITY", "WAYLAND_SOCKET", "SESSION_MANAGER", "XDG_SESSION_ID",
+        "XMODIFIERS", "GTK_IM_MODULE", "QT_IM_MODULE", "IBUS_ADDRESS", "DBUS_SESSION_BUS_ADDRESS"] {
+        vars = env.with_value(d.ctx.mem, vars, to_c(d.ctx.mem, key), null)
+    }
+    vars = env.with_value(d.ctx.mem, vars, "XDG_RUNTIME_DIR", to_c(d.ctx.mem, d.dir))
+    env.with_value(d.ctx.mem, vars, "WAYLAND_DISPLAY", "display")
+}
+
+fn client(d: *Display, cmd: *process.Command) -> *App {
+    let app = mem.alloc_one(App, d.ctx.mem)
+    if process.start(d.ctx.mem, cmd, &app.child) != 0 {
+        abort_display(d, format(d.ctx.mem, f"cannot launch client {cmd.argv[0]}"))
+    }
+    app.pid = app.child.pid
+    app.display = d
+    app.next = d.apps
+    d.apps = app
+    app
+}
+
+pub fn start(d: *Display, cmd: *process.Command) -> *App {
+    var private_cmd = *cmd
+    private_cmd.env = environment(d, cmd.env)
+    client(d, &private_cmd)
+}
+
+pub fn launch(d: *Display, argv: []str) -> *App {
+    var cmd = command(d.ctx, argv)
+    start(d, &cmd)
+}
+
+pub fn poll(app: *App, timeout: i64) -> bool {
+    if app.exited { return true }
+    var result = zeroed(process.Exit)
+    let rc = process.wait(&app.child, timeout, &result)
+    if rc < 0 { abort_display(app.display, "cannot wait for jway client") }
+    if rc == 0 { return false }
+    app.exited = true
+    app.status = status(result)
+    true
+}
+
+pub fn wait_for(app: *App, timeout: i64) -> i64 {
+    if !poll(app, timeout) {
+        abort_display(app.display, format(app.display.ctx.mem, f"client {app.pid} did not exit"))
+    }
+    app.status
+}
+
+pub fn wait(app: *App) -> i64 { wait_for(app, 5000) }
+
+// A supervised nested window only reports readiness and shutdown. It does
+// not expose an input controller connected to the user's desktop.
+pub fn try_run_nested(ctx: *Context, argv: []str, width: i64, height: i64, options: Options) -> Result(i64, str) {
+    var vk = options
+    vk.vulkan = true
+    match begin(ctx, width, height, vk, true) {
+        Err(message) => { return Err(message) }
+        Ok(d) => {
+            let app = launch(d, argv)
+            while true {
+                let done = poll(app, 100)
+                if os.os_wait_fd(d.fd, os.POLLIN, 0) > 0 { close(d); return Ok(0) }
+                if done { close(d); return Ok(app.status) }
+            }
+        }
+    }
+    Err("nested session interrupted")
+}
+
+pub fn run_nested(ctx: *Context, argv: []str, width: i64, height: i64, options: Options) -> i64 {
+    match try_run_nested(ctx, argv, width, height, options) {
+        Err(message) => { fail(message); 1 }
+        Ok(code) => code
+    }
+}

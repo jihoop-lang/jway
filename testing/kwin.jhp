@@ -1,0 +1,37 @@
+// A virtual parent on a private D-Bus session. No desktop input.
+import "fixture.jhp" { exists }
+import libjihoop.linux { os_millis }
+import std.process
+import std.task { context, command, getenv, set_env }
+import std.testing { expect, expect_equal }
+
+fn main(argc: i64, argv: **u8) {
+    let ctx = context(argc, argv)
+    let runtime = getenv(ctx, "XDG_RUNTIME_DIR")
+    let path = format(ctx.mem, f"{runtime}/outer")
+    expect(runtime == format(ctx.mem, f"{ctx.tmp}/run") && !exists(ctx, path))
+    var cmd = command(ctx, ["kwin_wayland", "--virtual", "--socket", "outer", "--width", "1440",
+            "--height", "900", "--no-lockscreen", "--no-global-shortcuts", "--no-kactivities"])
+    var parent = zeroed(process.Child)
+    expect_equal(process.start(ctx.mem, &cmd, &parent), 0)
+    let until = os_millis() + 5000
+    var result = zeroed(process.Exit)
+    while !exists(ctx, path) && os_millis() < until {
+        expect_equal(process.wait(&parent, 20, &result), 0)
+    }
+    var ok = false
+    if exists(ctx, path) {
+        set_env(ctx, "WAYLAND_DISPLAY", "outer")
+        var launch = command(ctx, [ctx.compiler, "run", "--offline", "examples/nested.jhp", "--", "--dma",
+                "vkcube", "--wsi", "wayland", "--width", "320", "--height", "200", "--c", "90"])
+        launch.timeout_ms = 15000
+        let status = process.run(ctx.mem, &launch)
+        ok = status.started && !status.timed_out && status.error == 0 && status.code == 0 && status.signal == 0
+    }
+    process.terminate(&parent, false)
+    if process.wait(&parent, 1000, &result) == 0 {
+        process.terminate(&parent, true)
+        process.wait(&parent, 1000, &result)
+    }
+    expect(ok)
+}

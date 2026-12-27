@@ -1,0 +1,63 @@
+import "../automation.jhp" as way
+import "../testing/fixture.jhp" { client, consumer, vulkan }
+import std.task { Context, read, set_env, unset_env }
+import std.testing { expect_equal, expect }
+
+// Compose alternating buffers and inspect shared attachments on a third device.
+pub fn test_scanout(ctx: *Context) {
+    unset_env(ctx, "JIHOOP_GUI_SHM")
+    let canvas = format(ctx.mem, f"{ctx.root}/../gui/canvas")
+    consumer(ctx, read(ctx, "tests/scanout.jhp"), canvas, ctx.opt, "")
+}
+
+fn sample(ctx: *Context, direct: bool) {
+    vulkan(ctx)
+    let gui = client(ctx)
+    unset_env(ctx, "JIHOOP_GUI_SHM")
+    var options = zeroed(way.Options)
+    options.vulkan = true
+    options.dma = !direct
+    options.zero_copy = direct
+    let d = way.open(ctx, 800, 512, options)
+    let app = way.launch(d, [gui])
+    let w = way.window(d, "", app)
+    let start = way.info(w)
+    expect(start.dma && start.direct == direct && start.snapshot != direct)
+    let resized = way.resize(w, 773, 491)
+    expect(resized.dma && resized.direct == direct && resized.snapshot != direct)
+    way.move(w, -5, 4)
+    let screen = way.output(d)
+    expect(way.info(w).snapshot != direct)
+    let pixels = way.pixels(w)
+    expect(way.info(w).snapshot && screen[..4] == "\0\0\0\xff")
+    for row in [0, 1, 225, 490] {
+        let src = (row * 773 + 5) * 4
+        let dst = (row + 4) * 800 * 4
+        expect_equal(screen[dst..dst + 3072], pixels[src..src + 3072])
+    }
+    if direct {
+        way.key(w, "Space")
+        let next = way.after(w, resized.frame)
+        expect(next.direct && !next.snapshot && way.output(d) != screen)
+        set_env(ctx, "JIHOOP_GUI_SHM", "1")
+        let other = way.launch(d, [gui])
+        let top = way.window(d, "", other)
+        let shm = way.info(top)
+        expect(!shm.dma && !shm.direct && shm.snapshot)
+        way.move(top, 680, 100)
+        let mixed = way.output(d)
+        let at = (100 * 800 + 680) * 4
+        expect(mixed[at..at + 480] == way.pixels(top)[..480] && !way.info(w).snapshot)
+        way.request_close(top)
+        expect_equal(way.wait(other), 0)
+    }
+    way.request_close(w)
+    expect_equal(way.wait(app), 0)
+    way.close(d)
+}
+
+// Composite clipped rows of a resized XR24 client without row padding.
+pub fn test_linear(ctx: *Context) { sample(ctx, false) }
+
+// Read direct windows on demand and mix an SHM surface into the next frame.
+pub fn test_direct(ctx: *Context) { sample(ctx, true) }

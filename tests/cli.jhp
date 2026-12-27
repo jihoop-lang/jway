@@ -1,0 +1,33 @@
+import "../testing/fixture.jhp" { server, exists, reject }
+import std.task { Context, output, read, capture }
+import std.testing { expect, expect_equal }
+import std.text { contains }
+
+// Report both package versions without starting a display.
+pub fn test_version(ctx: *Context) {
+    let result = output(ctx, [server(ctx), "--version"])
+    expect_equal(result.code, 0)
+    expect_equal(result.stdout, "jway 0.2.1\n")
+    expect_equal(result.stderr, "")
+    for path in ["project.jhp", "examples/vulkan/project.jhp"] {
+        expect(contains(read(ctx, path), "version: \"0.2.1\""))
+    }
+}
+
+// Show the socket and output arguments.
+pub fn test_help(ctx: *Context) {
+    expect(contains(capture(ctx, [server(ctx), "--help"]), "/private/wayland-socket"))
+}
+
+// Refuse an invalid size before listening.
+pub fn test_invalid(ctx: *Context) {
+    let path = format(ctx.mem, f"{ctx.tmp}/bad")
+    reject(ctx, [server(ctx), path, "0", "80"], 1, "invalid output")
+    expect(!exists(ctx, path))
+}
+
+// Refuse ordinary stdin as an input control channel.
+pub fn test_control(ctx: *Context) {
+    let path = format(ctx.mem, f"{ctx.tmp}/socket")
+    reject(ctx, [server(ctx), "--control", path, "80", "80"], 2, "private control socket")
+}

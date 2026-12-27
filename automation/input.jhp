@@ -1,0 +1,107 @@
+import "display.jhp" { Window, TIMEOUT, abort_display, call, request, required }
+import "window.jhp" { change, sync }
+import std.arena as mem
+import std.result { Result, Err }
+import std.string { append, view }
+import std.text { chars, split, contains }
+
+// A rejected preedit or loss of focus leaves the connection available
+// for the next transaction.
+pub fn try_text(w: *Window, commit: str, preedit: str, first: i64, last: i64) -> Result(str, str) {
+    if contains(commit, "\0") || contains(preedit, "\0") { return Err("invalid text transaction") }
+    let bytes = mem.buffer(w.display.ctx.mem)
+    append(bytes, commit)
+    mem.push(bytes, 0)
+    append(bytes, preedit)
+    request(w.display, "text", w.id, first, last, 0, str(view(bytes)), TIMEOUT, w.display.ctx.mem)
+}
+
+pub fn text(w: *Window, commit: str, preedit: str, first: i64, last: i64) {
+    required(w.display, try_text(w, commit, preedit, first, last));
+}
+
+pub fn raw_key(w: *Window, code: i64, down: bool) { change(w, "key", code, down as i64) }
+
+// US keyboard rows. Non-ASCII characters go through text-input-v3.
+struct Row { first: i64, keys: str, shifted: str }
+
+fn physical(ch: str, shift: bool) -> i64 {
+    if ch.len != 1 { return 0 }
+    let rows = [
+        Row { first: 2, keys: "1234567890-=", shifted: "!@#$%^&*()_+" },
+        Row { first: 16, keys: "qwertyuiop[]", shifted: "QWERTYUIOP{}" },
+        Row { first: 30, keys: "asdfghjkl;'", shifted: "ASDFGHJKL:\"" },
+        Row { first: 41, keys: "\x60", shifted: "~" },
+        Row { first: 43, keys: "\\", shifted: "|" },
+        Row { first: 44, keys: "zxcvbnm,./", shifted: "ZXCVBNM<>?" },
+        Row { first: 57, keys: " ", shifted: " " },
+    ]
+    for row in rows {
+        let keys = if shift { row.shifted } else { row.keys }
+        for i in 0..keys.len {
+            if ch[0] == keys[i] { return row.first + i }
+        }
+    }
+    0
+}
+
+fn code(w: *Window, name: str) -> i64 {
+    let names = ["Escape", "BackSpace", "Tab", "Return", "Ctrl", "Shift", "Alt", "Space",
+        "Home", "Up", "PageUp", "Left", "Right", "End", "Down", "PageDown", "Insert", "Delete", "Super"]
+    let codes = [1, 14, 15, 28, 29, 42, 56, 57, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 125]
+    for i, key in names {
+        if name == key { return codes[i] }
+    }
+    let n = physical(name, false)
+    if n == 0 { abort_display(w.display, format(w.display.ctx.mem, f"unknown key {name}")) }
+    n
+}
+
+pub fn key_down(w: *Window, name: str) { raw_key(w, code(w, name), true) }
+pub fn key_up(w: *Window, name: str) { raw_key(w, code(w, name), false) }
+pub fn key(w: *Window, shortcut: str) {
+    var keys = zeroed([8]u8)
+    var count = 0
+    for name in split(shortcut, "+") {
+        if count == keys.len { abort_display(w.display, "too many keys in shortcut") }
+        keys[count] = code(w, name) as u8
+        count += 1
+    }
+    call(w.display, "chord", w.id, 0, 0, str(keys[..count]));
+}
+
+pub fn type_text(w: *Window, value: str) {
+    for ch in chars(value) {
+        let plain = physical(ch, false)
+        let shifted = physical(ch, true)
+        if plain != 0 { call(w.display, "chord", w.id, 0, 0, str([plain as u8])); }
+        else if shifted != 0 { call(w.display, "chord", w.id, 0, 0, str([42u8, shifted as u8])); }
+        else if ch == "\n" { key(w, "Return") }
+        else if ch == "\t" { key(w, "Tab") }
+        else { text(w, ch, "", -1, -1) }
+    }
+}
+
+pub fn motion(w: *Window, x: i64, y: i64) { change(w, "motion", x, y) }
+pub fn button(w: *Window, name: str, down: bool) {
+    let code = if name == "left" { 0x110 } else if name == "right" { 0x111 }
+    else if name == "middle" { 0x112 } else { 0 }
+    if code == 0 { abort_display(w.display, "unknown pointer button") }
+    change(w, "button", code, down as i64)
+}
+pub fn click_button(w: *Window, name: str) { button(w, name, true); button(w, name, false) }
+pub fn click(w: *Window) { click_button(w, "left") }
+pub fn drag_button(w: *Window, x1: i64, y1: i64, x2: i64, y2: i64, name: str, steps: i64) {
+    if steps < 1 || steps > 256 { abort_display(w.display, "drag requires 1..256 steps") }
+    motion(w, x1, y1)
+    button(w, name, true)
+    sync(w)
+    for step in 1..steps + 1 {
+        motion(w, x1 + (x2 - x1) * step / steps, y1 + (y2 - y1) * step / steps)
+    }
+    button(w, name, false)
+}
+pub fn drag(w: *Window, x1: i64, y1: i64, x2: i64, y2: i64, steps: i64) {
+    drag_button(w, x1, y1, x2, y2, "left", steps)
+}
+pub fn scroll(w: *Window, dy: i64, dx: i64) { change(w, "scroll", dx, dy) }

@@ -7,7 +7,7 @@ Run Wayland apps on a private Linux display, send input and capture the result.
 
 ## Guides
 
-- [Script sessions](session.md) ![](@/jihoop/computer.svg) Start a client on an isolated socket and wait for its first frame.
+- [Private sessions](session.md) ![](@/jihoop/computer.svg) Start a client on an isolated socket and wait for its first frame.
 - [Embed the server](server.md) ![](@/jihoop/chip.svg) Own the event loop, track live windows and compose an output in Jihoop.
 - [Display protocols](protocols.md) ![](@/jihoop/board.svg) Compare shared memory with DMA-BUF and check client limits.
 
@@ -23,25 +23,25 @@ The example saves the entire display, including the margins. [Get started →](s
 
 ### Resize a window
 
-```jhps
-let app = way.launch(d, [args[0]])
-let w = way.window(d, app=app)
+```jihoop
+let app = way.launch(d, [ctx.args[0]])
+let w = way.window(d, "", app)
 let frame = way.resize(w, 773, 491)
-assert(frame.width == 773 && frame.height == 491)
+expect(frame.width == 773 && frame.height == 491)
 ```
 
-Pass the application path as the first argument to the session script. [Script sessions →](session.md)
+Pass the application path as the first argument to the session program. [Private sessions →](session.md)
 
 ### Drag the title bar
 
-```jhps
-way.drag(w, 30, 24, 126, 96, steps=8)
+```jihoop
+way.drag(w, 30, 24, 126, 96, 8)
 let moved = way.info(w)
-assert(moved.x == 96 && moved.y == 72)
-way.screenshot(d, args[1])
+expect(moved.x == 96 && moved.y == 72)
+way.screenshot(d, ctx.args[1])
 ```
 
-The example window starts at the origin. Inspect its position after the drag. [Script sessions →](session.md)
+The example window starts at the origin. Inspect its position after the drag. [Private sessions →](session.md)
 
 ## Resources
 

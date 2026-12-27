@@ -21,15 +21,14 @@ export JWAY_VULKAN="$PWD/bin/jway-vulkan"
 
 ## 소스에서 빌드하기
 
-jway 0.2.1과 gui 0.5.1 소스를 나란히 두세요. Vulkan 컴포지터 빌드에는 gui의
+최신 jway 소스와 gui 0.5.1 소스를 나란히 두세요. Vulkan 컴포지터 빌드에는 gui의
 [canvas](https://github.com/jihoop-lang/gui/tree/v0.5.1/canvas) 디렉터리만
 필요합니다. 글꼴, 위젯, 이미지 디코더나 별도 패키지를 받지 않아도 됩니다.
-작업 공간 루트에서 Jihoop 0.19.0로 빌드하세요.
+현재 Jihoop 컴파일러로 작업 공간 루트에서 빌드하세요.
 
 ```sh
-export PATH="$PWD/jbuild/out:$PWD/jihoop-script/out:$PWD/jihoop/out:$PATH"
-(cd jway/toolchain && jihoop fetch --local jihoop ../../jihoop)
-jbuild -C jway build vulkan
+export PATH="$PWD/jihoop/out:$PATH"
+jihoop -C jway build vulkan
 export JWAY_VULKAN="$PWD/jway/out/jway-vulkan"
 "$JWAY_VULKAN" --device
 ```
@@ -51,15 +50,15 @@ VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json "$JWAY_VULKAN" --dev
 
 ## Wayland 데스크톱 안에서 실행하기
 
-[실행 스크립트](../../examples/nested.jhps)는 전용 소켓을 만들고 부모
+[실행 예제](../../examples/nested.jhp)는 전용 소켓을 만들고 부모
 화면에 1280 × 800 창을 띄운 다음 첫 프레임이 그려지면 클라이언트를
 시작합니다. 아래 명령은 하나씩 실행하세요. 첫 번째 명령에는
 [빌드한 gui 예제](start.md)가 필요합니다. 두 번째 명령에는 Wayland를
 지원하는 Vulkan Tools와 DMA-BUF를 읽을 수 있는 GPU가 필요합니다.
 
 ```sh
-jihoop-script run --offline jway/examples/nested.jhps -- "$PWD/gui/out/hello"
-jihoop-script run --offline jway/examples/nested.jhps -- --zero-copy vkcube --wsi wayland
+jihoop run --offline jway/examples/nested.jhp -- "$PWD/gui/out/hello"
+jihoop run --offline jway/examples/nested.jhp -- --zero-copy vkcube --wsi wayland
 ```
 
 창을 클릭하면 앞으로 올라옵니다. gui 예제의 제목 표시줄을 끌면 창이
@@ -89,23 +88,23 @@ env -u WAYLAND_SOCKET WAYLAND_DISPLAY=/absolute/path/to/display gui/out/hello
 
 ## 헤드리스 화면 캡처하기
 
-[Script 세션](session.md)에 `vulkan=true`를 지정합니다.
+[전용 세션](session.md)에 `options.vulkan = true`를 지정합니다.
 `way.output`이나 `way.screenshot`이 새 프레임을 요청하면 컴포지터가
 합성합니다. 부모 화면 없이 실행할 수 있습니다.
 
 ```sh
-jihoop-script run --offline jway/examples/hello.jhps -- "$PWD/gui/out/hello" jway/out/vulkan.bmp --vulkan
+jihoop run --offline jway/examples/hello.jhp -- "$PWD/gui/out/hello" jway/out/vulkan.bmp --vulkan
 ```
 
 클라이언트의 버퍼 전달 방식과 컴포지터의 합성 방식은 따로 선택합니다.
 GPU와 소프트웨어 Vulkan에서 모두 공유 메모리를 쓸 수 있습니다.
-`dma=true`도 함께 지정하면 선형 XR24 및 AR24 [DMA-BUF](protocols.md)
+`options.dma = true`도 함께 지정하면 선형 XR24 및 AR24 [DMA-BUF](protocols.md)
 평면을 받습니다. EGL로 평면을 읽어 서버의 스냅샷에 복사한 다음
 Vulkan에 올리므로 이 경로에는 CPU 복사가 있습니다.
 
 ## DMA-BUF 직접 읽기
 
-`way.session(body, zero_copy=true)` 또는 `way.run_nested(argv, zero_copy=true)`로
+`options.zero_copy = true` 또는 `way.run_nested(ctx, argv, 1280, 800, options)`로
 `--zero-copy`를 켭니다. 컴포지터는 `wl_buffer`마다 선형 이미지를 한 번
 가져오고 다음 커밋에서 재사용합니다. 쓰기 작업에 걸린 암시적 펜스를
 기다린 다음 그리며, 그리기가 끝나야 버퍼를 클라이언트에 반환합니다.
@@ -126,12 +125,11 @@ DMA-BUF 창과 공유 메모리 창을 함께 표시할 수 있습니다.
 
 ## 직접 컴포지터 작성하기
 
-jway, gui와 나란히 만든 프로젝트의 `jihoop.jihoop`에 다음 의존성을
+jway, gui와 나란히 만든 프로젝트의 `project.jhp`에 다음 의존성을
 추가하세요. 경로는 매니페스트가 있는 디렉터리를 기준으로 합니다.
 
 ```text
-dep jway path "../jway"
-dep canvas path "../gui/canvas"
+pub fn dependencies() = [path("jway", "../jway"), path("canvas", "../gui/canvas")]
 ```
 
 다음 예제는 화면 없이 한 프레임을 그립니다. 클라이언트를 받으려면
@@ -176,13 +174,13 @@ fn main() -> i64 {
 [전체 예제](../../examples/vulkan/main.jhp)를 참고하세요.
 
 글자, 위젯과 이미지 로딩이 필요한 데스크톱에서는 의존성만
-`dep canvas path "../gui"`로 바꾸고 gui의 의존성을 받으세요. import와
+`path("canvas", "../gui")`로 바꾸고 gui의 의존성을 받으세요. import와
 그리기 루프는 그대로 쓸 수 있습니다. 다른 렌더러를 쓰려면 빌려온
 [장면](server.md)을 순회하거나 `gpu.Canvas`에 맞는 모듈을 넘기세요.
 
 ## 컴포지터 검증하기
 
-`jbuild -C jway test vulkan/scene vulkan/nested`로 독립 canvas 빌드와
+`jihoop -C jway test vulkan/scene vulkan/nested`로 독립 canvas 빌드와
 전용 화면에서 두 창이 겹칠 때의 동작을 확인합니다. `vulkan/desktop`은
 같은 코드를 전체 gui로 빌드하므로 gui의 의존성도 필요합니다. 이 세 검사는
 GPU와 lavapipe에서 모두 실행할 수 있습니다.
@@ -193,12 +191,12 @@ GPU와 lavapipe에서 모두 실행할 수 있습니다.
 `/usr/share/vulkan/icd.d` 밖에 있으면 `JWAY_LAVAPIPE`에 경로를 지정하세요.
 `kwin_wayland`와 `dbus-run-session`이 있으면 `vulkan_wsi/kwin`으로 가상
 부모 화면에서도 검증할 수 있습니다.
-`vulkan_wsi/direct`, `vulkan_wsi/direct-nested`, `vulkan_dma/direct`로 직접
+`vulkan_wsi/direct`, `vulkan_wsi/direct_nested`, `vulkan_dma/direct`로 직접
 가져오기를 확인하고 `vulkan_dma/scanout`으로 화면을 바꾸지 않고 내보낸
 프레임을 확인할 수 있습니다.
 
 서로 다른 장치 이름을 표시하는 GPU가 두 개인 Mesa 시스템에서는
-`jbuild -C jway test vulkan_peer/client vulkan_peer/compositor`로
+`jihoop -C jway test vulkan_peer/client vulkan_peer/compositor`로
 클라이언트와 컴포지터에 번갈아 `DRI_PRIME=1!`을 지정해 두 번째 GPU를
 선택합니다. 네 가지 창 크기에서 같은 버퍼의 합성 전후 픽셀을 비교합니다.
 GPU 사이의 내부 전송은 드라이버가 관리합니다.

@@ -1,0 +1,5 @@
+import "../testing/display.jhp" { display }
+import std.task { Context }
+
+// Present imported DMA-BUFs via a borrowed DRM descriptor without readback.
+pub fn test_window(ctx: *Context) { display(ctx, true) }

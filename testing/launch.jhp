@@ -1,0 +1,26 @@
+// Inspect the real environment passed to a client, then connect.
+import libjihoop.linux { os_close, os_pause }
+import libjihoop.socket { connect_local }
+import std.task { context, getenv }
+import std.env { get }
+import std.string { to_c }
+import std.testing { expect, expect_equal }
+
+fn main(argc: i64, argv: **u8) -> i64 {
+    let ctx = context(argc, argv)
+    let args = ctx.args
+    if args[0] == "--exit" { return 17 }
+    if args[0] == "--sleep" { os_pause(30000); return 0 }
+    let entries = argv + argc + 1
+    let dir = getenv(ctx, "XDG_RUNTIME_DIR")
+    let display = getenv(ctx, "WAYLAND_DISPLAY")
+    let socket = format(ctx.mem, f"{dir}/{display}")
+    expect_equal(socket, args[0])
+    expect(get(entries, "DISPLAY") == null && get(entries, "WAYLAND_SOCKET") == null)
+    if args.len == 1 { expect(get(entries, "JIHOOP_GUI_BACKEND") == null) }
+    else { expect_equal(getenv(ctx, "JIHOOP_GUI_BACKEND"), args[1]) }
+    let fd = connect_local(to_c(ctx.mem, socket), socket.len)
+    expect(fd >= 0)
+    os_close(fd)
+    0
+}

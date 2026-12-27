@@ -1,0 +1,9 @@
+import std.package *
+
+pub fn project() = Package {
+    name: "jway",
+    version: "0.2.1",
+    entry: "examples/headless.jhp",
+}
+
+pub fn resources() = [file("LICENSE", "LICENSE")]

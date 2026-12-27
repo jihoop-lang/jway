@@ -8,14 +8,14 @@
 
 ## DMA-BUF 지원
 
-`way.session(body, zero_copy=true)`로 선형 XR24와 알파를 미리 곱한 AR24
+`options.zero_copy = true`로 선형 XR24와 알파를 미리 곱한 AR24
 평면을 [Vulkan](vulkan.md)에서 직접 읽습니다. 컴포지터는 linux-dmabuf v3와
 수정자 0을 알립니다. 클라이언트가 전달 방식을 선택하며 공유 메모리도 쓸 수
 있습니다. 버퍼를 비동기로 생성해야 가져오기 실패를 통지받고 재시도할 수
 있습니다. 즉시 생성 요청이 잘못되면 해당 클라이언트의 연결이 종료됩니다.
 
-선형 XR24 또는 AR24 DMA-BUF 단일 평면을 받으려면 `jbuild -C jway build egl`로 빌드하고
-`way.session(body, dma=true)`를 쓰세요. `JWAY_EGL` 또는 `$JWAY-egl`을
+선형 XR24 또는 AR24 DMA-BUF 단일 평면을 받으려면 `jihoop -C jway build egl`로 빌드하고
+`options.dma = true`를 쓰세요. `JWAY_EGL` 또는 `$JWAY-egl`을
 `--dma`와 함께 실행합니다. 화면 없는 EGL, GLES 2와 호환 GPU가 필요합니다.
 내장 서버에는 클라이언트가 연결하기 전에 [가져오기 구현](../../output/mod.jhp)을
 등록할 수 있습니다. 서버를 닫을 때까지 해당 컨텍스트를 유지하세요.
@@ -37,10 +37,10 @@ AR24에는 `server.direct_argb_importer`를 등록하세요. 같은 형식의 �
 ## 클라이언트 확인
 
 ```sh
-jbuild -C jway test --groups
-jbuild -C jway test --show protocol/drag
-jbuild -C jway test protocol/pixels protocol/isolation protocol/scale
-jbuild -C jway test control/stream control/isolation package/library
-jbuild -C gui test headless/shm
-jbuild -C jterm test headless/mouse wayland/composition wayland/resize
+jihoop -C jway test --groups
+jihoop -C jway test --show protocol/drag
+jihoop -C jway test protocol/pixels protocol/isolation protocol/scale
+jihoop -C jway test control/stream control/isolation package/library
+jihoop -C gui test headless/shm
+jihoop -C jterm test headless/mouse wayland/composition wayland/resize
 ```

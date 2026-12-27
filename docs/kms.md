@@ -117,18 +117,18 @@ reconfiguration and multi-monitor layout are outside this example.
 
 ## Verify in a guest
 
-Run `jbuild -C jway test kms/lifecycle kms/layout kms/linux vulkan/kms-cli`
+Run `jihoop -C jway test kms/lifecycle kms/layout kms/linux vulkan/kms_cli`
 without a display. On a Vulkan driver with import and export support,
-`jbuild -C jway test vulkan_dma/scanout` transfers ten frames through a
+`jihoop -C jway test vulkan_dma/scanout` transfers ten frames through a
 Wayland socket to a second Vulkan device and checks them on a third device.
 
 The following optional tests **perform modesets**. Run them only in an
 isolated guest on a dedicated virtual card. They check the driver before
-proceeding. The two window tests use Bash to pass a DRM descriptor. The
+proceeding. The two window tests pass a DRM descriptor through standard input. The
 last test needs Vulkan DMA-BUF import and scanout support.
 
 ```sh
 export JWAY_KMS_VIRTUAL=/dev/dri/card0
-jbuild -C jway test kms_virtual/flips kms_virtual/lease kms_display/window
-jbuild -C jway test kms_dmabuf/window
+jihoop -C jway test kms_virtual/flips kms_virtual/lease kms_display/window
+jihoop -C jway test kms_dmabuf/window
 ```

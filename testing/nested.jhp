@@ -1,0 +1,80 @@
+// Only the nested compositor connects to the outer display. Its two clients
+// share another socket under the test case's private temporary directory.
+import "../automation.jhp" as way
+import "fixture.jhp" { exists }
+import std.env { with_value }
+import std.process
+import std.string { to_c }
+import std.task { command, Context }
+import std.testing { expect, expect_equal }
+
+fn pixel(image: str, x: i64, y: i64) -> str {
+    let i = (y * 960 + x) * 4
+    image[i..i + 4]
+}
+
+pub fn black(image: str) -> bool {
+    for i in 0..image.len / 4 {
+        if image[i * 4..i * 4 + 4] != "\0\0\0\xff" { return false }
+    }
+    image.len > 0 && image.len % 4 == 0
+}
+
+fn client(d: *way.Display, gui: str, inner: str) -> process.Child {
+    var cmd = command(d.ctx, [gui])
+    cmd.env = with_value(d.ctx.mem, way.environment(d, cmd.env), "WAYLAND_DISPLAY", to_c(d.ctx.mem, inner))
+    var child = zeroed(process.Child)
+    expect_equal(process.start(d.ctx.mem, &cmd, &child), 0)
+    child
+}
+
+fn finished(child: *process.Child) {
+    var result = zeroed(process.Exit)
+    expect_equal(process.wait(child, 5000, &result), 1)
+    expect(result.code == 0 && result.signal == 0)
+}
+
+pub fn nested(ctx: *Context, vk: str, gui: str) {
+    let d = way.session(ctx, 1280, 960)
+    let inner = format(ctx.mem, f"{ctx.tmp}/inner")
+    let compositor = way.launch(d, [vk, "--nested", inner, "960", "640"])
+    let w = way.window(d, "jway Vulkan", compositor)
+    let blank: str = "\0\0\0\xff"
+    let initial = way.pixels(w)
+    expect(initial.len == 960 * 640 * 4 && black(initial))
+    var first = client(d, gui, inner)
+    let dark = way.wait_pixels(w, fn img => pixel(img, 10, 10) != blank)
+    way.key(w, "Space")
+    let light = way.wait_pixels(w, fn img => pixel(img, 10, 10) != pixel(dark, 10, 10))
+    var second = client(d, gui, inner)
+    // Expose the first window by clicking its left edge. Escape closes it alone.
+    way.wait_pixels(w, fn img => pixel(img, 58, 50) == pixel(dark, 10, 10) && pixel(img, 900, 100) != blank)
+    way.motion(w, 10, 150)
+    way.click(w)
+    way.wait_pixels(w, fn img => pixel(img, 58, 50) == pixel(light, 58, 50))
+    way.key(w, "Escape")
+    finished(&first)
+    way.wait_pixels(w, fn img => pixel(img, 10, 10) == blank && pixel(img, 58, 50) == pixel(dark, 10, 10))
+    // A second button click must not cancel an active left-button move.
+    way.motion(w, 78, 64)
+    way.button(w, "left", true)
+    way.key(w, "Space")
+    way.wait_pixels(w, fn img => pixel(img, 58, 50) == pixel(light, 10, 10))
+    way.click_button(w, "right")
+    way.motion(w, 158, 124)
+    way.button(w, "left", false)
+    way.wait_pixels(w, fn img => pixel(img, 58, 50) == blank && pixel(img, 138, 110) == pixel(light, 10, 10))
+    way.blur(w)
+    way.focus(w)
+    way.key(w, "Space")
+    way.wait_pixels(w, fn img => pixel(img, 138, 110) == pixel(dark, 10, 10))
+    way.resize(w, 611, 391)
+    let cropped = way.pixels(w)
+    expect(cropped.len == 611 * 391 * 4 && cropped[cropped.len - 4..] != blank)
+    way.key(w, "Escape")
+    finished(&second)
+    way.wait_pixels(w, fn img => img.len == 611 * 391 * 4 && black(img))
+    way.request_close(w)
+    expect(way.wait(compositor) == 0 && !exists(ctx, inner))
+    way.close(d)
+}

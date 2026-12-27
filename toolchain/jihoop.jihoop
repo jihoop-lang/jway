@@ -1,2 +1,0 @@
-// Jihoop 0.19.0. This build-time pin stays outside the server package.
-dep jihoop git "https://github.com/jihoop-lang/jihoop.git" rev "f1218168fa66f16bfad0f51919e2744f6dc16a45"

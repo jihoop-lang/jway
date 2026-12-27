@@ -1,0 +1,15 @@
+// Only this example connects to the user's parent Wayland window.
+import "../automation.jhp" as way
+import std.task { context }
+import std.testing { fail }
+
+fn main(argc: i64, argv: **u8) -> i64 {
+    let ctx = context(argc, argv)
+    let args = ctx.args
+    var options = zeroed(way.Options)
+    options.dma = args.len > 0 && args[0] == "--dma"
+    options.zero_copy = args.len > 0 && args[0] == "--zero-copy"
+    let offset = if options.dma || options.zero_copy { 1 } else { 0 }
+    if args.len == offset { fail("expected [--dma|--zero-copy] CLIENT [ARG ...]") }
+    way.run_nested(ctx, args[offset..], 1280, 800, options)
+}

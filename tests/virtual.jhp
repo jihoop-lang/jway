@@ -1,0 +1,16 @@
+import "../testing/fixture.jhp" { kms_check }
+import std.task { Context, capture }
+import std.testing { expect }
+import std.text { contains }
+
+// Flip both framebuffer paths and restore the previous CRTC on a virtual card.
+pub fn test_flips(ctx: *Context) {
+    ctx.timeout_ms = 20000
+    expect(contains(capture(ctx, [kms_check(ctx), "--virtual"]), "KMS restored the prior CRTC and framebuffer"))
+}
+
+// Present via a borrowed lease and detect revocation before the next frame.
+pub fn test_lease(ctx: *Context) {
+    ctx.timeout_ms = 20000
+    expect(contains(capture(ctx, [kms_check(ctx), "--lease"]), "KMS lease and revocation passed"))
+}

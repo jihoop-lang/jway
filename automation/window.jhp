@@ -1,0 +1,120 @@
+import "display.jhp" { App, Display, Info, Window, TIMEOUT, abort_display, call, poll, request, required }
+import libjihoop.linux as os
+import std.arena as mem
+import std.result { Result, Ok, Err }
+import std.slice { clone }
+import std.string { append, view }
+import std.task { replace_file }
+import std.text { contains }
+
+// PID matching avoids selecting another client's window with the same title.
+pub fn try_window(d: *Display, title: str, app: *App, timeout: i64) -> Result(*Window, str) {
+    if contains(title, "\0") { return Err("invalid window title") }
+    if app != null && app.display != d { return Err("client belongs to another display") }
+    let pid = if app == null { 0 } else { app.pid }
+    match request(d, "find", 0, pid, 0, 0, title, timeout, d.ctx.mem) {
+        Err(message) => {
+            if app != null && poll(app, 0) {
+                return Err(format(d.ctx.mem, f"client {pid} exited with status {app.status} before mapping {title}"))
+            }
+            Err(message)
+        }
+        Ok(bytes) => {
+            if bytes.len != 4 { return Err("invalid jway window id") }
+            let w = mem.alloc_one(Window, d.ctx.mem)
+            w.id = *(clone(u8, d.ctx.mem, bytes).data as *i32) as i64
+            w.app = app
+            w.display = d
+            Ok(w)
+        }
+    }
+}
+
+pub fn window(d: *Display, title: str, app: *App) -> *Window {
+    match try_window(d, title, app, 5000) {
+        Ok(w) => w
+        Err(message) => { abort_display(d, message); null }
+    }
+}
+
+pub fn inspect(w: *Window, frame: i64, width: i64, height: i64, timeout: i64) -> Info {
+    let d = w.display
+    let packet = required(d, request(d, "info", w.id, frame, width, height, "", timeout, d.ctx.mem))
+    if packet.len < 80 { abort_display(d, "incomplete window data") }
+    let f = clone(u8, d.ctx.mem, packet).data as *i64
+    Info {
+        width: f[0], height: f[1], x: f[2], y: f[3], frame: f[4], pid: f[5],
+        dma: f[6] != 0, focused: f[7] != 0, fullscreen: f[8] != 0, scale: f[9],
+        direct: packet.len >= 88 && f[10] != 0, snapshot: packet.len < 96 || f[11] != 0,
+    }
+}
+
+pub fn info(w: *Window) -> Info { inspect(w, 0, 0, 0, TIMEOUT) }
+pub fn after(w: *Window, frame: i64) -> Info { inspect(w, frame, 0, 0, TIMEOUT) }
+pub fn title(w: *Window) -> str { call(w.display, "title", w.id, 0, 0, "") }
+pub fn sync_for(w: *Window, timeout: i64) {
+    let d = w.display
+    required(d, request(d, "sync", w.id, 0, 0, 0, "", timeout, d.ctx.mem));
+}
+pub fn sync(w: *Window) { sync_for(w, TIMEOUT) }
+
+pub fn change(w: *Window, name: str, x: i64, y: i64) { call(w.display, name, w.id, x, y, ""); }
+pub fn focus(w: *Window) { change(w, "focus", 0, 0) }
+pub fn blur(w: *Window) { change(w, "blur", 0, 0) }
+pub fn move(w: *Window, x: i64, y: i64) { change(w, "move", x, y) }
+pub fn resize(w: *Window, width: i64, height: i64) -> Info {
+    change(w, "resize", width, height)
+    inspect(w, 0, width, height, TIMEOUT)
+}
+pub fn fullscreen(w: *Window, enabled: bool) { change(w, "fullscreen", enabled as i64, 0) }
+pub fn request_close(w: *Window) { change(w, "close", 0, 0) }
+
+pub fn pixels(w: *Window) -> str { call(w.display, "pixels", w.id, 0, 0, "") }
+pub fn output(d: *Display) -> str { call(d, "output", 0, 0, 0, "") }
+
+// A pong only means the client dispatched the ping. Wait for a matching
+// commit and keep only the matching snapshot in the caller's arena.
+pub fn wait_pixels_after(w: *Window, frame: i64, timeout: i64, comptime matches: fn(str) -> bool) -> str {
+    let d = w.display
+    let deadline = os.os_millis() + timeout
+    var last = frame
+    while true {
+        let left = deadline - os.os_millis()
+        if left < 0 { abort_display(d, format(d.ctx.mem, f"pixel deadline expired after frame {last}")) }
+        last = inspect(w, last, 0, 0, left).frame
+        let scratch = mem.arena()
+        let image = required(d, request(d, "pixels", w.id, 0, 0, 0, "", TIMEOUT, scratch))
+        if matches(image) {
+            let saved = clone(u8, d.ctx.mem, image)
+            mem.release(scratch)
+            return str(saved)
+        }
+        mem.release(scratch)
+    }
+    ""
+}
+
+pub fn wait_pixels(w: *Window, comptime matches: fn(str) -> bool) -> str {
+    wait_pixels_after(w, 0, TIMEOUT, matches)
+}
+
+pub fn screenshot(d: *Display, path: str) {
+    let frame = output(d)
+    if frame.len != d.width * d.height * 4 { abort_display(d, "invalid output frame length") }
+    let bmp = mem.buffer(d.ctx.mem)
+    mem.reserve(bmp, 54 + frame.len)
+    append(bmp, "BM")
+    for word in [54 + frame.len, 0, 54, 40, d.width, -d.height, 0x00200001, 0, frame.len, 0, 0, 0, 0] {
+        var value = word as i32
+        mem.append(bmp, (&value) as *u8, 4)
+    }
+    append(bmp, frame)
+    replace_file(d.ctx, path, str(view(bmp)))
+}
+
+pub fn clipboard_set(d: *Display, value: str) { call(d, "set", 0, 0, 0, value); }
+pub fn try_clipboard_get(d: *Display, timeout: i64) -> Result(str, str) {
+    request(d, "get", 0, 0, 0, 0, "", timeout, d.ctx.mem)
+}
+pub fn clipboard_get(d: *Display) -> str { required(d, try_clipboard_get(d, TIMEOUT)) }
+pub fn clipboard_clear(d: *Display) { call(d, "clear", 0, 0, 0, ""); }

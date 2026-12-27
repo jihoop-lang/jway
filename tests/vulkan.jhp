@@ -5,7 +5,7 @@ import canvas as ui
 import libjihoop.socket
 import libjihoop.linux *
 import std.bytes { length, copy_bytes, equal_bytes }
-include "@jway/testing/client.jhp"
+import "@jway/testing/client.jhp" *
 
 module vk = gpu.Vulkan(ui)
 
@@ -17,7 +17,7 @@ fn compare(s: *way.Server, w: *ui.Window, cache: *gpu.Cache(ui.Window, ui.Image)
     pixels != null && equal_bytes(pixels, (&cpu) as *u8, 140)
 }
 
-pub fn scene() -> i64 {
+fn main() -> i64 {
     var s = zeroed(way.Server)
     var w = zeroed(ui.Window)
     var cache = zeroed(gpu.Cache(ui.Window, ui.Image))

@@ -1,10 +1,11 @@
+import "../testing/diagnostics.jhp" { expect_diagnostic }
 // A GPU-free importer that records every read and verifies the descriptor
 // and plane address are still valid when the server retires the image.
 import "../mod.jhp" as way
 import libjihoop.socket
 import libjihoop.linux *
 import std.bytes { length, copy_bytes }
-include "../testing/client.jhp"
+import "../testing/client.jhp" *
 
 struct State {
     attempts: i64, reads: i64, releases: i64, fd: i64
@@ -52,7 +53,8 @@ fn start(s: *way.Server, source: *way.Importer, format: i64) -> i64 {
 
 fn quiet(fd: i64) -> bool { os_wait_fd(fd, POLLIN, 0) == 0 }
 
-pub fn lazy() -> i64 {
+// Map and arrange a direct plane without a CPU snapshot, then cache an explicit read.
+pub fn test_lazy() -> i64 {
     var s = zeroed(way.Server)
     var state = zeroed(State)
     var source = importer(&state)
@@ -90,7 +92,8 @@ pub fn lazy() -> i64 {
     0
 }
 
-pub fn release() -> i64 {
+// Release each direct buffer only after replacement or unmap, including reattachment.
+pub fn test_release() -> i64 {
     var s = zeroed(way.Server)
     var state = zeroed(State)
     var source = importer(&state)
@@ -118,7 +121,8 @@ pub fn release() -> i64 {
     0
 }
 
-pub fn reuse() -> i64 {
+// Retain destroyed pending and current planes across wl_buffer id reuse and disconnect.
+pub fn test_reuse() -> i64 {
     var s = zeroed(way.Server)
     var state = zeroed(State)
     var source = importer(&state)
@@ -149,7 +153,8 @@ pub fn reuse() -> i64 {
     0
 }
 
-pub fn shared() -> i64 {
+// Keep a shared AR24 plane busy until its last window unmaps.
+pub fn test_shared() -> i64 {
     var s = zeroed(way.Server)
     var state = zeroed(State)
     var source = importer(&state)
@@ -173,7 +178,8 @@ pub fn shared() -> i64 {
     0
 }
 
-pub fn fallback() -> i64 {
+// Recover from a failed import with SHM and retire a direct plane on a later SHM commit.
+pub fn test_fallback() -> i64 {
     var s = zeroed(way.Server)
     var state = zeroed(State)
     var other = zeroed(State)
@@ -202,7 +208,10 @@ pub fn fallback() -> i64 {
     0
 }
 
-pub fn fence() -> i64 {
+// Reject a hung or failed producer on buffer reuse and preserve the other client.
+pub fn test_fence() { expect_diagnostic("opcode 6", fence) }
+
+fn fence() -> i64 {
     var s = zeroed(way.Server)
     var state = zeroed(State)
     var source = importer(&state)

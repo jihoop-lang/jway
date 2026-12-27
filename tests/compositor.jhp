@@ -1,0 +1,175 @@
+import "../automation.jhp" as way
+import "../testing/fixture.jhp" as fixture
+import "../testing/nested.jhp" { black, nested }
+import libjihoop.linux { os_symlink }
+import std.result { Ok, Err }
+import std.string { to_c }
+import std.testing { expect, expect_equal, fail }
+import std.text { contains, replace, trim }
+import std.build { Context, capture, executable, jihoop, output, read, run, set_env, write }
+
+fn rejected(ctx: *Context, options: way.Options, diagnostic: str) {
+    match way.try_open(ctx, 48, 32, options) {
+        Ok(d) => { way.close(d); fail("unexpected compositor startup") }
+        Err(message) => expect(contains(message, diagnostic))
+    }
+}
+
+// Select a Vulkan device, inspect an odd-sized output and reject CPU fallback.
+pub fn test_output(ctx: *Context) {
+    let vk = fixture.vulkan(ctx)
+    ctx.timeout_ms = 10000
+    expect(contains(capture(ctx, [vk, "--help"]), "--device"))
+    expect(trim(capture(ctx, [vk, "--device"])).len > 0)
+    var options = zeroed(way.Options)
+    options.vulkan = true
+    let d = way.open(ctx, 7, 3, options)
+    let name = way.renderer(d)
+    expect(name.len > 0 && name != "cpu")
+    let pixels = way.output(d)
+    expect(pixels.len == 84 && black(pixels))
+    way.close(d)
+    options.executable = fixture.server(ctx)
+    rejected(ctx, options, "requires jway-vulkan")
+}
+
+// Reject invalid cards, leases and conflicting input modes before listening.
+pub fn test_kms_cli(ctx: *Context) {
+    let vk = fixture.vulkan(ctx)
+    let path = format(ctx.mem, f"{ctx.tmp}/socket")
+    expect(contains(capture(ctx, [vk, "--help"]), "--kms-fd"))
+    fixture.reject(ctx, [vk, "--device", "/dev/null"], 1, "cannot identify DRM node")
+    fixture.reject(ctx, [vk, "--device", "a", "b"], 2, "Usage:")
+    fixture.reject(ctx, [vk, "--outputs", "/dev/null"], 1, "cannot query KMS resources")
+    fixture.reject(ctx, [vk, "--outputs-fd", "invalid"], 2, "Usage:")
+    fixture.reject(ctx, [vk, "--outputs-fd", "2147483647"], 1, "cannot open DRM card or duplicate its descriptor")
+    fixture.reject(ctx, [vk, "--kms", "/dev/null", "0", path], 1, "DRM master")
+    fixture.reject(ctx, [vk, "--kms-fd", "9999999999", "0", path], 2, "Usage:")
+    fixture.reject(ctx, [vk, "--kms", "/dev/null", "1", path, "--input", "event0"], 2, "Usage:")
+    fixture.reject(ctx, [vk, "--kms", "/dev/null", "0", path, "--dma", "--zero-copy"], 2, "Usage:")
+    expect(!fixture.exists(ctx, path))
+    var options = zeroed(way.Options)
+    options.dma = true
+    options.zero_copy = true
+    rejected(ctx, options, "either EGL import or Vulkan zero-copy")
+}
+
+// Stage the standalone Vulkan compositor and its license with the expected version.
+pub fn test_stage(ctx: *Context) {
+    let dest = format(ctx.mem, f"{ctx.tmp}/vulkan")
+    jihoop(ctx, ["-C", "examples/vulkan", "stage", "--offline", "--dest", dest])
+    let result = output(ctx, [format(ctx.mem, f"{dest}/bin/jway-vulkan"), "--version"])
+    expect_equal(result.code, 0)
+    expect_equal(result.stdout, "jway 0.2.1\n")
+    expect_equal(result.stderr, "")
+    expect_equal(read(ctx, format(ctx.mem, f"{dest}/LICENSE")), read(ctx, "LICENSE"))
+    let project = read(ctx, "examples/vulkan/project.jhp")
+    expect(contains(project, "name: \"jway-vulkan\"") && contains(project, "version: \"0.2.1\""))
+}
+
+// Inspect the canvas compositor on both Linux architectures without a display.
+pub fn test_linux(ctx: *Context) { fixture.linux(ctx, "examples/vulkan/main.jhp", true) }
+
+// Build the standalone adapter and inspect scaled, translucent windows across slot reuse.
+pub fn test_scene(ctx: *Context) {
+    let canvas = format(ctx.mem, f"{ctx.tmp}/standalone")
+    run(ctx, ["cp", "-R", "../gui/canvas", canvas])
+    fixture.consumer(ctx, read(ctx, "tests/vulkan.jhp"), canvas, ctx.opt, "")
+}
+
+// Execute the matching compositor program from both language editions.
+pub fn test_manual(ctx: *Context) {
+    ctx.timeout_ms = 15000
+    let source = fixture.manual(ctx, "docs/vulkan.md", "docs/ko/vulkan.md")
+    fixture.consumer(ctx, source, format(ctx.mem, f"{ctx.root}/../gui/canvas"), "-O3", "")
+}
+
+// Use the same compositor source with the full gui and its locked dependencies.
+pub fn test_desktop(ctx: *Context) {
+    let gui = format(ctx.mem, f"{ctx.root}/../gui")
+    let shared = to_c(ctx.mem, format(ctx.mem, f"{gui}/.jihoop"))
+    let local = to_c(ctx.mem, format(ctx.mem, f"{ctx.tmp}/.jihoop"))
+    expect_equal(os_symlink(shared, local), 0)
+    let pins = replace(ctx.mem, read(ctx, "../gui/jihoop.lock"), "pin \"", "pin \"canvas/")
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/jihoop.lock"), pins)
+    fixture.consumer(ctx, read(ctx, "tests/vulkan.jhp"), gui, "-O3", "")
+}
+
+// Remove the listener on Vulkan startup failure and keep the static server usable.
+pub fn test_unavailable(ctx: *Context) {
+    let vk = fixture.vulkan(ctx)
+    fixture.server(ctx)
+    let path = format(ctx.mem, f"{ctx.tmp}/display")
+    let driver = format(ctx.mem, f"{ctx.tmp}/missing.json")
+    set_env(ctx, "VK_DRIVER_FILES", driver)
+    set_env(ctx, "VK_ICD_FILENAMES", driver)
+    ctx.timeout_ms = 10000
+    fixture.reject(ctx, [vk, "--device"], 1, "cannot open Vulkan output")
+    fixture.reject(ctx, [vk, path, "48", "32"], 1, "cannot open Vulkan output")
+    expect(!fixture.exists(ctx, path))
+    var options = zeroed(way.Options)
+    options.vulkan = true
+    rejected(ctx, options, "cannot open Vulkan output")
+    let d = way.session(ctx, 1, 1)
+    expect(way.renderer(d) == "cpu" && way.output(d) == "\0\0\0\xff")
+    way.close(d)
+}
+
+// Report an invalid size or missing parent before spawning a nested client.
+pub fn test_launch_error(ctx: *Context) {
+    fixture.vulkan(ctx)
+    set_env(ctx, "XDG_RUNTIME_DIR", ctx.tmp)
+    set_env(ctx, "WAYLAND_DISPLAY", "missing")
+    for width in [0, 640] {
+        let expected: str = if width == 0 { "invalid output" } else { "cannot open parent Wayland window" }
+        match way.try_run_nested(ctx, ["no-such-client"], width, 800, zeroed(way.Options)) {
+            Ok(_) => fail("unexpected nested startup")
+            Err(message) => expect(contains(message, expected))
+        }
+    }
+}
+
+// Compare CPU and Vulkan output byte for byte after a real resize and drag.
+pub fn test_hello(ctx: *Context) {
+    fixture.server(ctx)
+    fixture.vulkan(ctx)
+    let gui = fixture.client(ctx)
+    let cpu = format(ctx.mem, f"{ctx.tmp}/cpu.bmp")
+    let vk = format(ctx.mem, f"{ctx.tmp}/vk.bmp")
+    ctx.timeout_ms = 25000
+    jihoop(ctx, ["run", "--offline", "examples/hello.jhp", "--", gui, cpu])
+    let log = capture(ctx, [ctx.compiler, "run", "--offline", "examples/hello.jhp", "--", gui, vk, "--vulkan"])
+    expect(contains(log, "Vulkan: "))
+    expect_equal(read(ctx, cpu), read(ctx, vk))
+}
+
+// Route host input to overlapping clients and repaint after a resize and disconnect.
+pub fn test_nested(ctx: *Context) {
+    fixture.server(ctx)
+    nested(ctx, fixture.vulkan(ctx), fixture.client(ctx))
+}
+
+// Start a client on the first nested frame and clean up on either close.
+pub fn test_launch(ctx: *Context) {
+    fixture.server(ctx)
+    let vk = fixture.vulkan(ctx)
+    let gui = fixture.client(ctx)
+    let path = format(ctx.mem, f"{ctx.tmp}/display")
+    fixture.reject(ctx, [vk, "--supervised", path, "400", "300"], 2, "private control socket")
+    for host in [false, true] {
+        let d = way.session(ctx, 1280, 960)
+        let launcher = way.launch(d, [ctx.compiler, "run", "--offline", "examples/nested.jhp", "--", gui])
+        let w = way.window(d, "jway Vulkan", null)
+        let at = (10 * 1280 + 10) * 4
+        way.wait_pixels(w, fn img => img[at..at + 4] != "\0\0\0\xff")
+        if host { way.request_close(w) } else { way.key(w, "Escape") }
+        expect_equal(way.wait(launcher), 0)
+        way.close(d)
+    }
+    let probe = format(ctx.mem, f"{ctx.tmp}/probe")
+    executable(ctx, "testing/launch.jhp", probe)
+    let d = way.session(ctx, 1280, 960)
+    let app = way.launch(d, [ctx.compiler, "run", "--offline", "examples/nested.jhp", "--", probe, "--exit"])
+    expect_equal(way.wait(app), 17)
+    way.close(d)
+}

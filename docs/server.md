@@ -1,6 +1,7 @@
 # Embed the Wayland server
 
-Use `import jway as way` in Jihoop. Start with a zeroed `way.Server` and
+Add the library with `jihoop add jway` and use `import jway as way` in
+Jihoop. Start with a zeroed `way.Server` and
 call `way.open(&server, path, width, height)`. Use an absolute, unused path
 in a private directory. For an embedded connection, pass `null` and use
 `way.attach(&server, fd)`. A successful attach transfers ownership of the

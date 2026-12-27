@@ -1,11 +1,13 @@
+import "../testing/diagnostics.jhp" { expect_diagnostic }
 import "../mod.jhp" as way
 import libjihoop.socket
 import libjihoop.linux *
 import std.bytes { length, copy_bytes }
 
-include "../testing/client.jhp"
+import "../testing/client.jhp" *
 
-pub fn pixels() -> i64 {
+// Acknowledge configure, read padded rows, release the buffer and preserve pixels after truncation.
+pub fn test_pixels() -> i64 {
     var s = zeroed(way.Server)
     if !way.open(&s, null, 3, 3) { return 1 }
     let fd = connect(&s)
@@ -35,7 +37,10 @@ pub fn pixels() -> i64 {
     0
 }
 
-pub fn isolation() -> i64 {
+// Handle a split header and a bad serial without stalling or dropping a second client.
+pub fn test_isolation() { expect_diagnostic("opcode 4", isolation) }
+
+fn isolation() -> i64 {
     var s = zeroed(way.Server)
     if !way.open(&s, null, 32, 32) { return 1 }
     let good = connect(&s)
@@ -59,7 +64,10 @@ pub fn isolation() -> i64 {
     0
 }
 
-pub fn bounds() -> i64 {
+// Reject an undersized pool and a file truncated before commit.
+pub fn test_bounds() { expect_diagnostic("opcode 6", bounds) }
+
+fn bounds() -> i64 {
     var s = zeroed(way.Server)
     if way.open(&s, "relative", 1, 1) || way.open(&s, null, 0, 1) || way.open(&s, null, 1, 8193) { return 1 }
     if !way.open(&s, null, 32, 32) || way.open(&s, null, 32, 32) { return 2 }
@@ -82,7 +90,8 @@ fn stroke(fd: i64, code: i64, down: bool) -> bool {
         body[4] as i64 == code && body[5] as i64 == down as i64
 }
 
-pub fn chord() -> i64 {
+// Send modifiers and release a shortcut in reverse order without changing held keys on rejection.
+pub fn test_chord() -> i64 {
     var s = zeroed(way.Server)
     if !way.open(&s, null, 2, 2) { return 1 }
     let file = backing(5)
@@ -103,7 +112,8 @@ pub fn chord() -> i64 {
     0
 }
 
-pub fn drag() -> i64 {
+// Honor a move only for the active pointer press and end the grab on release.
+pub fn test_drag() -> i64 {
     var s = zeroed(way.Server)
     if !way.open(&s, null, 320, 200) { return 1 }
     let file = backing(5)
@@ -128,7 +138,10 @@ pub fn drag() -> i64 {
     0
 }
 
-pub fn scale() -> i64 {
+// Apply the buffer scale on commit and reject fractional surface sizes.
+pub fn test_scale() { expect_diagnostic("opcode 6", scale) }
+
+fn scale() -> i64 {
     var s = zeroed(way.Server)
     if !way.open(&s, null, 2, 2) { return 1 }
     let file = backing(5)
@@ -149,7 +162,8 @@ pub fn scale() -> i64 {
     0
 }
 
-pub fn scene() -> i64 {
+// Composite overlapping clients and raise a focused window.
+pub fn test_scene() -> i64 {
     var s = zeroed(way.Server)
     if !way.open(&s, null, 2, 2) { return 1 }
     s.auto_focus = false
@@ -173,7 +187,8 @@ pub fn scene() -> i64 {
     0
 }
 
-pub fn layers() -> i64 {
+// Expose visible snapshots in paint order and hit test clipped and fullscreen windows.
+pub fn test_layers() -> i64 {
     var s = zeroed(way.Server)
     var view = zeroed(way.Scene)
     if way.scene(&s, &view) || way.scene(&s, null) || way.hit(&s, 0, 0) != null ||
@@ -213,7 +228,8 @@ fn mode(fd: i64, width: i64, height: i64) -> bool {
         data[3] as i64 == width && data[4] as i64 == height
 }
 
-pub fn output() -> i64 {
+// Update the advertised mode and coalesce fullscreen resizes while acknowledgements lag.
+pub fn test_output() -> i64 {
     var s = zeroed(way.Server)
     if way.resize_output(&s, 1, 1) || !way.open(&s, null, 320, 240) ||
        way.resize_output(&s, 0, 1) || way.resize_output(&s, 10, 8193) { return 1 }
@@ -250,7 +266,8 @@ pub fn output() -> i64 {
     0
 }
 
-pub fn watches() -> i64 {
+// Wake an external loop for client data and continue draining already buffered requests.
+pub fn test_watches() -> i64 {
     var s = zeroed(way.Server)
     var set = zeroed(way.Watches)
     if way.watches(&s, &set) || !way.open(&s, null, 32, 32) || way.watches(&s, null) { return 1 }
@@ -271,7 +288,8 @@ pub fn watches() -> i64 {
     0
 }
 
-pub fn blend() -> i64 {
+// Blend premultiplied ARGB over XRGB and uncover the original pixels on disconnect.
+pub fn test_blend() -> i64 {
     var s = zeroed(way.Server)
     if !way.open(&s, null, 2, 2) { return 1 }
     let base = backing(5)
@@ -314,7 +332,8 @@ fn request_selection(s: *way.Server, fd: i64, offer: i64) -> i64 {
     pair.read_fd
 }
 
-pub fn selection() -> i64 {
+// Drain a full-size clipboard through a pipe and reject stale offers without mixing owners.
+pub fn test_selection() -> i64 {
     var s = zeroed(way.Server)
     if !way.open(&s, null, 2, 2) { return 1 }
     let file = backing(1)
@@ -375,7 +394,8 @@ fn read_plane(state: *u8, p: *way.Plane, pixels: *u8) -> bool {
 
 fn release_plane(state: *u8, p: *way.Plane) { state[0] += 1 }
 
-pub fn dma() -> i64 {
+// Reject an unsupported modifier and release an imported buffer on disconnect.
+pub fn test_dmabuf() -> i64 {
     var state = 0u8
     var source = way.Importer { context: &state, acquire: import_plane, read: read_plane, release: release_plane }
     var s = zeroed(way.Server)
@@ -408,7 +428,8 @@ pub fn dma() -> i64 {
     0
 }
 
-pub fn dma_alpha() -> i64 {
+// Advertise both plane formats and preserve premultiplied alpha with create_immed.
+pub fn test_dma_alpha() -> i64 {
     var x = 0u8
     var a = 0u8
     var opaque = way.Importer { context: &x, acquire: import_plane, read: read_plane, release: release_plane }

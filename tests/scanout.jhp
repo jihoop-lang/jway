@@ -5,7 +5,7 @@ import canvas as ui
 import libjihoop.socket
 import libjihoop.linux *
 import std.bytes { length, copy_bytes }
-include "@jway/testing/client.jhp"
+import "@jway/testing/client.jhp" *
 
 module direct = gpu.Direct(ui)
 module vk = gpu.Vulkan(ui)
@@ -21,7 +21,7 @@ fn attach_plane(s: *way.Server, fd: i64, src: *ui.Window, slot: i64) -> bool {
     ok
 }
 
-pub fn scanout() -> i64 {
+fn main() -> i64 {
     var s = zeroed(way.Server)
     var src = zeroed(ui.Window)
     var out = zeroed(ui.Window)

@@ -1,0 +1,45 @@
+import "../automation.jhp" as way
+import "../testing/fixture.jhp" { client, vulkan }
+import std.task { Context, capture, set_env, unset_env }
+import std.testing { expect, expect_equal, fail }
+import std.text { trim }
+
+fn peer(ctx: *Context, second: bool) {
+    let vk = vulkan(ctx)
+    let gui = client(ctx)
+    unset_env(ctx, "JIHOOP_GUI_SHM")
+    if second { set_env(ctx, "DRI_PRIME", "1!") } else { unset_env(ctx, "DRI_PRIME") }
+    var options = zeroed(way.Options)
+    options.zero_copy = true
+    let d = way.open(ctx, 800, 512, options)
+    if second { unset_env(ctx, "DRI_PRIME") } else { set_env(ctx, "DRI_PRIME", "1!") }
+    ctx.timeout_ms = 5000
+    let device = trim(capture(ctx, [vk, "--device"]))
+    if device == way.renderer(d) { way.close(d); fail("requires two distinguishable Vulkan GPUs") }
+    let app = way.launch(d, [gui])
+    let w = way.window(d, "", app)
+    for i in 0..4 {
+        let width = 730 + i
+        let height = 444 + i
+        let frame = way.resize(w, width, height)
+        expect(frame.direct && !frame.snapshot)
+        let screen = way.output(d)
+        expect(!way.info(w).snapshot)
+        let pixels = way.pixels(w)
+        expect_equal(way.info(w).frame, frame.frame)
+        for y in [0, 1, 57, 201, height - 1] {
+            let dst = y * d.width * 4
+            let src = y * width * 4
+            expect_equal(screen[dst..dst + width * 4], pixels[src..src + width * 4])
+        }
+    }
+    way.request_close(w)
+    expect_equal(way.wait(app), 0)
+    way.close(d)
+}
+
+// Sample four buffer sizes from a client on the second GPU.
+pub fn test_client(ctx: *Context) { peer(ctx, false) }
+
+// Render on the second GPU with client buffers from the default GPU.
+pub fn test_compositor(ctx: *Context) { peer(ctx, true) }

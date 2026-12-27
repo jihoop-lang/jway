@@ -1,10 +1,13 @@
+import std.task { Context }
+import "../testing/fixture.jhp" { linux, consumer }
+import std.task as task
 // Observe adapter calls without opening Vulkan or inspecting the cache.
 import "../mod.jhp" as way
 import "../output/vulkan.jhp" as gpu
 import libjihoop.socket
 import libjihoop.linux *
 import std.bytes { length, copy_bytes }
-include "../testing/client.jhp"
+import "../testing/client.jhp" *
 
 module Counter {
     pub struct Window {
@@ -64,7 +67,8 @@ module Counter {
 module vk = gpu.Vulkan(Counter)
 module direct = gpu.Direct(Counter)
 
-pub fn bindings() -> i64 {
+// Bound retained images, retry after exhaustion and switch one surface between SHM and DMA-BUF.
+pub fn test_bindings() -> i64 {
     var s = zeroed(way.Server)
     var w = zeroed(Counter.Window)
     var c = zeroed(gpu.Cache(Counter.Window, Counter.Image))
@@ -107,7 +111,8 @@ pub fn bindings() -> i64 {
     0
 }
 
-pub fn cache() -> i64 {
+// Reuse moved textures, balance clips after upload failure and retire only owned images.
+pub fn test_cache() -> i64 {
     var s = zeroed(way.Server)
     var other = zeroed(way.Server)
     var w = zeroed(Counter.Window)
@@ -143,3 +148,11 @@ pub fn cache() -> i64 {
     way.close(&other)
     0
 }
+
+// Use the public server API from a separate project without a display.
+pub fn test_library(ctx: *Context) {
+    consumer(ctx, task.read(ctx, "tests/consumer.jhp"), "", "-O3", "")
+}
+
+// Inspect static compositor images for both Linux architectures.
+pub fn test_linux(ctx: *Context) { linux(ctx, "examples/headless.jhp", false) }

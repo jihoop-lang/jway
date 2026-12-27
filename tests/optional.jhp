@@ -1,0 +1,9 @@
+// Select display and hardware cases explicitly on hosts with their prerequisites.
+pub import "example.jhp" as example
+pub import "compositor.jhp" as vulkan
+pub import "wsi.jhp" as vulkan_wsi
+pub import "peer.jhp" as vulkan_peer
+pub import "dma.jhp" as vulkan_dma
+pub import "virtual.jhp" as kms_virtual
+pub import "display.jhp" as kms_display
+pub import "dmabuf.jhp" as kms_dmabuf

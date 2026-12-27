@@ -1,0 +1,28 @@
+// Pass the path to the sibling GUI example and an output BMP path.
+import "../automation.jhp" as way
+import std.task { context }
+import std.testing { expect, expect_equal, fail }
+
+fn main(argc: i64, argv: **u8) {
+    let ctx = context(argc, argv)
+    let args = ctx.args
+    var options = zeroed(way.Options)
+    options.vulkan = args.len == 3 && args[2] == "--vulkan"
+    if args.len != 2 && !options.vulkan { fail("expected CLIENT OUTPUT.bmp [--vulkan]") }
+    let d = way.open(ctx, 960, 640, options)
+    if options.vulkan { println("Vulkan:", way.renderer(d)) }
+    let app = way.launch(d, [args[0]])
+    let w = way.window(d, "Jihoop GUI", app)
+    let first = way.info(w)
+    expect(first.pid == app.pid && first.focused)
+    way.key(w, "Space")
+    way.after(w, first.frame)
+    way.resize(w, 773, 491)
+    way.drag(w, 30, 24, 126, 96, 8)
+    let moved = way.info(w)
+    expect(moved.x == 96 && moved.y == 72)
+    way.screenshot(d, args[1])
+    way.request_close(w)
+    expect_equal(way.wait(app), 0)
+    way.close(d)
+}

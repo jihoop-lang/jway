@@ -1,18 +1,24 @@
 # Capture a private Wayland display
 
-Use sibling Jihoop, Jihoop Script, jbuild, gui and jway checkouts. Build the toolchain first and fetch the locked gui dependencies. This sample client needs Vulkan. Run from their parent directory.
+Use Git and a [Jihoop build from main](https://github.com/jihoop-lang/jihoop/tree/main).
+The command `jihoop install jway` installs the headless compositor.
+The catalog and project tasks were added after `v0.19.0`.
+
+For the full example below, place the Jihoop, gui and jway checkouts side
+by side and run `./jihoop/bootstrap/stage1` from the workspace root.
+The sample client needs Vulkan.
 
 ## Inspect the output
 
 ```sh
-export PATH="$PWD/jbuild/out:$PWD/jihoop-script/out:$PWD/jihoop/out:$PATH"
-(cd jway/toolchain && jihoop fetch --local jihoop ../../jihoop)
-jbuild -C jway build
-jbuild -C gui build
+export PATH="$PWD/jihoop/out:$PATH"
+jihoop -C gui fetch
+jihoop -C jway build
+jihoop -C gui build
 export JWAY="$PWD/jway/out/jway"
 "$JWAY" --version
 export JIHOOP_GUI_ASSETS="$PWD/gui/assets"
-jihoop-script run --offline jway/examples/hello.jhps -- "$PWD/gui/out/hello" jway/out/hello.bmp
+jihoop run --offline jway/examples/hello.jhp -- "$PWD/gui/out/hello" jway/out/hello.bmp
 ```
 
 The version command prints `jway 0.2.1`. Open `jway/out/hello.bmp`. The 960 × 640 image shows the output after changing theme, resizing and dragging the window. Keep automated input inside this private session.

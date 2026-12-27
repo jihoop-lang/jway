@@ -1,0 +1,22 @@
+import "project.jhp" { project }
+import std.ci { Context, arguments, build, capture, check, jihoop, test }
+import std.release { checked_packages }
+import std.testing { expect_equal }
+
+// Check the display-free server, input and control cases at both optimization levels.
+pub fn ci(ctx: *Context) {
+    check(ctx)
+    build(ctx)
+    for opt in ["-O0", "-O3"] { test(ctx, opt) }
+}
+
+fn check_version(ctx: *Context, program: str) {
+    expect_equal(capture(ctx, [program, "--version"]), format(ctx.mem, f"jway {project().version}\n"))
+}
+
+// Verify both the headless and Vulkan packages before uploading either.
+pub fn release(ctx: *Context) {
+    if checked_packages(ctx, project(), ["x86_64-linux", "aarch64-linux"], check_version) {
+        jihoop(ctx, arguments(ctx, ["-C", "examples/vulkan", "ci", "release", "--offline", "--"], ctx.args))
+    }
+}

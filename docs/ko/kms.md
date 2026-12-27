@@ -117,18 +117,18 @@ SIGINT 또는 SIGTERM을 보내세요. 정상 종료 시 프레임버퍼를 해�
 
 ## 가상 머신에서 검증하기
 
-화면 없이 `jbuild -C jway test kms/lifecycle kms/layout kms/linux vulkan/kms-cli`를
+화면 없이 `jihoop -C jway test kms/lifecycle kms/layout kms/linux vulkan/kms_cli`를
 실행할 수 있습니다. DMA-BUF를 가져오고 내보낼 수 있는 Vulkan 드라이버에서는
-`jbuild -C jway test vulkan_dma/scanout`으로 Wayland 소켓을 통해 두 번째
+`jihoop -C jway test vulkan_dma/scanout`으로 Wayland 소켓을 통해 두 번째
 Vulkan 장치에 열 프레임을 전달하고 세 번째 장치에서 결과를 확인합니다.
 
 다음 선택 검사는 **디스플레이 모드를 바꿉니다**. 격리한 가상 머신의 전용
 가상 카드에서만 실행하세요. 검사를 시작하기 전에 드라이버를 확인합니다.
-두 창 검사는 Bash로 DRM 디스크립터를 넘깁니다. 마지막 검사에는
+두 창 검사는 표준 입력으로 DRM 디스크립터를 넘깁니다. 마지막 검사에는
 Vulkan DMA-BUF 가져오기와 직접 출력이 필요합니다.
 
 ```sh
 export JWAY_KMS_VIRTUAL=/dev/dri/card0
-jbuild -C jway test kms_virtual/flips kms_virtual/lease kms_display/window
-jbuild -C jway test kms_dmabuf/window
+jihoop -C jway test kms_virtual/flips kms_virtual/lease kms_display/window
+jihoop -C jway test kms_dmabuf/window
 ```

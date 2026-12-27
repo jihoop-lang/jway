@@ -1,0 +1,98 @@
+// A dedicated virtual card in an isolated guest is required. Always verify
+// the card before passing a writable descriptor to the compositor.
+import "fixture.jhp" { client, exists, kms_check, vulkan }
+import libjihoop.linux as os
+import std.arena { alloc }
+import std.process
+import std.string { to_c, view }
+import std.task { Context, capture, command, getenv, output, run, set_env, unset_env }
+import std.testing { expect, expect_equal, fail }
+import std.text { contains, trim }
+
+fn borrowed(ctx: *Context, vk: str, card: str, before: str) {
+    var cmd = command(ctx, [vk, "--outputs-fd", "0"])
+    cmd.stdin = os.os_open_private(to_c(ctx.mem, card))
+    expect(cmd.stdin >= 0)
+    let result = process.capture(ctx.mem, &cmd, null, 0, 65536)
+    os.os_close(cmd.stdin)
+    expect(result.started && !result.timed_out && result.error == 0 && result.signal == 0)
+    expect_equal(result.code, 0)
+    expect_equal(str(view(result.stdout)), before)
+}
+
+fn finish(child: *process.Child) -> bool {
+    var result = zeroed(process.Exit)
+    if process.wait(child, 0, &result) != 0 { return false }
+    process.terminate(child, false)
+    if process.wait(child, 5000, &result) != 1 {
+        process.terminate(child, true)
+        process.wait(child, 1000, &result)
+        return false
+    }
+    result.code == 0 && result.signal == 0
+}
+
+pub fn display(ctx: *Context, direct: bool) {
+    let vk = vulkan(ctx)
+    let gui = client(ctx)
+    let check = kms_check(ctx)
+    ctx.timeout_ms = 5000
+    run(ctx, [check, "--verify-virtual"])
+    let card = getenv(ctx, "JWAY_KMS_VIRTUAL")
+    let device = trim(capture(ctx, [vk, "--device", card]))
+    expect(device.len > 0)
+    let path = format(ctx.mem, f"{ctx.tmp}/display")
+    let before = capture(ctx, [vk, "--outputs", card])
+    expect(contains(before, "Virtual-") && !exists(ctx, path))
+    borrowed(ctx, vk, card, before)
+    set_env(ctx, "XDG_RUNTIME_DIR", ctx.tmp)
+    set_env(ctx, "JWAY_TRACE", "1")
+    if direct { unset_env(ctx, "JIHOOP_GUI_SHM") } else { set_env(ctx, "JIHOOP_GUI_SHM", "1") }
+    var cmd = command(ctx, [vk, "--kms", card, "0", path])
+    if direct {
+        cmd = command(ctx, [vk, "--kms-fd", "0", "0", path, "--zero-copy"])
+        cmd.stdin = os.os_open_flags(to_c(ctx.mem, card), 0x80002, 0)
+        expect(cmd.stdin >= 0)
+    }
+    // A seekable anonymous file keeps request tracing from blocking the
+    // compositor while the client presents and releases five frames.
+    let log = os.os_memfd("jway-trace")
+    expect(log >= 0)
+    cmd.stderr = log
+    var server = zeroed(process.Child)
+    let started = process.start(ctx.mem, &cmd, &server)
+    if direct { os.os_close(cmd.stdin) }
+    expect_equal(started, 0)
+    let until = os.os_millis() + 5000
+    var result = zeroed(process.Exit)
+    while !exists(ctx, path) && os.os_millis() < until {
+        if process.wait(&server, 10, &result) != 0 { break }
+    }
+    var presented = false
+    if server.pid > 0 && exists(ctx, path) {
+        set_env(ctx, "WAYLAND_DISPLAY", path)
+        ctx.timeout_ms = 10000
+        let app = output(ctx, [gui, "--smoke"])
+        ctx.timeout_ms = 5000
+        let outputs = output(ctx, [vk, "--outputs", card])
+        let mode: str = if direct { "wayland DMA-BUF / " } else { "wayland / " }
+        presented = app.code == 0 && contains(app.stdout, mode) && outputs.code == 0 && contains(outputs.stdout, " active")
+    }
+    let stopped = server.pid > 0 && finish(&server)
+    let bytes = alloc(ctx.mem, 4194304)
+    let count = os.os_read_at(log, bytes, 4194304, 0)
+    os.os_close(log)
+    expect(count >= 0 && count < 4194304)
+    let trace = str(slice_from(bytes, count))
+    if !stopped || !presented || !contains(trace, "KMS window presented") || !contains(trace, device) {
+        fail(format(ctx.mem, f"KMS presentation failed\n{trace}"))
+    }
+    if direct {
+        expect(contains(trace, "Vulkan DMA-BUF import"))
+        expect(contains(trace, "Vulkan DMA-BUF scanout"))
+    }
+    let after = capture(ctx, [vk, "--outputs", card])
+    expect(!exists(ctx, path) && contains(after, " connected "))
+    // A first modeset can populate an empty kernel mode cache.
+    if !contains(before, " unknown ") { expect_equal(after, before) }
+}

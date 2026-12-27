@@ -37,43 +37,46 @@ Look for these opportunities even when the request only mentions the app.
 
 ## Examples of where to make a change
 
-- If Backspace in jpm splits a visible character, check `tui/src/unicode.jhp`.
-  Test the character boundary in tui and replay the edit in jpm's search box.
-  Package filtering and install decisions belong in jpm.
+- If Backspace in Jem splits a visible character, check `tui/src/unicode.jhp`.
+  Test the character boundary in tui and replay the edit in Jem. Cursor
+  placement and undo decisions belong in the editor.
 - If a future GUI app must implement Tab navigation in every dialog, check
   whether the framework can handle focus traversal. Add that capability
   there if missing. The app chooses the controls and their order.
 - A manual that needs to repair generated links may expose a Folio bug.
   A repeated proof workaround may point to a missing lemma in libmath.
-- For language semantics, check `jihoop/compiler` or `jihoop-script/compiler`.
-  Check each language's `lib/std` for shared operations, `jihoop/lib/libjihoop`
-  for OS interfaces and `jihoop/compiler/pkg` for dependency resolution.
+- For language semantics, check `jihoop/compiler`. Check `jihoop/lib/std`
+  for shared operations, `jihoop/lib/libjihoop` for OS interfaces,
+  `jihoop/compiler/pkg` for dependency resolution and `jihoop/compiler/tools`
+  for installation.
 
 ## Write tests for people
 
-Keep the project entry and dependencies in `jihoop.jihoop`. Use `build.jbuild`
-for build targets and named test groups. When a group grows, include an
-explicit `tests/topic.jtest` file. Give each case a stable ID, a short
-behavior description and an observable expectation. Prefer `run` or `exec`
-with separate arguments and expected results. Use `each` and `case` for
-tables, `native` for public Jihoop checks and `script` for stateful checks.
-Keep shared helpers in `testing/`. Register every test in the plan, including
-tests that require extra tools. Do not add private test runners.
+Keep the project entry, dependencies and runtime resources in `project.jhp`.
+Use `build.jhp` for build targets and `ci.jhp` for jobs that developers and
+CI can run with the same arguments. Write scripts and helpers in Jihoop.
+Use `std.task` for child processes with separate arguments.
 
-Use `jbuild test --groups` for an overview, `jbuild test --list` for IDs and
-`jbuild test --show GROUP/CASE` to review the actual test. Run each new
+Register default groups in `tests/main.jhp` and groups that need extra
+tools in `tests/optional.jhp`. Import a file per topic with `pub import`.
+Give each `pub fn test_name` a stable ID, a short behavior description and
+an observable expectation. Use `std.testing` and put shared helpers under
+`testing/`. Do not add private test runners.
+
+Use `jihoop test --groups` for an overview, `jihoop test --list` for IDs and
+`jihoop test --show GROUP/CASE` to inspect the actual test. Run each new
 case by ID. Include its group when the surrounding cases are relevant.
-See `../jbuild/README.md` for examples.
+See `jihoop doc testing` and `jihoop doc tasks` for examples.
 
 ## Local verification and CI
 
 - Run the smallest checks that exercise the change. Select cases with
-  `jbuild -C REPO test GROUP/CASE` or choose a focused group. Check a relevant
+  `jihoop -C REPO test GROUP/CASE` or choose a focused group. Check a relevant
   consumer when changing shared behavior. For documentation and CI changes,
   check the affected examples, links or workflow commands.
-- For typing changes, cover accepted and rejected programs. For Script,
-  exercise the affected execution modes and bridge. Keep Jihoop buildable
-  from the bundled seed without Script. Use an ordinary stage 1 build locally.
+- For typing changes, cover accepted and rejected programs. For scripts,
+  exercise the affected execution modes and argument handling. Keep Jihoop
+  buildable from the bundled seed. Use an ordinary stage 1 build locally.
 - Leave full repository and workspace suites, installation sweeps and
   unrelated optional checks to CI. Run them locally only on explicit
   request or when needed to reproduce a specific failure. Reuse valid
@@ -90,8 +93,8 @@ See `../jbuild/README.md` for examples.
 
 ## Workspace setup
 
-- If needed, run `./jbuild/bootstrap` from the workspace root and put
-  `$PWD/jbuild/out` on PATH. See `.github/CONTRIBUTING.md` for full setup.
+- If needed, run `./jihoop/bootstrap/stage1` from the workspace root and put
+  `$PWD/jihoop/out` on PATH. See `.github/CONTRIBUTING.md` for full setup.
 - Edit the source repository. Treat `.jihoop/deps` as a cache. From the
   consumer's manifest directory, `jihoop path NAME` shows the resolved path
   and `jihoop fetch --local NAME DIR` fetches a locked commit. To test a new
@@ -121,14 +124,14 @@ When refreshing them, keep this section with the project.
   When using `gpu.Direct`, close the server before releasing the cache and
   canvas. Keep DRM/KMS and evdev opt-in and separate from the server.
 - Keep compositor policy in the caller. Use `examples/driver.jhp` for the
-  headless controls and `automation.jhps` for the Script interface. Send
+  headless controls and `automation.jhp` for the native automation interface. Send
   automated input only to the private display created for that test. Keep
   its inherited control channel separate from Wayland client connections.
 
 ### Focused checks
 
-From the workspace root, run `jbuild -C jway build` and inspect
-`jbuild -C jway test --list`. Select cases with `jbuild -C jway test GROUP/CASE`.
+From the workspace root, run `jihoop -C jway build` and inspect
+`jihoop -C jway test --list`. Select cases with `jihoop -C jway test GROUP/CASE`.
 
 - Use `protocol/isolation` for malformed requests, `protocol/pixels` and
   `protocol/bounds` for shared buffers, `protocol/selection` for clipboard
@@ -138,10 +141,10 @@ From the workspace root, run `jbuild -C jway build` and inspect
 - Use `package/cache` for texture lifetimes, `vulkan/scene` for a standalone
   canvas consumer and `vulkan/nested` for input and presentation. Use
   `vulkan/desktop` to check the same source against the full gui.
-- Use `direct/release`, `kms/layout`, `vulkan/kms-cli` and `evdev/dropped`
+- Use `direct/release`, `kms/layout`, `vulkan/kms_cli` and `evdev/dropped`
   without a display. Use `vulkan_dma/scanout` for native import and export.
   Run modeset tests only on a dedicated virtual card in an isolated guest.
   See the [DRM/KMS guide](docs/kms.md) for setup and test IDs.
-- Check an affected consumer with `jbuild -C gui test headless/shm` or
-  `jbuild -C jterm test wayland/composition`. For DMA-BUF changes, use
-  `protocol/dmabuf` and, on compatible hardware, `jbuild -C gui test headless/dma`.
+- Check an affected consumer with `jihoop -C gui test headless/shm` or
+  `jihoop -C jterm test wayland/composition`. For DMA-BUF changes, use
+  `protocol/dmabuf` and, on compatible hardware, `jihoop -C gui test headless/dma`.

@@ -1,0 +1,95 @@
+import "../automation.jhp" as way
+import "../testing/fixture.jhp" { exists, server, vulkan }
+import libjihoop.linux { os_mkdir }
+import std.build { Context, executable, getenv, set_env, unset_env, run, write }
+import std.string { to_c }
+import std.testing { expect, expect_equal, fail }
+import std.text { starts_with }
+
+fn picture(img: str, width: i64) -> bool {
+    let at = (70 * width + 100) * 4
+    img[at..at + 4] != img[..4] && img[img.len - 4..] == "\0\0\0\xff"
+}
+
+fn nested(ctx: *Context, flag: str) {
+    server(ctx)
+    vulkan(ctx)
+    let d = way.session(ctx, 1280, 960)
+    let launcher = way.launch(d, [ctx.compiler, "run", "--offline", "examples/nested.jhp", "--", flag,
+            "vkcube", "--wsi", "wayland", "--width", "200", "--height", "140", "--c", "180"])
+    let w = way.window(d, "jway Vulkan", null)
+    way.wait_pixels(w, fn img => picture(img, 1280))
+    expect_equal(way.wait_for(launcher, 20000), 0)
+    way.close(d)
+}
+
+fn software(ctx: *Context) {
+    let arch: str = if starts_with(ctx.target, "x86_64") { "x86_64" } else { "aarch64" }
+    let override = getenv(ctx, "JWAY_LAVAPIPE")
+    let driver = format(ctx.mem, f"/usr/share/vulkan/icd.d/lvp_icd.{arch}.json")
+    let generic: str = "/usr/share/vulkan/icd.d/lvp_icd.json"
+    if override.len > 0 {
+        if !exists(ctx, override) { fail("JWAY_LAVAPIPE does not point to a driver manifest") }
+        set_env(ctx, "VK_DRIVER_FILES", override)
+    } else if exists(ctx, driver) { set_env(ctx, "VK_DRIVER_FILES", driver) }
+    else if exists(ctx, generic) { set_env(ctx, "VK_DRIVER_FILES", generic) }
+    else if getenv(ctx, "VK_DRIVER_FILES").len == 0 { fail("set JWAY_LAVAPIPE to the software driver manifest") }
+}
+
+fn cube(ctx: *Context, dma: bool, direct: bool) {
+    vulkan(ctx)
+    var options = zeroed(way.Options)
+    options.vulkan = true
+    options.dma = dma && !direct
+    options.zero_copy = direct
+    let d = way.open(ctx, 240, 180, options)
+    if !dma { software(ctx) }
+    let app = way.launch(d, ["vkcube", "--wsi", "wayland", "--width", "200", "--height", "140", "--c", "180"])
+    let w = way.window(d, "", app)
+    let next = way.after(w, way.info(w).frame)
+    expect(next.width == 200 && next.height == 140 && next.dma == dma)
+    expect(next.direct == direct && next.snapshot != direct)
+    expect(picture(way.output(d), 240))
+    expect_equal(way.wait_for(app, 15000), 0)
+    way.close(d)
+}
+
+// Receive a hardware swapchain over linear DMA-BUF.
+pub fn test_dma(ctx: *Context) { cube(ctx, true, false) }
+
+// Sample client buffers directly as Vulkan images.
+pub fn test_direct(ctx: *Context) { cube(ctx, true, true) }
+
+// Launch vkcube inside a nested Vulkan window on a private outer display.
+pub fn test_nested(ctx: *Context) { nested(ctx, "--dma") }
+
+// Present a live swapchain through the supervised zero-copy launcher.
+pub fn test_direct_nested(ctx: *Context) { nested(ctx, "--zero-copy") }
+
+// Receive a software swapchain over SHM.
+pub fn test_shm(ctx: *Context) { cube(ctx, false, false) }
+
+// Run the nested compositor on an independent virtual KWin display.
+pub fn test_kwin(ctx: *Context) {
+    vulkan(ctx)
+    let bin = format(ctx.mem, f"{ctx.tmp}/kwin")
+    executable(ctx, "testing/kwin.jhp", bin)
+    for key in ["XAUTHORITY", "XDG_SESSION_ID", "XDG_CURRENT_DESKTOP", "KDE_FULL_SESSION",
+        "SESSION_MANAGER", "DBUS_SESSION_BUS_ADDRESS"] { unset_env(ctx, key) }
+    set_env(ctx, "HOME", ctx.tmp)
+    set_env(ctx, "XDG_CONFIG_HOME", format(ctx.mem, f"{ctx.tmp}/config"))
+    set_env(ctx, "XDG_CACHE_HOME", format(ctx.mem, f"{ctx.tmp}/cache"))
+    set_env(ctx, "XDG_DATA_HOME", format(ctx.mem, f"{ctx.tmp}/data"))
+    set_env(ctx, "XDG_DATA_DIRS", format(ctx.mem, f"{ctx.tmp}/data"))
+    set_env(ctx, "XDG_STATE_HOME", format(ctx.mem, f"{ctx.tmp}/state"))
+    set_env(ctx, "XDG_RUNTIME_DIR", format(ctx.mem, f"{ctx.tmp}/run"))
+    set_env(ctx, "XDG_SESSION_TYPE", "wayland")
+    set_env(ctx, "GSETTINGS_BACKEND", "memory")
+    set_env(ctx, "DBUS_SYSTEM_BUS_ADDRESS", format(ctx.mem, f"unix:path={ctx.tmp}/no-system-bus"))
+    for dir in ["run", "data", "config"] {
+        expect_equal(os_mkdir(to_c(ctx.mem, format(ctx.mem, f"{ctx.tmp}/{dir}"))), 0)
+    }
+    write(ctx, format(ctx.mem, f"{ctx.tmp}/config/kwinrc"), "[Wayland]\nInputMethod=\n")
+    ctx.timeout_ms = 30000
+    run(ctx, ["dbus-run-session", "--", "env", "-u", "XDG_DATA_DIRS", bin])
+}

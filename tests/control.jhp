@@ -1,0 +1,122 @@
+import "../automation.jhp" as way
+import "../testing/fixture.jhp" { server, exists }
+import std.build { executable }
+import std.env { get }
+import std.result { Ok, Err }
+import std.string { to_c }
+import std.task { Context, read, set_env, unset_env, command }
+import std.testing { expect, expect_equal, fail }
+import std.text { contains }
+import libjihoop.linux { os_close, os_read, os_wait_fd, POLLIN }
+import libjihoop.socket { connect_local, send_all }
+
+// Read every pixel of a top-down, 32-bit BMP.
+pub fn test_output(ctx: *Context) {
+    server(ctx)
+    let path = format(ctx.mem, f"{ctx.tmp}/output.bmp")
+    let d = way.session(ctx, 7, 3)
+    way.screenshot(d, path)
+    way.close(d)
+    let image = read(ctx, path)
+    expect(image.len == 54 + 84 && image[..2] == "BM")
+    expect_equal(image[22..26], "\xfd\xff\xff\xff")
+    for i in 0..21 { expect_equal(image[54 + 4 * i..58 + 4 * i], "\0\0\0\xff") }
+}
+
+// Isolate concurrent clipboards and retire both sockets after a rejected request.
+pub fn test_isolation(ctx: *Context) {
+    server(ctx)
+    let a = way.session(ctx, 80, 40)
+    way.clipboard_set(a, "한글")
+    let b = way.session(ctx, 80, 40)
+    expect(a.socket != b.socket)
+    way.clipboard_set(b, "other")
+    expect_equal(way.clipboard_get(b), "other")
+    expect_equal(way.clipboard_get(a), "한글")
+    way.clipboard_clear(b)
+    match way.try_clipboard_get(b, 5) {
+        Ok(_) => fail("unexpected clipboard after clear")
+        Err(message) => expect(contains(message, "selection"))
+    }
+    way.close(b)
+    expect_equal(way.clipboard_get(a), "한글")
+    way.close(a)
+    expect(!exists(ctx, a.dir) && !exists(ctx, b.dir))
+}
+
+fn launch_probe(ctx: *Context) -> str {
+    server(ctx)
+    let probe = format(ctx.mem, f"{ctx.tmp}/probe")
+    executable(ctx, "testing/launch.jhp", probe)
+    probe
+}
+
+// Connect a real client and preserve its own choice of rendering backend.
+pub fn test_launch(ctx: *Context) {
+    let probe = launch_probe(ctx)
+    set_env(ctx, "WAYLAND_DISPLAY", "inherited")
+    set_env(ctx, "WAYLAND_SOCKET", "0")
+    set_env(ctx, "DISPLAY", ":99")
+    unset_env(ctx, "JIHOOP_GUI_BACKEND")
+    let d = way.session(ctx, 80, 80)
+    expect_equal(way.wait(way.launch(d, [probe, d.socket])), 0)
+    set_env(ctx, "JIHOOP_GUI_BACKEND", "custom")
+    expect_equal(way.wait(way.launch(d, [probe, d.socket, "custom"])), 0)
+    way.close(d)
+}
+
+// Report an early client exit, reap an idle child and protect the caller's environment.
+pub fn test_lifecycle(ctx: *Context) {
+    let probe = launch_probe(ctx)
+    let d = way.session(ctx, 80, 80)
+    for key in ["WAYLAND_SOCKET", "DISPLAY", "DBUS_SESSION_BUS_ADDRESS", "XAUTHORITY", "WAYLAND_DISPLAY"] {
+        set_env(ctx, key, "host")
+    }
+    set_env(ctx, "HOME", "private")
+    let original = command(ctx, [probe]).env
+    let vars = way.environment(d, original)
+    expect_equal(str(get(vars, "XDG_RUNTIME_DIR")), d.dir)
+    expect_equal(str(get(vars, "WAYLAND_DISPLAY")), "display")
+    expect_equal(str(get(vars, "HOME")), "private")
+    expect_equal(str(get(original, "WAYLAND_DISPLAY")), "host")
+    for key in ["WAYLAND_SOCKET", "DISPLAY", "DBUS_SESSION_BUS_ADDRESS", "XAUTHORITY"] {
+        let name = to_c(ctx.mem, key)
+        expect(get(vars, name) == null && get(original, name) != null)
+    }
+    let gone = way.launch(d, [probe, "--exit"])
+    expect_equal(way.wait(gone), 17)
+    match way.try_window(d, "", gone, 2) {
+        Ok(_) => fail("mapped a window after client exit")
+        Err(message) => expect(contains(message, "status 17"))
+    }
+    let app = way.launch(d, [probe, "--sleep"])
+    way.close(d)
+    expect(d.closed && !exists(ctx, d.dir))
+    expect(app.exited && app.status == 143 && way.wait(app) == 143)
+    expect(way.environment(d, original) == null)
+}
+
+// Accept a fragmented sync with an empty PATH and no inherited display.
+pub fn test_stream(ctx: *Context) {
+    server(ctx)
+    set_env(ctx, "PATH", "")
+    unset_env(ctx, "WAYLAND_DISPLAY")
+    unset_env(ctx, "DISPLAY")
+    let d = way.session(ctx, 80, 80)
+    let fd = connect_local(to_c(ctx.mem, d.socket), d.socket.len)
+    expect(fd >= 0)
+    expect_equal(send_all(fd, "\x01\0\0", 3, -1), 3)
+    expect_equal(os_wait_fd(fd, POLLIN, 0), 0)
+    expect_equal(send_all(fd, "\0\0\0\x0c\0\x02\0\0\0", 9, -1), 9)
+    var reply = zeroed([8]u8)
+    var n = 0
+    while n < reply.len {
+        expect_equal(os_wait_fd(fd, POLLIN, 1000), 1)
+        let count = os_read(fd, &reply[n], reply.len - n)
+        expect(count > 0)
+        n += count
+    }
+    expect_equal(str(reply), "\x02\0\0\0\0\0\x0c\0")
+    os_close(fd)
+    way.close(d)
+}

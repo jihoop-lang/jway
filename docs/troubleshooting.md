@@ -1,8 +1,8 @@
 # Troubleshooting
 
-## The script cannot launch jway
+## The program cannot launch jway
 
-Set `JWAY` to the absolute path of `jway/out/jway`. Set it from the workspace root before launching the script. Check that the file is executable.
+Set `JWAY` to the absolute path of `jway/out/jway`. Set it from the workspace root before launching the program. Check that the file is executable.
 
 ## No first frame appears
 

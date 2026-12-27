@@ -18,65 +18,22 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           path: jway
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: jihoop-lang/gui
-          ref: 364a67b89709d6338796441957686e57a9b45f93 # gui 0.5.1
+          ref: cda0929b0006cf9e5da68e8d9dc4b91963eeb6a5 # gui
           path: gui
           sparse-checkout: canvas
           persist-credentials: false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          repository: jihoop-lang/jihoop
-          ref: f1218168fa66f16bfad0f51919e2744f6dc16a45 # Jihoop 0.19.0
-          path: out/compiler
-          persist-credentials: false
-      - name: Build the same compiler as the development toolchain
-        working-directory: out/compiler
-        run: |
-          mkdir -p out
-          bootstrap/stage1 "$(uname -m)" out
-          test "$(out/stage1 --version)" = "jihoop 0.19.0"
-      - uses: jihoop-lang/jbuild@88bc0334a31855481d5ed6b1b39bb37d06fb0d45 # jbuild 0.3.0
-        with:
-          script: 'false'
-      - name: Build and verify both compositors before publishing
+      - uses: jihoop-lang/jihoop@b9a68984e96556fa2d6088d0cdaad391cea2563b # Jihoop
+      - name: Build and verify both compositors
         working-directory: jway
-        env:
-          JIHOOP: ${{ github.workspace }}/out/compiler/out/stage1
         run: |
-          set -euo pipefail
-          test "$(git rev-parse --verify "$GITHUB_REF^{commit}")" = "$GITHUB_SHA"
-          jbuild release
-          jbuild -C examples/vulkan release
-          git diff --exit-code HEAD --
-          test -z "$(git ls-files --others --exclude-standard -- '*jihoop.lock')"
-
-          check_packages() (
-            local name=$1 arch archive receipt image machine
-            cd "$2"
-            for arch in x86_64 aarch64; do
-              archive="$name-$GITHUB_SHA-$arch-linux.tar.gz"
-              sha256sum -c "$archive.sha256"
-              receipt=$(tar -xOzf "$archive" ./package.jbuild)
-              grep -Fx "arch \"$arch\"" <<< "$receipt"
-              grep -Fx "commit \"$GITHUB_SHA\"" <<< "$receipt"
-              image="$RUNNER_TEMP/$name-$arch"
-              tar -xOzf "$archive" "./bin/$name" > "$image"
-              case "$arch" in
-                x86_64) machine='X86-64' ;;
-                aarch64) machine='AArch64' ;;
-              esac
-              LC_ALL=C readelf -h "$image" | grep 'Machine:' | grep -F "$machine"
-              if [[ "$arch" == x86_64 ]]; then
-                chmod +x "$image"
-                test "$("$image" --version)" = "jway ${GITHUB_REF_NAME#v}"
-              fi
-            done
-          )
-          check_packages jway out/release
-          check_packages jway-vulkan examples/vulkan/out/release
+          jihoop ci release --offline -- "$GITHUB_REF_NAME" "$GITHUB_SHA"
+          test -s "out/release/jway-$GITHUB_SHA-x86_64-linux.tar.gz"
+          test -s "examples/vulkan/out/release/jway-vulkan-$GITHUB_SHA-x86_64-linux.tar.gz"
       - name: Publish both Linux packages and their SHA-256 files
         working-directory: jway
         env:

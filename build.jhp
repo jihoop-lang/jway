@@ -1,0 +1,16 @@
+import std.build { Context, executable, jihoop, project }
+
+// Build the static headless compositor.
+pub fn build(ctx: *Context) { project(ctx) }
+
+// Build the sibling Wayland client.
+pub fn client(ctx: *Context) {
+    if ctx.offline { jihoop(ctx, ["-C", "../gui", "build", "--offline", ctx.opt]) }
+    else { jihoop(ctx, ["-C", "../gui", "build", ctx.opt]) }
+}
+
+// Build the compositor with the optional EGL importer.
+pub fn egl(ctx: *Context) { executable(ctx, "examples/egl.jhp", "out/jway-egl") }
+
+// Build the Vulkan compositor with the standalone canvas.
+pub fn vulkan(ctx: *Context) { executable(ctx, "examples/vulkan/main.jhp", "out/jway-vulkan") }

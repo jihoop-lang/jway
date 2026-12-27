@@ -1,0 +1,18 @@
+// The server reports a malformed request before disconnecting just its sender.
+import libjihoop.linux { os_duplicate, os_dup, os_close, os_memfd, os_read_at }
+import std.testing { expect, expect_equal }
+import std.text { contains }
+
+pub fn expect_diagnostic(message: str, comptime exercise: fn() -> i64) {
+    let previous = os_duplicate(2)
+    let captured = os_memfd("jway-errors")
+    expect(previous >= 0 && captured >= 0 && os_dup(captured, 2) == 2)
+    let result = exercise()
+    expect_equal(os_dup(previous, 2), 2)
+    os_close(previous)
+    var bytes = zeroed([4096]u8)
+    let size = os_read_at(captured, &bytes[0], bytes.len, 0)
+    os_close(captured)
+    expect_equal(result, 0)
+    expect(size > 0 && contains(str(bytes[..size]), message))
+}

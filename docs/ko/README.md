@@ -7,7 +7,7 @@
 
 ## 가이드
 
-- [Script 세션](session.md) ![](@/jihoop/computer.svg) 전용 소켓으로 클라이언트를 실행하고 첫 프레임이 도착할 때까지 기다립니다.
+- [전용 세션](session.md) ![](@/jihoop/computer.svg) 전용 소켓으로 클라이언트를 실행하고 첫 프레임이 도착할 때까지 기다립니다.
 - [서버 내장](server.md) ![](@/jihoop/chip.svg) Jihoop에서 이벤트 루프를 돌리고 열린 창을 추적해 화면 하나로 합성합니다.
 - [화면 프로토콜](protocols.md) ![](@/jihoop/board.svg) 공유 메모리와 DMA-BUF의 차이, 지원하는 창 종류와 크기 제한을 살펴봅니다.
 
@@ -23,25 +23,25 @@
 
 ### 창 크기 조절
 
-```jhps
-let app = way.launch(d, [args[0]])
-let w = way.window(d, app=app)
+```jihoop
+let app = way.launch(d, [ctx.args[0]])
+let w = way.window(d, "", app)
 let frame = way.resize(w, 773, 491)
-assert(frame.width == 773 && frame.height == 491)
+expect(frame.width == 773 && frame.height == 491)
 ```
 
-세션 스크립트의 첫 인자로 앱 경로를 지정하세요. [Script 세션 →](session.md)
+세션 예제의 첫 인자로 앱 경로를 지정하세요. [전용 세션 →](session.md)
 
 ### 제목 표시줄 이동
 
-```jhps
-way.drag(w, 30, 24, 126, 96, steps=8)
+```jihoop
+way.drag(w, 30, 24, 126, 96, 8)
 let moved = way.info(w)
-assert(moved.x == 96 && moved.y == 72)
-way.screenshot(d, args[1])
+expect(moved.x == 96 && moved.y == 72)
+way.screenshot(d, ctx.args[1])
 ```
 
-원점에 있던 예제 창이 이동한 좌표를 확인합니다. [Script 세션 →](session.md)
+원점에 있던 예제 창이 이동한 좌표를 확인합니다. [전용 세션 →](session.md)
 
 ## 참고 자료
 

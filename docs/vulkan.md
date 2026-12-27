@@ -21,15 +21,14 @@ export JWAY_VULKAN="$PWD/bin/jway-vulkan"
 
 ## Build from source
 
-Place jway 0.2.1 and gui 0.5.1 side by side. The compositor build reads only
+Place a current jway checkout and gui 0.5.1 side by side. The compositor build reads only
 [canvas](https://github.com/jihoop-lang/gui/tree/v0.5.1/canvas) from gui.
 It needs no fonts, widgets, image decoders or other packages.
-Build from the workspace root with Jihoop 0.19.0.
+Build from the workspace root with the current Jihoop compiler.
 
 ```sh
-export PATH="$PWD/jbuild/out:$PWD/jihoop-script/out:$PWD/jihoop/out:$PATH"
-(cd jway/toolchain && jihoop fetch --local jihoop ../../jihoop)
-jbuild -C jway build vulkan
+export PATH="$PWD/jihoop/out:$PATH"
+jihoop -C jway build vulkan
 export JWAY_VULKAN="$PWD/jway/out/jway-vulkan"
 "$JWAY_VULKAN" --device
 ```
@@ -51,15 +50,15 @@ If Vulkan startup fails, `jway-vulkan` reports an error.
 
 ## Run inside a Wayland desktop
 
-The [launcher](../examples/nested.jhps) creates a private socket, opens a
+The [launcher](../examples/nested.jhp) creates a private socket, opens a
 1280 × 800 window on the parent display, then starts the client after the
 first frame. Try one command at a time. The first needs the
 [built gui example](start.md). The second needs Vulkan Tools with Wayland
 support and a GPU with compatible DMA-BUF import.
 
 ```sh
-jihoop-script run --offline jway/examples/nested.jhps -- "$PWD/gui/out/hello"
-jihoop-script run --offline jway/examples/nested.jhps -- --zero-copy vkcube --wsi wayland
+jihoop run --offline jway/examples/nested.jhp -- "$PWD/gui/out/hello"
+jihoop run --offline jway/examples/nested.jhp -- --zero-copy vkcube --wsi wayland
 ```
 
 Click to raise a window. Drag the gui client's title bar to move it.
@@ -89,22 +88,22 @@ mouse on a separate seat, see [DRM/KMS output](kms.md).
 
 ## Capture a headless frame
 
-Set `vulkan=true` in [a Script session](session.md). The compositor renders
+Set `options.vulkan = true` in [a private session](session.md). The compositor renders
 on demand when `way.output` or `way.screenshot` needs a new frame. The
 session can run without a parent display.
 
 ```sh
-jihoop-script run --offline jway/examples/hello.jhps -- "$PWD/gui/out/hello" jway/out/vulkan.bmp --vulkan
+jihoop run --offline jway/examples/hello.jhp -- "$PWD/gui/out/hello" jway/out/vulkan.bmp --vulkan
 ```
 
 Client transport is independent of composition. SHM works with hardware
-and software Vulkan. Set `dma=true` as well to accept linear XR24 and AR24
+and software Vulkan. Set `options.dma = true` as well to accept linear XR24 and AR24
 [DMA-BUF](protocols.md) planes. EGL reads each imported plane into the
 server's snapshot before the Vulkan upload. This path includes a CPU copy.
 
 ## Sample DMA-BUFs directly
 
-Use `way.session(body, zero_copy=true)` or `way.run_nested(argv, zero_copy=true)`
+Use `options.zero_copy = true` or `way.run_nested(ctx, argv, 1280, 800, options)`
 to enable `--zero-copy`. The compositor imports one linear image per
 `wl_buffer` and reuses it on later commits. It waits for implicit writer
 fences and finishes rendering before releasing the buffer to the client.
@@ -127,11 +126,10 @@ before importing it.
 ## Write your own compositor
 
 For a project beside jway and gui, add the following dependencies to
-`jihoop.jihoop`. The paths are relative to the manifest.
+`project.jhp`. The paths are relative to the manifest.
 
 ```text
-dep jway path "../jway"
-dep canvas path "../gui/canvas"
+pub fn dependencies() = [path("jway", "../jway"), path("canvas", "../gui/canvas")]
 ```
 
 This complete example draws one offscreen frame. Replace the null socket
@@ -175,13 +173,13 @@ finish each draw before the next poll and close the server before
 releasing the cache and window. See the [complete example](../examples/vulkan/main.jhp).
 
 For a desktop with text, widgets and image loading, change just the
-dependency to `dep canvas path "../gui"` and fetch gui's dependencies.
+dependency to `path("canvas", "../gui")` and fetch gui's dependencies.
 The import and render loop stay the same. To use another renderer, iterate
 the borrowed [scene](server.md) or supply a module matching `gpu.Canvas`.
 
 ## Check the compositor
 
-Run `jbuild -C jway test vulkan/scene vulkan/nested` to check a standalone
+Run `jihoop -C jway test vulkan/scene vulkan/nested` to check a standalone
 canvas build and two overlapping clients on a private display.
 `vulkan/desktop` compiles the same consumer with the full gui and requires
 its dependencies. These tests work with either a GPU or lavapipe.
@@ -191,12 +189,12 @@ The optional `vulkan_wsi/dma` and `vulkan_wsi/shm` cases launch
 second uses lavapipe for the client. Set `JWAY_LAVAPIPE` to its driver
 manifest if it is outside `/usr/share/vulkan/icd.d`. Use `vulkan_wsi/kwin`
 with `kwin_wayland` and `dbus-run-session` to test a virtual parent display.
-Use `vulkan_wsi/direct`, `vulkan_wsi/direct-nested` and `vulkan_dma/direct`
+Use `vulkan_wsi/direct`, `vulkan_wsi/direct_nested` and `vulkan_dma/direct`
 to test direct buffers and `vulkan_dma/scanout` to inspect exported frames
 without changing the display.
 
 On a Mesa system with two GPUs that report different names,
-`jbuild -C jway test vulkan_peer/client vulkan_peer/compositor` selects
+`jihoop -C jway test vulkan_peer/client vulkan_peer/compositor` selects
 the second GPU with `DRI_PRIME=1!` on one side at a time. The tests
 compare the same buffer before and after composition at four window sizes.
 The driver controls any internal transfers between GPUs.

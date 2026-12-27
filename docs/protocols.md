@@ -9,15 +9,15 @@ and multi-monitor layouts are outside its scope.
 
 ## DMA-BUF support
 
-Use `way.session(body, zero_copy=true)` to sample linear XR24 and
+Use `options.zero_copy = true` to sample linear XR24 and
 premultiplied AR24 planes with [Vulkan](vulkan.md). The compositor
 advertises linux-dmabuf v3 with modifier zero. The client chooses its
 transport. SHM stays available. Only asynchronous buffer creation can
 report a failed import to the client for a retry. An invalid immediate
 creation disconnects that client.
 
-For a single linear XR24 or AR24 DMA-BUF plane, build `jbuild -C jway build egl`
-and request `way.session(body, dma=true)`. This selects `JWAY_EGL` or
+For a single linear XR24 or AR24 DMA-BUF plane, build `jihoop -C jway build egl`
+and request `options.dma = true`. This selects `JWAY_EGL` or
 `$JWAY-egl` with `--dma` and needs surfaceless EGL, GLES 2 and a compatible
 GPU. An embedded server can install an [importer](../output/mod.jhp) before
 clients connect. Keep its context alive until the server closes.
@@ -40,10 +40,10 @@ the descriptor still open. See [scene lifetimes](server.md).
 ## Check a client
 
 ```sh
-jbuild -C jway test --groups
-jbuild -C jway test --show protocol/drag
-jbuild -C jway test protocol/pixels protocol/isolation protocol/scale
-jbuild -C jway test control/stream control/isolation package/library
-jbuild -C gui test headless/shm
-jbuild -C jterm test headless/mouse wayland/composition wayland/resize
+jihoop -C jway test --groups
+jihoop -C jway test --show protocol/drag
+jihoop -C jway test protocol/pixels protocol/isolation protocol/scale
+jihoop -C jway test control/stream control/isolation package/library
+jihoop -C gui test headless/shm
+jihoop -C jterm test headless/mouse wayland/composition wayland/resize
 ```
