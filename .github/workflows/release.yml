@@ -22,14 +22,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: jihoop-lang/gui
-          ref: 2c6cdd3e6a5849335731fa8deafff0b289699d9a # gui 0.5.1
+          ref: 3296e4e4581264cc03f1caf4b7a6261162ef87b8 # gui 0.5.1
           path: gui
           sparse-checkout: canvas
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: jihoop-lang/jihoop
-          ref: 986c2f8cbad4557e11a2dd500cf516cfdabf59ba # Jihoop 0.19.0
+          ref: f1218168fa66f16bfad0f51919e2744f6dc16a45 # Jihoop 0.19.0
           path: out/compiler
           persist-credentials: false
       - name: Build the same compiler as the development toolchain
@@ -38,7 +38,7 @@ jobs:
           mkdir -p out
           bootstrap/stage1 "$(uname -m)" out
           test "$(out/stage1 --version)" = "jihoop 0.19.0"
-      - uses: jihoop-lang/jbuild@a546d301a10a3b3c9c52356851afd03317774736 # jbuild 0.3.0
+      - uses: jihoop-lang/jbuild@88bc0334a31855481d5ed6b1b39bb37d06fb0d45 # jbuild 0.3.0
         with:
           script: 'false'
       - name: Build and verify both compositors before publishing
