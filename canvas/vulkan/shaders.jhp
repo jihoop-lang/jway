@@ -1,0 +1,95 @@
+import std.arena as memory
+import std.io { fatal }
+
+pub struct Shader { words: *u32, count: i64, bound: i64 }
+
+include "spirv.jhp"
+
+// Four vertices per instance in triangle-strip order. Each instance
+// describes an affine frame, a texture rectangle and two gradient stops.
+pub fn vertex(a: *memory.Arena) -> *Shader {
+    let m = module(a, true)
+    let index = load(m, INT, VERTEX_INDEX)
+    let u = unary(m, 111, F32, binary(m, 199, INT, index, I_ONE))
+    let v = unary(m, 111, F32, binary(m, 194, INT, index, I_ONE))
+    let coord = pair(m, u, v)
+    let frame = load(m, V4, ATTR)
+    let effect = load(m, V4, ATTR + 1)
+    let uv = load(m, V4, ATTR + 2)
+    let top = load(m, V4, ATTR + 3)
+    let bottom = load(m, V4, ATTR + 4)
+    let shape = load(m, V4, ATTR + 5)
+
+    let dx = binary(m, SCALE, V2, swizzle(m, frame, 2), u)
+    let dy = binary(m, SCALE, V2, swizzle(m, effect, 0), v)
+    let position = binary(m, FADD, V2, swizzle(m, frame, 0), binary(m, FADD, V2, dx, dy))
+    let clip = fresh(m)
+    op(m, 80, [V4, clip, position, ZERO, ONE])
+    store(m, binary(m, 65, OUTPUT_V4, POSITION, I_ZERO), clip)
+
+    let diff = binary(m, FSUB, V4, bottom, top)
+    store(m, COLOR, binary(m, FADD, V4, top, binary(m, SCALE, V4, diff, v)))
+    let texel = binary(m, FMUL, V2, swizzle(m, uv, 2), coord)
+    store(m, TEXCOORD, binary(m, FADD, V2, swizzle(m, uv, 0), texel))
+    let padding = component(m, effect, 3)
+    let half = binary(m, FADD, V2, swizzle(m, shape, 0), pair(m, padding, padding))
+    let centered = binary(m, FSUB, V2, binary(m, SCALE, V2, coord, TWO), ONE2)
+    store(m, LOCAL, binary(m, FMUL, V2, centered, half))
+    store(m, SHAPE, shape)
+    store(m, FEATHER, component(m, effect, 2))
+    finish(m)
+}
+
+fn distance(m: *Shader, p: i64, half: i64, radius: i64) -> i64 {
+    let inset = binary(m, FSUB, V2, half, pair(m, radius, radius))
+    let q = binary(m, FSUB, V2, ext(m, ABS, V2, p), inset)
+    let outside = ext(m, LENGTH, F32, ext2(m, MAX, V2, q, ZERO2))
+    let edge = ext2(m, MAX, F32, component(m, q, 0), component(m, q, 1))
+    let inside = ext2(m, MIN, F32, edge, ZERO)
+    binary(m, FSUB, F32, binary(m, FADD, F32, outside, inside), radius)
+}
+
+fn saturate(m: *Shader, value: i64) -> i64 {
+    let result = fresh(m)
+    op(m, 12, [F32, result, GLSL, CLAMP, value, ZERO, ONE])
+    result
+}
+
+// Signed distance to a rounded rectangle in pixel units. The inner
+// distance provides a stroke. Solid fills use a stroke wider than the box.
+// Text uses the same blend path with premultiplied white masks or color glyphs.
+pub fn fragment(a: *memory.Arena) -> *Shader {
+    let m = module(a, false)
+    let color = load(m, V4, COLOR)
+    let p = load(m, V2, LOCAL)
+    let shape = load(m, V4, SHAPE)
+    let half = swizzle(m, shape, 0)
+    let radius = component(m, shape, 2)
+    let stroke = component(m, shape, 3)
+    let d = distance(m, p, half, radius)
+    let inner = binary(m, FSUB, F32, unary(m, 127, F32, d), stroke)
+    let edge = ext2(m, MAX, F32, d, inner)
+    let alpha = binary(m, FSUB, F32, HALF, binary(m, FDIV, F32, edge, load(m, F32, FEATHER)))
+
+    // The scissor handles rectangular intersections. Per-batch push
+    // constants supply the rounded ancestor shared by all its children.
+    let cut = load(m, V4, binary(m, 65, CUT_V4, CUT, I_ZERO))
+    let rounding = load(m, F32, binary(m, 65, CUT_F32, CUT, I_TWO))
+    let xy = swizzle(m, load(m, V4, FRAG_COORD), 0)
+    let local = binary(m, FSUB, V2, xy, swizzle(m, cut, 0))
+    let limit = distance(m, local, swizzle(m, cut, 2), rounding)
+    let clipped = saturate(m, binary(m, FSUB, F32, HALF, limit))
+    let coverage = binary(m, FMUL, F32, saturate(m, alpha), clipped)
+
+    // Clamp to source texel centers when magnifying a crop. Neighboring
+    // pixels outside the requested rectangle must not bleed into its edges.
+    let limits = load(m, V4, binary(m, 65, CUT_V4, CUT, I_ONE))
+    let uv = fresh(m)
+    op(m, 12, [V2, uv, GLSL, CLAMP, load(m, V2, TEXCOORD), swizzle(m, limits, 0), swizzle(m, limits, 2)])
+    let texel = binary(m, 87, V4, load(m, SAMPLED, TEXTURE), uv)
+    let opacity = binary(m, FMUL, F32, component(m, color, 3), coverage)
+    let tint = fresh(m)
+    op(m, 80, [V4, tint, component(m, color, 0), component(m, color, 1), component(m, color, 2), ONE])
+    store(m, PIXEL, binary(m, SCALE, V4, binary(m, FMUL, V4, tint, texel), opacity))
+    finish(m)
+}

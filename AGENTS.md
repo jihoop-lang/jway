@@ -112,7 +112,7 @@ When refreshing them, keep this section with the project.
 - Keep the server in Jihoop. The shared-memory path must work without a
   C compiler, libwayland, wlroots, a GPU or a desktop session. Keep EGL
   imports in the optional backend under `output/`. Keep Vulkan composition
-  in `output/vulkan.jhp` and bind the standalone `../gui/canvas` package
+  in `output/vulkan.jhp` and import `jway.canvas`
   in `examples/vulkan/`. The server itself has no graphics dependency.
 - Use `libjihoop.socket` and `std.socket_stream` for transport. Bound message
   lengths, buffer extents, descriptor queues and waits. A bad request from

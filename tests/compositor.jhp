@@ -74,7 +74,7 @@ pub fn test_linux(ctx: *Context) { fixture.linux(ctx, "examples/vulkan/main.jhp"
 // Build the standalone adapter and inspect scaled, translucent windows across slot reuse.
 pub fn test_scene(ctx: *Context) {
     let canvas = format(ctx.mem, f"{ctx.tmp}/standalone")
-    run(ctx, ["cp", "-R", "../gui/canvas", canvas])
+    run(ctx, ["cp", "-R", "canvas", canvas])
     fixture.consumer(ctx, read(ctx, "tests/vulkan.jhp"), canvas, ctx.opt, "")
 }
 
@@ -82,7 +82,7 @@ pub fn test_scene(ctx: *Context) {
 pub fn test_manual(ctx: *Context) {
     ctx.timeout_ms = 15000
     let source = fixture.manual(ctx, "docs/vulkan.md", "docs/ko/vulkan.md")
-    fixture.consumer(ctx, source, format(ctx.mem, f"{ctx.root}/../gui/canvas"), "-O3", "")
+    fixture.consumer(ctx, source, format(ctx.mem, f"{ctx.root}/canvas"), "-O3", "")
 }
 
 // Use the same compositor source with the full gui and its locked dependencies.

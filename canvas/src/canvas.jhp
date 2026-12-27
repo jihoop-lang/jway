@@ -1,0 +1,204 @@
+import "window.jhp" { Window }
+import "coords.jhp" { Rect, rect, physical, intersect, bounded }
+import "../vulkan/mod.jhp" as gpu
+import std.arena { reserve_array }
+
+struct Source { slot: i64, uv: f32x4, limits: f32x4 }
+
+fn atlas(uv: f32x4) -> Source {
+    Source { slot: 0, uv: uv, limits: f32x4(0.0, 0.0, 1.0, 1.0) }
+}
+
+pub struct Paint { top: f32x4, bottom: f32x4, stroke: f32, softness: f32 }
+
+pub fn rgba(rgb: i64, opacity: f32) -> f32x4 {
+    let channels = f32x4(((rgb >> 16) & 255) as f32, ((rgb >> 8) & 255) as f32,
+                         (rgb & 255) as f32, opacity * 255.0f32)
+    channels / f32x4(255.0)
+}
+
+pub fn gradient(top: i64, bottom: i64) -> Paint {
+    Paint { top: rgba(top, 1.0), bottom: rgba(bottom, 1.0), stroke: 0.0, softness: 0.0 }
+}
+
+pub fn solid(rgb: i64) -> Paint { gradient(rgb, rgb) }
+
+// Begin a frame. Capacity is retained across frames, including resizes.
+pub fn clear(w: *Window, rgb: i64) -> bool {
+    if w.arena == null { return false }
+    gpu.discard_frame(&w.renderer)
+    w.refresh = false
+    if w.masks.context != null { w.masks.reset(w.masks.context) }
+    w.frame.clear = rgba(rgb, 1.0)
+    w.frame.count = 0
+    w.frame.groups = 0
+    w.clips[0] = rect(0, 0, w.pixels_w, w.pixels_h)
+    let cx = w.pixels_w as f32 * 0.5f32
+    let cy = w.pixels_h as f32 * 0.5f32
+    w.cuts[0] = gpu.Cut { bounds: f32x4(cx, cy, cx, cy), limits: f32x4(0.0), radius: 0.0 }
+    w.depth = 0
+    w.clip_id = 0
+    w.ready = false
+    w.drawing = true
+    w.cached = false
+    true
+}
+
+pub fn clip(w: *Window, bounds: Rect) -> bool {
+    if !w.drawing || w.depth >= 31 || !bounded(bounds) { return false }
+    let next = intersect(w.clips[w.depth], physical(bounds, w.scale))
+    w.cuts[w.depth + 1] = w.cuts[w.depth]
+    w.depth += 1
+    w.clip_id += 1
+    w.clips[w.depth] = next
+    true
+}
+
+// One rounded ancestor may contain further rectangular clips. Intersecting
+// two rounded masks needs a second distance function, so reject that case.
+pub fn round_clip(w: *Window, bounds: Rect, radius: i64) -> bool {
+    if radius == 0 { return clip(w, bounds) }
+    if radius < 0 || radius > 1048576 || w.cuts[w.depth].radius > 0.0f32 || !clip(w, bounds) { return false }
+    let outer = physical(bounds, w.scale)
+    let hx = outer.width as f32 * 0.5f32
+    let hy = outer.height as f32 * 0.5f32
+    var r = (radius * w.scale) as f32 / 120.0f32
+    if r > hx { r = hx }
+    if r > hy { r = hy }
+    w.cuts[w.depth] = gpu.Cut { bounds: f32x4(outer.x as f32 + hx, outer.y as f32 + hy, hx, hy), limits: f32x4(0.0), radius: r }
+    true
+}
+
+pub fn unclip(w: *Window) -> bool {
+    if !w.drawing || w.depth == 0 { return false }
+    w.depth -= 1
+    w.clip_id += 1
+    true
+}
+
+fn batch(w: *Window, clip: Rect, source: Source) -> *gpu.Batch {
+    let f = &w.frame
+    if f.groups > 0 {
+        let last = f.batches + (f.groups - 1)
+        let a = last.cut.limits
+        let b = source.limits
+        if last.clip_id == w.clip_id && last.slot == source.slot &&
+           (source.slot == 0 || (a[0] == b[0] && a[1] == b[1] && a[2] == b[2] && a[3] == b[3])) {
+            return last
+        }
+    }
+    reserve_array(gpu.Batch, w.arena, &f.batches, f.groups, &w.reserved, f.groups + 1)
+    let result = f.batches + f.groups
+    *result = gpu.Batch { x: clip.x, y: clip.y, width: clip.width, height: clip.height, first: f.count, count: 0,
+                          cut: w.cuts[w.depth], clip_id: w.clip_id, slot: source.slot }
+    result.cut.limits = source.limits
+    f.groups += 1
+    result
+}
+
+// Convert an affine pixel frame into Vulkan NDC. A single instanced draw
+// handles each consecutive run of primitives with the same clip and texture region.
+fn push(w: *Window, basis: f32x4, extra: f32x4, source: Source, shape: f32x4, brush: Paint) -> bool {
+    let clip = w.clips[w.depth]
+    if clip.width == 0 || clip.height == 0 { return true }
+    let f = &w.frame
+    if f.count >= 1048576 { return false }
+    reserve_array(gpu.Quad, w.arena, &f.quads, f.count, &w.capacity, f.count + 1)
+    let b = batch(w, clip, source)
+    let sx = 2.0f32 / w.pixels_w as f32
+    let sy = 2.0f32 / w.pixels_h as f32
+    let q = f.quads + f.count
+    q.frame = basis * f32x4(sx, sy, sx, sy) - f32x4(1.0, 1.0, 0.0, 0.0)
+    q.effect = extra * f32x4(sx, sy, 1.0, 1.0)
+    q.uv = source.uv
+    q.top = brush.top
+    q.bottom = brush.bottom
+    q.shape = shape
+    b.count += 1
+    f.count += 1
+    w.cached = false
+    true
+}
+
+fn white(w: *Window) -> Source {
+    let texel = 0.5f32 / w.renderer.side as f32
+    atlas(f32x4(texel, texel, 0.0, 0.0))
+}
+
+fn box(w: *Window, r: Rect, radius: f32, source: Source, brush: Paint) -> bool {
+    let scale = w.scale as f32 / 120.0f32
+    var soft = brush.softness * scale
+    if soft < 1.0f32 { soft = 1.0f32 }
+    let padding = if soft > 1.0f32 { (soft * 0.5f32) as i64 + 1 } else { 0 }
+    let x = r.x - padding
+    let y = r.y - padding
+    let width = r.width + 2 * padding
+    let height = r.height + 2 * padding
+    let clip = w.clips[w.depth]
+    if r.width <= 0 || r.height <= 0 || x >= clip.x + clip.width || y >= clip.y + clip.height ||
+       x + width <= clip.x || y + height <= clip.y { return true }
+    let half_w = r.width as f32 * 0.5f32
+    let half_h = r.height as f32 * 0.5f32
+    var corner = radius * scale
+    if corner > half_w { corner = half_w }
+    if corner > half_h { corner = half_h }
+    var stroke = brush.stroke * scale
+    if stroke == 0.0f32 { stroke = half_w + half_h + soft }
+    let frame = f32x4(x as f32, y as f32, width as f32, 0.0)
+    let effect = f32x4(0.0, height as f32, soft, padding as f32)
+    push(w, frame, effect, source, f32x4(half_w, half_h, corner, stroke), brush)
+}
+
+pub fn paint(w: *Window, bounds: Rect, radius: f32, brush: Paint) -> bool {
+    if !w.drawing || !bounded(bounds) || !(radius >= 0.0f32 && radius <= 1048576.0f32) ||
+       !(brush.stroke >= 0.0f32 && brush.stroke <= 1048576.0f32) ||
+       !(brush.softness >= 0.0f32 && brush.softness <= 1024.0f32) { return false }
+    box(w, physical(bounds, w.scale), radius, white(w), brush)
+}
+
+pub fn rounded(w: *Window, bounds: Rect, radius: i64, rgb: i64) -> bool {
+    paint(w, bounds, radius as f32, solid(rgb))
+}
+
+pub fn fill(w: *Window, bounds: Rect, rgb: i64) -> bool {
+    rounded(w, bounds, 0, rgb)
+}
+
+pub fn stroke(w: *Window, bounds: Rect, radius: i64, width: f32, rgb: i64) -> bool {
+    if width <= 0.0f32 { return false }
+    var brush = solid(rgb)
+    brush.stroke = width
+    paint(w, bounds, radius as f32, brush)
+}
+
+// Used by text layout. Bounds and atlas coordinates are already physical.
+pub fn mask(w: *Window, bounds: Rect, u: i64, v: i64, brush: Paint) -> bool {
+    let uv = f32x4(u as f32, v as f32, bounds.width as f32, bounds.height as f32) /
+             f32x4(w.renderer.side as f32)
+    box(w, bounds, 0.0, atlas(uv), brush)
+}
+
+pub fn picture(w: *Window, bounds: Rect, slot: i64, uv: f32x4, limits: f32x4) -> bool {
+    let source = Source { slot: slot, uv: uv, limits: limits }
+    box(w, bounds, 0.0, source, solid(0xffffff))
+}
+
+// A rotated capsule gives the line its two antialiased round end caps.
+pub fn line(w: *Window, x0: i64, y0: i64, x1: i64, y1: i64, thickness: f32, color: i64) -> bool {
+    if !w.drawing || !(thickness > 0.0f32 && thickness <= 4096.0f32) ||
+       !bounded(rect(x0, y0, 0, 0)) || !bounded(rect(x1, y1, 0, 0)) { return false }
+    let scale = w.scale as f32 / 120.0f32
+    let dx = (x1 - x0) as f32 * scale
+    let dy = (y1 - y0) as f32 * scale
+    let length = float_sqrt(dx * dx + dy * dy)
+    let ux = if length == 0.0f32 { 1.0f32 } else { dx / length }
+    let uy = if length == 0.0f32 { 0.0f32 } else { dy / length }
+    let r = thickness * scale * 0.5f32
+    let pad = r + 1.0f32
+    let full = length + 2.0f32 * pad
+    let x = x0 as f32 * scale - (ux - uy) * pad
+    let y = y0 as f32 * scale - (uy + ux) * pad
+    let basis = f32x4(x, y, ux * full, uy * full)
+    let extra = f32x4(-uy * pad * 2.0f32, ux * pad * 2.0f32, 1.0, 1.0)
+    push(w, basis, extra, white(w), f32x4(length * 0.5f32 + r, r, r, full), solid(color))
+}

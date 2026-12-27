@@ -1,6 +1,8 @@
-# jway 0.3.0
+# jway 0.4.0
 
 [사용 설명서](https://jihoop-lang.github.io/jway/ko/) · [English](README.md) · [Jihoop API](mod.jhp) · [Automation API](automation.jhp) · [Apache-2.0](LICENSE)
+
+jway는 Wayland 컴포지터를 만드는 라이브러리입니다. `import jway`로 서버 API를 불러오고 창 관리 정책은 직접 정하세요. gui와 jterm 테스트에서 쓰는 `jway` 명령은 [헤드리스 예제](examples/headless.jhp)와 [드라이버](examples/driver.jhp)로 구현했습니다. [Canvas](canvas/mod.jhp)는 Vulkan 그리기와 Wayland 클라이언트 기능을 제공합니다.
 
 Jihoop으로 작은 Wayland 컴포지터를 만들거나 Linux에서 데스크톱을 띄우지
 않고 전용 화면에 실제 Wayland 클라이언트를 실행할 수 있습니다. 기본 서버는
@@ -9,13 +11,13 @@ x86-64와 AArch64용 정적 실행 파일입니다. Jihoop의 유닉스 소켓, 
 GPU, 데스크톱 세션은 필요하지 않습니다.
 
 선택 기능인 [Vulkan 컴포지터](docs/ko/vulkan.md)는 헤드리스, 다른 Wayland
-화면 안의 창, [DRM/KMS 모니터](docs/ko/kms.md)에서 실행할 수 있습니다. 그래픽은 독립적인
-`canvas` 패키지가 담당합니다. 전체 gui로 데스크톱을 만들 때도 같은
+화면 안의 창, [DRM/KMS 모니터](docs/ko/kms.md)에서 실행할 수 있습니다. 그래픽은
+`import jway.canvas as ui`로 불러옵니다. 전체 gui로 데스크톱을 만들 때도 같은
 합성 코드를 쓸 수 있습니다.
 
 ## 실행해 보기
 
-Git과 [Jihoop 0.20.0 이상](https://jihoop-lang.github.io/jihoop/#install)을 준비하세요.
+Git과 [Jihoop 0.20.1 이상](https://jihoop-lang.github.io/jihoop/#install)을 준비하세요.
 다음 명령으로 헤드리스 컴포지터를 설치하고 버전을 확인하세요.
 
 ```sh

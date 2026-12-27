@@ -1,0 +1,140 @@
+// wl_data_device version 1. Offers and copies are UTF-8 only. Transfer
+// pipes stay nonblocking so one slow application cannot stall the display.
+struct Offer { id: i64, mime: *u8 }
+struct Transfer { active: bool, fd: i64, data: *u8, bytes: i64, offset: i64 }
+struct Clipboard {
+    manager: i64, device: i64, serial: i64
+    pending: Offer, offer: Offer, source: i64, data: *u8, bytes: i64
+    input: Transfer, output: [4]Transfer, retired: [16]i64
+}
+
+fn end_transfer(t: *Transfer) {
+    if t.active { os_close(t.fd) }
+    t.active = false
+    t.offset = 0
+    t.bytes = 0
+}
+
+fn end_transfers(c: *Clipboard) {
+    end_transfer(&c.input)
+    var i = 0
+    while i < 4 { end_transfer(&c.output[i]); i += 1 }
+}
+
+fn device_event(s: *Display, op: i64, p: *u32, bytes: i64) -> bool {
+    let c = &s.clip
+    if op == 0 {
+        if bytes < 4 || p[0] == 0 { return false }
+        if c.pending.id != 0 { bare(s, c.pending.id, 2) }
+        c.pending = Offer { id: p[0] as i64, mime: null }
+    } else if op == 1 && c.pending.id != 0 {
+        // No drag-and-drop target. This offer is not the clipboard.
+        bare(s, c.pending.id, 2)
+        c.pending = zeroed(Offer)
+    } else if op == 5 {
+        if bytes < 4 { return false }
+        if c.offer.id != 0 { bare(s, c.offer.id, 2) }
+        c.offer = zeroed(Offer)
+        if p[0] != 0 && c.pending.id == p[0] as i64 {
+            c.offer = c.pending
+            c.pending = zeroed(Offer)
+        }
+    }
+    !s.link.failed
+}
+
+fn mime_type(p: *u32, bytes: i64) -> *u8 {
+    if bytes < 8 || p[0] == 0 || p[0] as i64 > bytes - 4 { return null }
+    let text = (p + 1) as *u8
+    if text[p[0] as i64 - 1] != 0 { return null }
+    if equal(text, "text/plain;charset=utf-8") { return "text/plain;charset=utf-8" }
+    if equal(text, "text/plain;charset=UTF-8") { return "text/plain;charset=UTF-8" }
+    if equal(text, "text/plain") { return "text/plain" }
+    if equal(text, "UTF8_STRING") { return "UTF8_STRING" }
+    null
+}
+
+fn offer_event(s: *Display, op: i64, p: *u32, size: i64) -> bool {
+    if op != 0 { return true }
+    let mime = mime_type(p, size)
+    if mime != null && (s.clip.pending.mime == null || equal(mime, "text/plain;charset=utf-8")) {
+        s.clip.pending.mime = mime
+    }
+    true
+}
+
+fn send_chunk(t: *Transfer) {
+    while t.active && t.offset < t.bytes {
+        let count = os_write_pipe(t.fd, t.data + t.offset, t.bytes - t.offset)
+        if count == -4 { continue }
+        if count == -11 { return }
+        if count <= 0 { break }
+        t.offset += count
+    }
+    end_transfer(t)
+}
+
+fn source_event(s: *Display, op: i64, p: *u32, size: i64) -> bool {
+    let c = &s.clip
+    if op == 2 {
+        bare(s, c.source, 1)
+        c.source = 0
+    } else if op == 1 {
+        let fd = stream.take_fd(&s.link)
+        if fd < 0 { return false }
+        var i = 0
+        while i < 4 && c.output[i].active { i += 1 }
+        if i >= 4 || mime_type(p, size) == null || os_nonblocking(fd, true) != 0 {
+            os_close(fd)
+            return true
+        }
+        let t = &c.output[i]
+        if t.data == null { t.data = mem.alloc(s.arena, events.CLIPBOARD_LIMIT) }
+        t.fd = fd
+        t.active = true
+        t.bytes = c.bytes
+        copy_bytes(t.data, c.data, c.bytes)
+        send_chunk(t)
+    }
+    !s.link.failed
+}
+
+fn retire_source(s: *Display) -> bool {
+    let c = &s.clip
+    if c.source == 0 { return true }
+    var i = 0
+    while i < 16 && c.retired[i] != 0 { i += 1 }
+    if i == 16 { return false }
+    c.retired[i] = c.source
+    bare(s, c.source, 1)
+    c.source = 0
+    !s.link.failed
+}
+
+fn retired_source(s: *Display, id: i64, deleted: bool) -> bool {
+    var i = 0
+    while i < 16 {
+        if s.clip.retired[i] == id {
+            if deleted { s.clip.retired[i] = 0 }
+            return true
+        }
+        i += 1
+    }
+    false
+}
+
+fn read_chunk(s: *Display) {
+    let t = &s.clip.input
+    while t.active {
+        let n = os_read(t.fd, t.data + t.bytes, events.CLIPBOARD_LIMIT + 1 - t.bytes)
+        if n == -4 { continue }
+        if n == -11 { return }
+        if n == 0 {
+            events.push(&s.events, events.Clipboard(t.data, t.bytes))
+            end_transfer(t)
+        } else if n < 0 || n + t.bytes > events.CLIPBOARD_LIMIT {
+            events.push(&s.events, events.Clipboard(null, 0))
+            end_transfer(t)
+        } else { t.bytes += n }
+    }
+}

@@ -1,0 +1,7 @@
+import std.package *
+
+pub fn project() = Package {
+    name: "canvas",
+    version: "0.1.0",
+    entry: "mod.jhp",
+}

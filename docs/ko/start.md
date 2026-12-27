@@ -1,6 +1,6 @@
 # 전용 Wayland 화면 캡처하기
 
-Git과 [Jihoop 0.20.0 이상](https://jihoop-lang.github.io/jihoop/#install)을 준비하세요. `jihoop install jway`로 헤드리스 컴포지터를 설치할 수 있습니다.
+Git과 [Jihoop 0.20.1 이상](https://jihoop-lang.github.io/jihoop/#install)을 준비하세요. `jihoop install jway`로 헤드리스 컴포지터를 설치할 수 있습니다.
 
 아래 예제를 실행하려면 Jihoop, gui와 jway 저장소를 나란히 두고 작업 공간 루트에서
 `./jihoop/bootstrap/stage1`로 Jihoop을 빌드하세요. 예제 클라이언트에는 Vulkan이 필요합니다.
@@ -18,7 +18,7 @@ export JIHOOP_GUI_ASSETS="$PWD/gui/assets"
 jihoop run --offline jway/examples/hello.jhp -- "$PWD/gui/out/hello" jway/out/hello.bmp
 ```
 
-버전 확인 명령은 `jway 0.3.0`을 출력합니다. `jway/out/hello.bmp`를 여세요. 테마를 바꾸고 창 크기와 위치를 조정한 결과가 960 × 640 이미지에 나타납니다. 자동 입력은 이 전용 세션에서만 사용하세요.
+버전 확인 명령은 `jway 0.4.0`을 출력합니다. `jway/out/hello.bmp`를 여세요. 테마를 바꾸고 창 크기와 위치를 조정한 결과가 960 × 640 이미지에 나타납니다. 자동 입력은 이 전용 세션에서만 사용하세요.
 
 ![예제 창을 이동한 뒤의 전체 화면](@/hello.png)
 

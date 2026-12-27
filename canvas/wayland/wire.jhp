@@ -1,0 +1,126 @@
+// The Wayland wire format uses native-endian, four-byte aligned objects.
+// Descriptors are ancillary data. There is no fd word in the byte stream.
+struct Header { object: u32, opcode: u16, size: u16 }
+
+fn allocate(s: *Display) -> i64 {
+    if s.free_count > 0 {
+        s.free_count -= 1
+        return s.free[s.free_count] as i64
+    }
+    s.last += 1
+    return s.last
+}
+
+fn begin(s: *Display, object: i64, opcode: i64) {
+    let h = s.out as *Header
+    h.object = object as u32
+    h.opcode = opcode as u16
+    s.used = 8
+}
+
+fn push(s: *Display, value: i64) {
+    if s.used > 4092 { s.link.failed = true; return }
+    (s.out as *u32)[s.used / 4] = value as u32
+    s.used += 4
+}
+
+fn string(s: *Display, text: *u8) {
+    let size = length(text) + 1
+    let padded = (size + 3) & -4
+    if s.used + padded + 4 > 4096 { s.link.failed = true; return }
+    push(s, size)
+    copy_bytes(s.out + s.used, text, size)
+    var i = size
+    while i < padded { s.out[s.used + i] = 0; i += 1 }
+    s.used += padded
+}
+
+fn finish(s: *Display, fd: i64) -> bool {
+    (s.out as *Header).size = s.used as u16
+    stream.send(&s.link, s.out, s.used, fd)
+}
+
+fn send_words(comptime T: type, s: *Display, object: i64, opcode: i64, args: T, fd: i64) -> bool {
+    begin(s, object, opcode)
+    var i = 0
+    while i < size_of(T) / 8 { push(s, args[i]); i += 1 }
+    finish(s, fd)
+}
+
+fn request(comptime T: type, s: *Display, object: i64, opcode: i64, args: T) -> bool {
+    send_words(s, object, opcode, args, -1)
+}
+
+fn bare(s: *Display, object: i64, opcode: i64) -> bool {
+    begin(s, object, opcode)
+    finish(s, -1)
+}
+
+fn label(s: *Display, object: i64, opcode: i64, text: *u8) -> bool {
+    begin(s, object, opcode)
+    string(s, text)
+    finish(s, -1)
+}
+
+fn bind(s: *Display, key: i64, name: *u8, version: i64, dest: *i64) {
+    if *dest != 0 { return }
+    *dest = allocate(s)
+    begin(s, s.registry, 0)
+    push(s, key)
+    string(s, name)
+    push(s, version)
+    push(s, *dest)
+    finish(s, -1);
+}
+
+fn global(s: *Display, words: *u32, size: i64) -> bool {
+    if size < 16 { return false }
+    let key = words[0] as i64
+    let n = words[1] as i64
+    let name = (words + 2) as *u8
+    let padded = (n + 3) & -4
+    if n < 2 || size != padded + 12 || name[n - 1] != 0 { return false }
+    let version = words[2 + padded / 4] as i64
+    if version < 1 { return false }
+    if equal(name, "wl_compositor") && s.compositor == 0 {
+        s.version = if version > 6 { 6 } else { version }
+        bind(s, key, name, s.version, &s.compositor)
+    } else if equal(name, "wl_shm") { bind(s, key, name, 1, &s.shm) }
+    else if equal(name, "xdg_wm_base") { bind(s, key, name, 1, &s.wm) }
+    else if equal(name, "wl_seat") && version >= 3 { bind(s, key, name, if version >= 4 { 4 } else { 3 }, &s.seat) }
+    else if equal(name, "wl_data_device_manager") { bind(s, key, name, 1, &s.clip.manager) }
+    else if equal(name, "zwp_text_input_manager_v3") { bind(s, key, name, 1, &s.text.manager) }
+    else if equal(name, "zxdg_decoration_manager_v1") { bind(s, key, name, 1, &s.decorator) }
+    else if equal(name, "wp_cursor_shape_manager_v1") { bind(s, key, name, 1, &s.cursor_manager) }
+    else if equal(name, "wp_viewporter") { bind(s, key, name, 1, &s.viewporter) }
+    else if equal(name, "wp_fractional_scale_manager_v1") { bind(s, key, name, 1, &s.scale_manager) }
+    else if equal(name, "zwp_linux_dmabuf_v1") && version >= 3 { bind(s, key, name, 3, &s.dmabuf) }
+    !s.link.failed
+}
+
+fn dispatch(s: *Display, until: i64) -> i64 {
+    let link = &s.link
+    let prefix = stream.need(link, 8, until)
+    if prefix != 1 { return prefix }
+    let h = *(stream.data(link) as *Header)
+    let size = h.size as i64
+    if h.object == 0 || size < 8 || (size & 3) != 0 { link.failed = true; return -1 }
+    let complete = stream.need(link, size, until)
+    if complete != 1 { return complete }
+    let body = (stream.data(link) + 8) as *u32
+    if !receive(s, h.object as i64, h.opcode as i64, body, size - 8) {
+        link.failed = true
+        return -1
+    }
+    stream.consume(link, size)
+    1
+}
+
+fn sync(s: *Display, until: i64) -> bool {
+    s.callback = allocate(s)
+    if !request(s, 1, 0, [s.callback]) { return false }
+    while s.callback != 0 {
+        if dispatch(s, until) != 1 { return false }
+    }
+    true
+}

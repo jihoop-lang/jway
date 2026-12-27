@@ -1,0 +1,598 @@
+// Vulkan 1.1 declarations used by the renderer on 64-bit Linux.
+// Field order follows vk.xml. Handles and unused pointed-to records are
+// opaque. No loader code, GPU state or rendering policy lives in the ABI.
+import std.ffi
+import std.io { put }
+
+pub struct Buffer {}
+pub struct BufferView {}
+pub struct CommandBuffer {}
+pub struct CommandPool {}
+pub struct DescriptorPool {}
+pub struct DescriptorSet {}
+pub struct DescriptorSetLayout {}
+pub struct Device {}
+pub struct DeviceMemory {}
+pub struct Fence {}
+pub struct Framebuffer {}
+pub struct Image {}
+pub struct ImageView {}
+pub struct Instance {}
+pub struct PhysicalDevice {}
+pub struct Pipeline {}
+pub struct PipelineCache {}
+pub struct PipelineLayout {}
+pub struct Queue {}
+pub struct RenderPass {}
+pub struct Sampler {}
+pub struct Semaphore {}
+pub struct ShaderModule {}
+
+pub struct InstanceCreateInfo {
+    sType: i32, pNext: *u8, flags: u32, pApplicationInfo: *ApplicationInfo
+    enabledLayerCount: u32, ppEnabledLayerNames: **u8, enabledExtensionCount: u32
+    ppEnabledExtensionNames: **u8
+}
+pub struct ApplicationInfo {
+    sType: i32, pNext: *u8, pApplicationName: *u8, applicationVersion: u32, pEngineName: *u8
+    engineVersion: u32, apiVersion: u32
+}
+pub struct AllocationCallbacks {}
+pub struct PhysicalDeviceProperties {
+    apiVersion: u32, driverVersion: u32, vendorID: u32, deviceID: u32, deviceType: i32
+    deviceName: [256]u8, pipelineCacheUUID: [16]u8, limits: PhysicalDeviceLimits
+    sparseProperties: PhysicalDeviceSparseProperties
+}
+pub struct PhysicalDeviceProperties2 {
+    sType: i32, pNext: *u8, properties: PhysicalDeviceProperties
+}
+pub struct PhysicalDeviceDrmPropertiesEXT {
+    sType: i32, pNext: *u8, hasPrimary: u32, hasRender: u32
+    primaryMajor: i64, primaryMinor: i64, renderMajor: i64, renderMinor: i64
+}
+pub struct PhysicalDeviceLimits {
+    maxImageDimension1D: u32, maxImageDimension2D: u32, maxImageDimension3D: u32
+    maxImageDimensionCube: u32, maxImageArrayLayers: u32, maxTexelBufferElements: u32
+    maxUniformBufferRange: u32, maxStorageBufferRange: u32, maxPushConstantsSize: u32
+    maxMemoryAllocationCount: u32, maxSamplerAllocationCount: u32, bufferImageGranularity: u64
+    sparseAddressSpaceSize: u64, maxBoundDescriptorSets: u32
+    maxPerStageDescriptorSamplers: u32, maxPerStageDescriptorUniformBuffers: u32
+    maxPerStageDescriptorStorageBuffers: u32, maxPerStageDescriptorSampledImages: u32
+    maxPerStageDescriptorStorageImages: u32, maxPerStageDescriptorInputAttachments: u32
+    maxPerStageResources: u32, maxDescriptorSetSamplers: u32
+    maxDescriptorSetUniformBuffers: u32, maxDescriptorSetUniformBuffersDynamic: u32
+    maxDescriptorSetStorageBuffers: u32, maxDescriptorSetStorageBuffersDynamic: u32
+    maxDescriptorSetSampledImages: u32, maxDescriptorSetStorageImages: u32
+    maxDescriptorSetInputAttachments: u32, maxVertexInputAttributes: u32
+    maxVertexInputBindings: u32, maxVertexInputAttributeOffset: u32
+    maxVertexInputBindingStride: u32, maxVertexOutputComponents: u32
+    maxTessellationGenerationLevel: u32, maxTessellationPatchSize: u32
+    maxTessellationControlPerVertexInputComponents: u32
+    maxTessellationControlPerVertexOutputComponents: u32
+    maxTessellationControlPerPatchOutputComponents: u32
+    maxTessellationControlTotalOutputComponents: u32
+    maxTessellationEvaluationInputComponents: u32
+    maxTessellationEvaluationOutputComponents: u32, maxGeometryShaderInvocations: u32
+    maxGeometryInputComponents: u32, maxGeometryOutputComponents: u32
+    maxGeometryOutputVertices: u32, maxGeometryTotalOutputComponents: u32
+    maxFragmentInputComponents: u32, maxFragmentOutputAttachments: u32
+    maxFragmentDualSrcAttachments: u32, maxFragmentCombinedOutputResources: u32
+    maxComputeSharedMemorySize: u32, maxComputeWorkGroupCount: [3]u32
+    maxComputeWorkGroupInvocations: u32, maxComputeWorkGroupSize: [3]u32
+    subPixelPrecisionBits: u32, subTexelPrecisionBits: u32, mipmapPrecisionBits: u32
+    maxDrawIndexedIndexValue: u32, maxDrawIndirectCount: u32, maxSamplerLodBias: f32
+    maxSamplerAnisotropy: f32, maxViewports: u32, maxViewportDimensions: [2]u32
+    viewportBoundsRange: [2]f32, viewportSubPixelBits: u32, minMemoryMapAlignment: u64
+    minTexelBufferOffsetAlignment: u64, minUniformBufferOffsetAlignment: u64
+    minStorageBufferOffsetAlignment: u64, minTexelOffset: i32, maxTexelOffset: u32
+    minTexelGatherOffset: i32, maxTexelGatherOffset: u32, minInterpolationOffset: f32
+    maxInterpolationOffset: f32, subPixelInterpolationOffsetBits: u32, maxFramebufferWidth: u32
+    maxFramebufferHeight: u32, maxFramebufferLayers: u32, framebufferColorSampleCounts: u32
+    framebufferDepthSampleCounts: u32, framebufferStencilSampleCounts: u32
+    framebufferNoAttachmentsSampleCounts: u32, maxColorAttachments: u32
+    sampledImageColorSampleCounts: u32, sampledImageIntegerSampleCounts: u32
+    sampledImageDepthSampleCounts: u32, sampledImageStencilSampleCounts: u32
+    storageImageSampleCounts: u32, maxSampleMaskWords: u32, timestampComputeAndGraphics: u32
+    timestampPeriod: f32, maxClipDistances: u32, maxCullDistances: u32
+    maxCombinedClipAndCullDistances: u32, discreteQueuePriorities: u32, pointSizeRange: [2]f32
+    lineWidthRange: [2]f32, pointSizeGranularity: f32, lineWidthGranularity: f32
+    strictLines: u32, standardSampleLocations: u32, optimalBufferCopyOffsetAlignment: u64
+    optimalBufferCopyRowPitchAlignment: u64, nonCoherentAtomSize: u64
+}
+pub struct PhysicalDeviceSparseProperties {
+    residencyStandard2DBlockShape: u32, residencyStandard2DMultisampleBlockShape: u32
+    residencyStandard3DBlockShape: u32, residencyAlignedMipSize: u32
+    residencyNonResidentStrict: u32
+}
+pub struct QueueFamilyProperties {
+    queueFlags: u32, queueCount: u32, timestampValidBits: u32
+    minImageTransferGranularity: Extent3D
+}
+pub struct Extent3D {
+    width: u32, height: u32, depth: u32
+}
+pub struct PhysicalDeviceMemoryProperties {
+    memoryTypeCount: u32, memoryTypes: [32]MemoryType, memoryHeapCount: u32
+    memoryHeaps: [16]MemoryHeap
+}
+pub struct MemoryType {
+    propertyFlags: u32, heapIndex: u32
+}
+pub struct MemoryHeap {
+    size: u64, flags: u32
+}
+pub struct FormatProperties {
+    linearTilingFeatures: u32, optimalTilingFeatures: u32, bufferFeatures: u32
+}
+pub struct ExtensionProperties {
+    extensionName: [256]u8, specVersion: u32
+}
+pub struct PhysicalDeviceExternalBufferInfo {
+    sType: i32, pNext: *u8, flags: u32, usage: u32, handleType: i32
+}
+pub struct ExternalBufferProperties {
+    sType: i32, pNext: *u8, externalMemoryProperties: ExternalMemoryProperties
+}
+pub struct ExternalMemoryProperties {
+    externalMemoryFeatures: u32, exportFromImportedHandleTypes: u32, compatibleHandleTypes: u32
+}
+pub struct FormatProperties2 {
+    sType: i32, pNext: *u8, formatProperties: FormatProperties
+}
+pub struct DrmFormatModifierPropertiesEXT {
+    drmFormatModifier: u64, drmFormatModifierPlaneCount: u32, drmFormatModifierTilingFeatures: u32
+}
+pub struct DrmFormatModifierPropertiesListEXT {
+    sType: i32, pNext: *u8, drmFormatModifierCount: u32
+    pDrmFormatModifierProperties: *DrmFormatModifierPropertiesEXT
+}
+pub struct PhysicalDeviceImageFormatInfo2 {
+    sType: i32, pNext: *u8, format: i32, imageType: i32, tiling: i32, usage: u32, flags: u32
+}
+pub struct PhysicalDeviceExternalImageFormatInfo {
+    sType: i32, pNext: *u8, handleType: i32
+}
+pub struct PhysicalDeviceImageDrmFormatModifierInfoEXT {
+    sType: i32, pNext: *u8, drmFormatModifier: u64, sharingMode: i32
+    queueFamilyIndexCount: u32, pQueueFamilyIndices: *u32
+}
+pub struct ImageFormatProperties {
+    maxExtent: Extent3D, maxMipLevels: u32, maxArrayLayers: u32
+    sampleCounts: u32, maxResourceSize: u64
+}
+pub struct ImageFormatProperties2 {
+    sType: i32, pNext: *u8, imageFormatProperties: ImageFormatProperties
+}
+pub struct ExternalImageFormatProperties {
+    sType: i32, pNext: *u8, externalMemoryProperties: ExternalMemoryProperties
+}
+pub struct DeviceCreateInfo {
+    sType: i32, pNext: *u8, flags: u32, queueCreateInfoCount: u32
+    pQueueCreateInfos: *DeviceQueueCreateInfo, enabledLayerCount: u32
+    ppEnabledLayerNames: **u8, enabledExtensionCount: u32, ppEnabledExtensionNames: **u8
+    pEnabledFeatures: *PhysicalDeviceFeatures
+}
+pub struct DeviceQueueCreateInfo {
+    sType: i32, pNext: *u8, flags: u32, queueFamilyIndex: u32, queueCount: u32
+    pQueuePriorities: *f32
+}
+pub struct PhysicalDeviceFeatures {}
+pub struct SubmitInfo {
+    sType: i32, pNext: *u8, waitSemaphoreCount: u32, pWaitSemaphores: **Semaphore
+    pWaitDstStageMask: *u32, commandBufferCount: u32, pCommandBuffers: **CommandBuffer
+    signalSemaphoreCount: u32, pSignalSemaphores: **Semaphore
+}
+pub struct CommandPoolCreateInfo {
+    sType: i32, pNext: *u8, flags: u32, queueFamilyIndex: u32
+}
+pub struct CommandBufferAllocateInfo {
+    sType: i32, pNext: *u8, commandPool: *CommandPool, level: i32, commandBufferCount: u32
+}
+pub struct CommandBufferBeginInfo {
+    sType: i32, pNext: *u8, flags: u32, pInheritanceInfo: *CommandBufferInheritanceInfo
+}
+pub struct CommandBufferInheritanceInfo {}
+pub struct FenceCreateInfo {
+    sType: i32, pNext: *u8, flags: u32
+}
+pub struct BufferCreateInfo {
+    sType: i32, pNext: *u8, flags: u32, size: u64, usage: u32, sharingMode: i32
+    queueFamilyIndexCount: u32, pQueueFamilyIndices: *u32
+}
+pub struct MemoryRequirements {
+    size: u64, alignment: u64, memoryTypeBits: u32
+}
+pub struct ImageCreateInfo {
+    sType: i32, pNext: *u8, flags: u32, imageType: i32, format: i32, extent: Extent3D
+    mipLevels: u32, arrayLayers: u32, samples: i32, tiling: i32, usage: u32, sharingMode: i32
+    queueFamilyIndexCount: u32, pQueueFamilyIndices: *u32, initialLayout: i32
+}
+pub struct ExternalMemoryImageCreateInfo {
+    sType: i32, pNext: *u8, handleTypes: u32
+}
+pub struct ImageDrmFormatModifierExplicitCreateInfoEXT {
+    sType: i32, pNext: *u8, drmFormatModifier: u64, drmFormatModifierPlaneCount: u32
+    pPlaneLayouts: *SubresourceLayout
+}
+pub struct ImageDrmFormatModifierListCreateInfoEXT {
+    sType: i32, pNext: *u8, drmFormatModifierCount: u32, pDrmFormatModifiers: *u64
+}
+pub struct ImageSubresource { aspectMask: u32, mipLevel: u32, arrayLayer: u32 }
+pub struct SubresourceLayout { offset: u64, size: u64, rowPitch: u64, arrayPitch: u64, depthPitch: u64 }
+pub struct ImageViewCreateInfo {
+    sType: i32, pNext: *u8, flags: u32, image: *Image, viewType: i32, format: i32
+    components: ComponentMapping, subresourceRange: ImageSubresourceRange
+}
+pub struct ComponentMapping {
+    r: i32, g: i32, b: i32, a: i32
+}
+pub struct ImageSubresourceRange {
+    aspectMask: u32, baseMipLevel: u32, levelCount: u32, baseArrayLayer: u32, layerCount: u32
+}
+pub struct MemoryAllocateInfo {
+    sType: i32, pNext: *u8, allocationSize: u64, memoryTypeIndex: u32
+}
+pub struct SamplerCreateInfo {
+    sType: i32, pNext: *u8, flags: u32, magFilter: i32, minFilter: i32, mipmapMode: i32
+    addressModeU: i32, addressModeV: i32, addressModeW: i32, mipLodBias: f32
+    anisotropyEnable: u32, maxAnisotropy: f32, compareEnable: u32, compareOp: i32, minLod: f32
+    maxLod: f32, borderColor: i32, unnormalizedCoordinates: u32
+}
+pub struct DescriptorSetLayoutCreateInfo {
+    sType: i32, pNext: *u8, flags: u32, bindingCount: u32
+    pBindings: *DescriptorSetLayoutBinding
+}
+pub struct DescriptorSetLayoutBinding {
+    binding: u32, descriptorType: i32, descriptorCount: u32, stageFlags: u32
+    pImmutableSamplers: **Sampler
+}
+pub struct DescriptorPoolCreateInfo {
+    sType: i32, pNext: *u8, flags: u32, maxSets: u32, poolSizeCount: u32
+    pPoolSizes: *DescriptorPoolSize
+}
+pub struct DescriptorPoolSize {
+    descriptorType: i32, descriptorCount: u32
+}
+pub struct DescriptorSetAllocateInfo {
+    sType: i32, pNext: *u8, descriptorPool: *DescriptorPool, descriptorSetCount: u32
+    pSetLayouts: **DescriptorSetLayout
+}
+pub struct WriteDescriptorSet {
+    sType: i32, pNext: *u8, dstSet: *DescriptorSet, dstBinding: u32, dstArrayElement: u32
+    descriptorCount: u32, descriptorType: i32, pImageInfo: *DescriptorImageInfo
+    pBufferInfo: *DescriptorBufferInfo, pTexelBufferView: **BufferView
+}
+pub struct DescriptorImageInfo {
+    sampler: *Sampler, imageView: *ImageView, imageLayout: i32
+}
+pub struct DescriptorBufferInfo {}
+pub struct CopyDescriptorSet {}
+pub struct PipelineLayoutCreateInfo {
+    sType: i32, pNext: *u8, flags: u32, setLayoutCount: u32, pSetLayouts: **DescriptorSetLayout
+    pushConstantRangeCount: u32, pPushConstantRanges: *PushConstantRange
+}
+pub struct PushConstantRange {
+    stageFlags: u32, offset: u32, size: u32
+}
+pub struct RenderPassCreateInfo {
+    sType: i32, pNext: *u8, flags: u32, attachmentCount: u32
+    pAttachments: *AttachmentDescription, subpassCount: u32, pSubpasses: *SubpassDescription
+    dependencyCount: u32, pDependencies: *SubpassDependency
+}
+pub struct AttachmentDescription {
+    flags: u32, format: i32, samples: i32, loadOp: i32, storeOp: i32, stencilLoadOp: i32
+    stencilStoreOp: i32, initialLayout: i32, finalLayout: i32
+}
+pub struct SubpassDescription {
+    flags: u32, pipelineBindPoint: i32, inputAttachmentCount: u32
+    pInputAttachments: *AttachmentReference, colorAttachmentCount: u32
+    pColorAttachments: *AttachmentReference, pResolveAttachments: *AttachmentReference
+    pDepthStencilAttachment: *AttachmentReference, preserveAttachmentCount: u32
+    pPreserveAttachments: *u32
+}
+pub struct AttachmentReference {
+    attachment: u32, layout: i32
+}
+pub struct SubpassDependency {
+    srcSubpass: u32, dstSubpass: u32, srcStageMask: u32, dstStageMask: u32, srcAccessMask: u32
+    dstAccessMask: u32, dependencyFlags: u32
+}
+pub struct FramebufferCreateInfo {
+    sType: i32, pNext: *u8, flags: u32, renderPass: *RenderPass, attachmentCount: u32
+    pAttachments: **ImageView, width: u32, height: u32, layers: u32
+}
+pub struct ShaderModuleCreateInfo {
+    sType: i32, pNext: *u8, flags: u32, codeSize: u64, pCode: *u32
+}
+pub struct GraphicsPipelineCreateInfo {
+    sType: i32, pNext: *u8, flags: u32, stageCount: u32
+    pStages: *PipelineShaderStageCreateInfo
+    pVertexInputState: *PipelineVertexInputStateCreateInfo
+    pInputAssemblyState: *PipelineInputAssemblyStateCreateInfo
+    pTessellationState: *PipelineTessellationStateCreateInfo
+    pViewportState: *PipelineViewportStateCreateInfo
+    pRasterizationState: *PipelineRasterizationStateCreateInfo
+    pMultisampleState: *PipelineMultisampleStateCreateInfo
+    pDepthStencilState: *PipelineDepthStencilStateCreateInfo
+    pColorBlendState: *PipelineColorBlendStateCreateInfo
+    pDynamicState: *PipelineDynamicStateCreateInfo, layout: *PipelineLayout
+    renderPass: *RenderPass, subpass: u32, basePipelineHandle: *Pipeline
+    basePipelineIndex: i32
+}
+pub struct PipelineShaderStageCreateInfo {
+    sType: i32, pNext: *u8, flags: u32, stage: i32, module: *ShaderModule, pName: *u8
+    pSpecializationInfo: *SpecializationInfo
+}
+pub struct SpecializationInfo {}
+pub struct PipelineVertexInputStateCreateInfo {
+    sType: i32, pNext: *u8, flags: u32, vertexBindingDescriptionCount: u32
+    pVertexBindingDescriptions: *VertexInputBindingDescription
+    vertexAttributeDescriptionCount: u32
+    pVertexAttributeDescriptions: *VertexInputAttributeDescription
+}
+pub struct VertexInputBindingDescription {
+    binding: u32, stride: u32, inputRate: i32
+}
+pub struct VertexInputAttributeDescription {
+    location: u32, binding: u32, format: i32, offset: u32
+}
+pub struct PipelineInputAssemblyStateCreateInfo {
+    sType: i32, pNext: *u8, flags: u32, topology: i32, primitiveRestartEnable: u32
+}
+pub struct PipelineTessellationStateCreateInfo {}
+pub struct PipelineViewportStateCreateInfo {
+    sType: i32, pNext: *u8, flags: u32, viewportCount: u32, pViewports: *Viewport
+    scissorCount: u32, pScissors: *Rect2D
+}
+pub struct Viewport {
+    x: f32, y: f32, width: f32, height: f32, minDepth: f32, maxDepth: f32
+}
+pub struct Rect2D {
+    offset: Offset2D, extent: Extent2D
+}
+pub struct Offset2D {
+    x: i32, y: i32
+}
+pub struct Extent2D {
+    width: u32, height: u32
+}
+pub struct PipelineRasterizationStateCreateInfo {
+    sType: i32, pNext: *u8, flags: u32, depthClampEnable: u32, rasterizerDiscardEnable: u32
+    polygonMode: i32, cullMode: u32, frontFace: i32, depthBiasEnable: u32
+    depthBiasConstantFactor: f32, depthBiasClamp: f32, depthBiasSlopeFactor: f32
+    lineWidth: f32
+}
+pub struct PipelineMultisampleStateCreateInfo {
+    sType: i32, pNext: *u8, flags: u32, rasterizationSamples: i32, sampleShadingEnable: u32
+    minSampleShading: f32, pSampleMask: *u32, alphaToCoverageEnable: u32, alphaToOneEnable: u32
+}
+pub struct PipelineDepthStencilStateCreateInfo {}
+pub struct PipelineColorBlendStateCreateInfo {
+    sType: i32, pNext: *u8, flags: u32, logicOpEnable: u32, logicOp: i32, attachmentCount: u32
+    pAttachments: *PipelineColorBlendAttachmentState, blendConstants: [4]f32
+}
+pub struct PipelineColorBlendAttachmentState {
+    blendEnable: u32, srcColorBlendFactor: i32, dstColorBlendFactor: i32, colorBlendOp: i32
+    srcAlphaBlendFactor: i32, dstAlphaBlendFactor: i32, alphaBlendOp: i32, colorWriteMask: u32
+}
+pub struct PipelineDynamicStateCreateInfo {
+    sType: i32, pNext: *u8, flags: u32, dynamicStateCount: u32, pDynamicStates: *i32
+}
+pub struct MemoryBarrier {
+    sType: i32, pNext: *u8, srcAccessMask: u32, dstAccessMask: u32
+}
+pub struct BufferMemoryBarrier {
+    sType: i32, pNext: *u8, srcAccessMask: u32, dstAccessMask: u32, srcQueueFamilyIndex: u32
+    dstQueueFamilyIndex: u32, buffer: *Buffer, offset: u64, size: u64
+}
+pub struct ImageMemoryBarrier {
+    sType: i32, pNext: *u8, srcAccessMask: u32, dstAccessMask: u32, oldLayout: i32
+    newLayout: i32, srcQueueFamilyIndex: u32, dstQueueFamilyIndex: u32, image: *Image
+    subresourceRange: ImageSubresourceRange
+}
+pub struct BufferImageCopy {
+    bufferOffset: u64, bufferRowLength: u32, bufferImageHeight: u32
+    imageSubresource: ImageSubresourceLayers, imageOffset: Offset3D, imageExtent: Extent3D
+}
+pub struct ImageSubresourceLayers {
+    aspectMask: u32, mipLevel: u32, baseArrayLayer: u32, layerCount: u32
+}
+pub struct Offset3D {
+    x: i32, y: i32, z: i32
+}
+pub struct RenderPassBeginInfo {
+    sType: i32, pNext: *u8, renderPass: *RenderPass, framebuffer: *Framebuffer
+    renderArea: Rect2D, clearValueCount: u32, pClearValues: *ClearValue
+}
+pub union ClearValue {
+    color: ClearColorValue, depthStencil: ClearDepthStencilValue
+}
+pub union ClearColorValue {
+    float32: [4]f32, int32: [4]i32, uint32: [4]u32
+}
+pub struct ClearDepthStencilValue {
+    depth: f32, stencil: u32
+}
+pub struct MemoryGetFdInfoKHR {
+    sType: i32, pNext: *u8, memory: *DeviceMemory, handleType: i32
+}
+pub struct MemoryFdPropertiesKHR { sType: i32, pNext: *u8, memoryTypeBits: u32 }
+pub struct ImportMemoryFdInfoKHR { sType: i32, pNext: *u8, handleType: i32, fd: i32 }
+pub struct ExternalMemoryBufferCreateInfo {
+    sType: i32, pNext: *u8, handleTypes: u32
+}
+pub struct ExportMemoryAllocateInfo {
+    sType: i32, pNext: *u8, handleTypes: u32
+}
+pub struct MemoryDedicatedAllocateInfo {
+    sType: i32, pNext: *u8, image: *Image, buffer: *Buffer
+}
+
+pub struct Dispatch {
+    createInstance: cfn(*InstanceCreateInfo, *AllocationCallbacks, **Instance) -> i32
+    destroyInstance: cfn(*Instance, *AllocationCallbacks)
+    enumeratePhysicalDevices: cfn(*Instance, *u32, **PhysicalDevice) -> i32
+    getPhysicalDeviceProperties: cfn(*PhysicalDevice, *PhysicalDeviceProperties)
+    getPhysicalDeviceProperties2: cfn(*PhysicalDevice, *PhysicalDeviceProperties2)
+    getPhysicalDeviceQueueFamilyProperties: cfn(*PhysicalDevice, *u32, *QueueFamilyProperties)
+    getPhysicalDeviceMemoryProperties: cfn(*PhysicalDevice, *PhysicalDeviceMemoryProperties)
+    getPhysicalDeviceFormatProperties: cfn(*PhysicalDevice, i32, *FormatProperties)
+    getPhysicalDeviceFormatProperties2: cfn(*PhysicalDevice, i32, *FormatProperties2)
+    getPhysicalDeviceImageFormatProperties2: cfn(*PhysicalDevice, *PhysicalDeviceImageFormatInfo2, *ImageFormatProperties2) -> i32
+    enumerateDeviceExtensionProperties: cfn(*PhysicalDevice, *u8, *u32, *ExtensionProperties) -> i32
+    getPhysicalDeviceExternalBufferProperties: cfn(*PhysicalDevice, *PhysicalDeviceExternalBufferInfo, *ExternalBufferProperties)
+    getDeviceProcAddr: cfn(*Device, *u8) -> *u8
+    createDevice: cfn(*PhysicalDevice, *DeviceCreateInfo, *AllocationCallbacks, **Device) -> i32
+    destroyDevice: cfn(*Device, *AllocationCallbacks)
+    deviceWaitIdle: cfn(*Device) -> i32
+    getDeviceQueue: cfn(*Device, u32, u32, **Queue)
+    queueSubmit: cfn(*Queue, u32, *SubmitInfo, *Fence) -> i32
+    createCommandPool: cfn(*Device, *CommandPoolCreateInfo, *AllocationCallbacks, **CommandPool) -> i32
+    destroyCommandPool: cfn(*Device, *CommandPool, *AllocationCallbacks)
+    allocateCommandBuffers: cfn(*Device, *CommandBufferAllocateInfo, **CommandBuffer) -> i32
+    beginCommandBuffer: cfn(*CommandBuffer, *CommandBufferBeginInfo) -> i32
+    endCommandBuffer: cfn(*CommandBuffer) -> i32
+    resetCommandPool: cfn(*Device, *CommandPool, u32) -> i32
+    createFence: cfn(*Device, *FenceCreateInfo, *AllocationCallbacks, **Fence) -> i32
+    destroyFence: cfn(*Device, *Fence, *AllocationCallbacks)
+    waitForFences: cfn(*Device, u32, **Fence, u32, u64) -> i32
+    resetFences: cfn(*Device, u32, **Fence) -> i32
+    createBuffer: cfn(*Device, *BufferCreateInfo, *AllocationCallbacks, **Buffer) -> i32
+    destroyBuffer: cfn(*Device, *Buffer, *AllocationCallbacks)
+    getBufferMemoryRequirements: cfn(*Device, *Buffer, *MemoryRequirements)
+    bindBufferMemory: cfn(*Device, *Buffer, *DeviceMemory, u64) -> i32
+    createImage: cfn(*Device, *ImageCreateInfo, *AllocationCallbacks, **Image) -> i32
+    destroyImage: cfn(*Device, *Image, *AllocationCallbacks)
+    getImageMemoryRequirements: cfn(*Device, *Image, *MemoryRequirements)
+    getImageSubresourceLayout: cfn(*Device, *Image, *ImageSubresource, *SubresourceLayout)
+    bindImageMemory: cfn(*Device, *Image, *DeviceMemory, u64) -> i32
+    createImageView: cfn(*Device, *ImageViewCreateInfo, *AllocationCallbacks, **ImageView) -> i32
+    destroyImageView: cfn(*Device, *ImageView, *AllocationCallbacks)
+    allocateMemory: cfn(*Device, *MemoryAllocateInfo, *AllocationCallbacks, **DeviceMemory) -> i32
+    freeMemory: cfn(*Device, *DeviceMemory, *AllocationCallbacks)
+    mapMemory: cfn(*Device, *DeviceMemory, u64, u64, u32, **u8) -> i32
+    unmapMemory: cfn(*Device, *DeviceMemory)
+    createSampler: cfn(*Device, *SamplerCreateInfo, *AllocationCallbacks, **Sampler) -> i32
+    destroySampler: cfn(*Device, *Sampler, *AllocationCallbacks)
+    createDescriptorSetLayout: cfn(*Device, *DescriptorSetLayoutCreateInfo, *AllocationCallbacks, **DescriptorSetLayout) -> i32
+    destroyDescriptorSetLayout: cfn(*Device, *DescriptorSetLayout, *AllocationCallbacks)
+    createDescriptorPool: cfn(*Device, *DescriptorPoolCreateInfo, *AllocationCallbacks, **DescriptorPool) -> i32
+    destroyDescriptorPool: cfn(*Device, *DescriptorPool, *AllocationCallbacks)
+    allocateDescriptorSets: cfn(*Device, *DescriptorSetAllocateInfo, **DescriptorSet) -> i32
+    updateDescriptorSets: cfn(*Device, u32, *WriteDescriptorSet, u32, *CopyDescriptorSet)
+    createPipelineLayout: cfn(*Device, *PipelineLayoutCreateInfo, *AllocationCallbacks, **PipelineLayout) -> i32
+    destroyPipelineLayout: cfn(*Device, *PipelineLayout, *AllocationCallbacks)
+    createRenderPass: cfn(*Device, *RenderPassCreateInfo, *AllocationCallbacks, **RenderPass) -> i32
+    destroyRenderPass: cfn(*Device, *RenderPass, *AllocationCallbacks)
+    createFramebuffer: cfn(*Device, *FramebufferCreateInfo, *AllocationCallbacks, **Framebuffer) -> i32
+    destroyFramebuffer: cfn(*Device, *Framebuffer, *AllocationCallbacks)
+    createShaderModule: cfn(*Device, *ShaderModuleCreateInfo, *AllocationCallbacks, **ShaderModule) -> i32
+    destroyShaderModule: cfn(*Device, *ShaderModule, *AllocationCallbacks)
+    createGraphicsPipelines: cfn(*Device, *PipelineCache, u32, *GraphicsPipelineCreateInfo, *AllocationCallbacks, **Pipeline) -> i32
+    destroyPipeline: cfn(*Device, *Pipeline, *AllocationCallbacks)
+    cmdPipelineBarrier: cfn(*CommandBuffer, u32, u32, u32, u32, *MemoryBarrier, u32, *BufferMemoryBarrier, u32, *ImageMemoryBarrier)
+    cmdCopyBufferToImage: cfn(*CommandBuffer, *Buffer, *Image, i32, u32, *BufferImageCopy)
+    cmdCopyImageToBuffer: cfn(*CommandBuffer, *Image, i32, *Buffer, u32, *BufferImageCopy)
+    cmdBeginRenderPass: cfn(*CommandBuffer, *RenderPassBeginInfo, i32)
+    cmdEndRenderPass: cfn(*CommandBuffer)
+    cmdBindPipeline: cfn(*CommandBuffer, i32, *Pipeline)
+    cmdBindVertexBuffers: cfn(*CommandBuffer, u32, u32, **Buffer, *u64)
+    cmdSetViewport: cfn(*CommandBuffer, u32, u32, *Viewport)
+    cmdSetScissor: cfn(*CommandBuffer, u32, u32, *Rect2D)
+    cmdBindDescriptorSets: cfn(*CommandBuffer, i32, *PipelineLayout, u32, u32, **DescriptorSet, u32, *u32)
+    cmdPushConstants: cfn(*CommandBuffer, *PipelineLayout, u32, u32, u32, *u8)
+    cmdDraw: cfn(*CommandBuffer, u32, u32, u32, u32)
+    getMemoryFdKHR: cfn(*Device, *MemoryGetFdInfoKHR, *i32) -> i32
+    getMemoryFdPropertiesKHR: cfn(*Device, i32, i32, *MemoryFdPropertiesKHR) -> i32
+}
+
+fn require(comptime T: type, library: *u8, name: *u8, slot: *T) -> bool {
+    if ffi.bind(library, name, slot) { return true }
+    put(2, "missing Vulkan command ")
+    put(2, name)
+    put(2, "\n")
+    false
+}
+
+pub fn resolve(library: *u8, d: *Dispatch) -> bool {
+    if !require(library, "vkCreateInstance", &d.createInstance) { return false }
+    if !require(library, "vkDestroyInstance", &d.destroyInstance) { return false }
+    if !require(library, "vkEnumeratePhysicalDevices", &d.enumeratePhysicalDevices) { return false }
+    if !require(library, "vkGetPhysicalDeviceProperties", &d.getPhysicalDeviceProperties) { return false }
+    if !require(library, "vkGetPhysicalDeviceProperties2", &d.getPhysicalDeviceProperties2) { return false }
+    if !require(library, "vkGetPhysicalDeviceQueueFamilyProperties", &d.getPhysicalDeviceQueueFamilyProperties) { return false }
+    if !require(library, "vkGetPhysicalDeviceMemoryProperties", &d.getPhysicalDeviceMemoryProperties) { return false }
+    if !require(library, "vkGetPhysicalDeviceFormatProperties", &d.getPhysicalDeviceFormatProperties) { return false }
+    if !require(library, "vkGetPhysicalDeviceFormatProperties2", &d.getPhysicalDeviceFormatProperties2) { return false }
+    if !require(library, "vkGetPhysicalDeviceImageFormatProperties2", &d.getPhysicalDeviceImageFormatProperties2) { return false }
+    if !require(library, "vkEnumerateDeviceExtensionProperties", &d.enumerateDeviceExtensionProperties) { return false }
+    if !require(library, "vkGetPhysicalDeviceExternalBufferProperties", &d.getPhysicalDeviceExternalBufferProperties) { return false }
+    if !require(library, "vkGetDeviceProcAddr", &d.getDeviceProcAddr) { return false }
+    if !require(library, "vkCreateDevice", &d.createDevice) { return false }
+    if !require(library, "vkDestroyDevice", &d.destroyDevice) { return false }
+    if !require(library, "vkDeviceWaitIdle", &d.deviceWaitIdle) { return false }
+    if !require(library, "vkGetDeviceQueue", &d.getDeviceQueue) { return false }
+    if !require(library, "vkQueueSubmit", &d.queueSubmit) { return false }
+    if !require(library, "vkCreateCommandPool", &d.createCommandPool) { return false }
+    if !require(library, "vkDestroyCommandPool", &d.destroyCommandPool) { return false }
+    if !require(library, "vkAllocateCommandBuffers", &d.allocateCommandBuffers) { return false }
+    if !require(library, "vkBeginCommandBuffer", &d.beginCommandBuffer) { return false }
+    if !require(library, "vkEndCommandBuffer", &d.endCommandBuffer) { return false }
+    if !require(library, "vkResetCommandPool", &d.resetCommandPool) { return false }
+    if !require(library, "vkCreateFence", &d.createFence) { return false }
+    if !require(library, "vkDestroyFence", &d.destroyFence) { return false }
+    if !require(library, "vkWaitForFences", &d.waitForFences) { return false }
+    if !require(library, "vkResetFences", &d.resetFences) { return false }
+    if !require(library, "vkCreateBuffer", &d.createBuffer) { return false }
+    if !require(library, "vkDestroyBuffer", &d.destroyBuffer) { return false }
+    if !require(library, "vkGetBufferMemoryRequirements", &d.getBufferMemoryRequirements) { return false }
+    if !require(library, "vkBindBufferMemory", &d.bindBufferMemory) { return false }
+    if !require(library, "vkCreateImage", &d.createImage) { return false }
+    if !require(library, "vkDestroyImage", &d.destroyImage) { return false }
+    if !require(library, "vkGetImageMemoryRequirements", &d.getImageMemoryRequirements) { return false }
+    if !require(library, "vkGetImageSubresourceLayout", &d.getImageSubresourceLayout) { return false }
+    if !require(library, "vkBindImageMemory", &d.bindImageMemory) { return false }
+    if !require(library, "vkCreateImageView", &d.createImageView) { return false }
+    if !require(library, "vkDestroyImageView", &d.destroyImageView) { return false }
+    if !require(library, "vkAllocateMemory", &d.allocateMemory) { return false }
+    if !require(library, "vkFreeMemory", &d.freeMemory) { return false }
+    if !require(library, "vkMapMemory", &d.mapMemory) { return false }
+    if !require(library, "vkUnmapMemory", &d.unmapMemory) { return false }
+    if !require(library, "vkCreateSampler", &d.createSampler) { return false }
+    if !require(library, "vkDestroySampler", &d.destroySampler) { return false }
+    if !require(library, "vkCreateDescriptorSetLayout", &d.createDescriptorSetLayout) { return false }
+    if !require(library, "vkDestroyDescriptorSetLayout", &d.destroyDescriptorSetLayout) { return false }
+    if !require(library, "vkCreateDescriptorPool", &d.createDescriptorPool) { return false }
+    if !require(library, "vkDestroyDescriptorPool", &d.destroyDescriptorPool) { return false }
+    if !require(library, "vkAllocateDescriptorSets", &d.allocateDescriptorSets) { return false }
+    if !require(library, "vkUpdateDescriptorSets", &d.updateDescriptorSets) { return false }
+    if !require(library, "vkCreatePipelineLayout", &d.createPipelineLayout) { return false }
+    if !require(library, "vkDestroyPipelineLayout", &d.destroyPipelineLayout) { return false }
+    if !require(library, "vkCreateRenderPass", &d.createRenderPass) { return false }
+    if !require(library, "vkDestroyRenderPass", &d.destroyRenderPass) { return false }
+    if !require(library, "vkCreateFramebuffer", &d.createFramebuffer) { return false }
+    if !require(library, "vkDestroyFramebuffer", &d.destroyFramebuffer) { return false }
+    if !require(library, "vkCreateShaderModule", &d.createShaderModule) { return false }
+    if !require(library, "vkDestroyShaderModule", &d.destroyShaderModule) { return false }
+    if !require(library, "vkCreateGraphicsPipelines", &d.createGraphicsPipelines) { return false }
+    if !require(library, "vkDestroyPipeline", &d.destroyPipeline) { return false }
+    if !require(library, "vkCmdPipelineBarrier", &d.cmdPipelineBarrier) { return false }
+    if !require(library, "vkCmdCopyBufferToImage", &d.cmdCopyBufferToImage) { return false }
+    if !require(library, "vkCmdCopyImageToBuffer", &d.cmdCopyImageToBuffer) { return false }
+    if !require(library, "vkCmdBeginRenderPass", &d.cmdBeginRenderPass) { return false }
+    if !require(library, "vkCmdEndRenderPass", &d.cmdEndRenderPass) { return false }
+    if !require(library, "vkCmdBindPipeline", &d.cmdBindPipeline) { return false }
+    if !require(library, "vkCmdBindVertexBuffers", &d.cmdBindVertexBuffers) { return false }
+    if !require(library, "vkCmdSetViewport", &d.cmdSetViewport) { return false }
+    if !require(library, "vkCmdSetScissor", &d.cmdSetScissor) { return false }
+    if !require(library, "vkCmdBindDescriptorSets", &d.cmdBindDescriptorSets) { return false }
+    if !require(library, "vkCmdPushConstants", &d.cmdPushConstants) { return false }
+    if !require(library, "vkCmdDraw", &d.cmdDraw) { return false }
+    true
+}
+
+pub fn resolve_dma(d: *Dispatch, device: *Device) -> bool {
+    d.getMemoryFdKHR = d.getDeviceProcAddr(device, "vkGetMemoryFdKHR") as cfn(*Device, *MemoryGetFdInfoKHR, *i32) -> i32
+    d.getMemoryFdPropertiesKHR = d.getDeviceProcAddr(device, "vkGetMemoryFdPropertiesKHR") as cfn(*Device, i32, i32, *MemoryFdPropertiesKHR) -> i32
+    d.getMemoryFdKHR != null
+}

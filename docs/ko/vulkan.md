@@ -8,7 +8,7 @@ jway는 클라이언트 소켓, 창 상태, 커밋한 픽셀을 관리합니다.
 ## 릴리스에서 받아 실행하기
 
 실행 환경에는 Linux, glibc 2.34 이상, `libvulkan.so.1`, Vulkan 1.1 드라이버가
-필요합니다. [v0.3.0](https://github.com/jihoop-lang/jway/releases/tag/v0.3.0)에서
+필요합니다. [v0.4.0](https://github.com/jihoop-lang/jway/releases/tag/v0.4.0)에서
 CPU에 맞는 `jway-vulkan` 압축 파일(`x86_64` 또는 `aarch64`)과
 짝이 맞는 `.sha256` 파일을 받으세요. 빈 디렉터리에 두 파일만 놓고 다음 명령을 실행하세요.
 
@@ -21,10 +21,8 @@ export JWAY_VULKAN="$PWD/bin/jway-vulkan"
 
 ## 소스에서 빌드하기
 
-최신 jway 소스와 gui 0.5.1 소스를 나란히 두세요. Vulkan 컴포지터 빌드에는 gui의
-[canvas](https://github.com/jihoop-lang/gui/tree/v0.5.1/canvas) 디렉터리만
-필요합니다. 글꼴, 위젯, 이미지 디코더나 별도 패키지를 받지 않아도 됩니다.
-현재 Jihoop 컴파일러로 작업 공간 루트에서 빌드하세요.
+Jihoop 0.20.1 이상으로 작업 공간 루트에서 빌드하세요. 컴포지터는 jway에 포함된
+[canvas](../../canvas/mod.jhp)를 사용하므로 gui 저장소가 필요 없습니다.
 
 ```sh
 export PATH="$PWD/jihoop/out:$PATH"
@@ -125,11 +123,13 @@ DMA-BUF 창과 공유 메모리 창을 함께 표시할 수 있습니다.
 
 ## 직접 컴포지터 작성하기
 
-jway, gui와 나란히 만든 프로젝트의 `project.jhp`에 다음 의존성을
+jway만 쓰려면 Vulkan 예제처럼 `import jway.canvas as ui`로 불러오세요. import를 유지하면서 canvas와 gui를 바꾸려면 별칭을 따로 쓰세요.
+
+jway와 나란히 만든 프로젝트의 `project.jhp`에 다음 의존성을
 추가하세요. 경로는 매니페스트가 있는 디렉터리를 기준으로 합니다.
 
 ```text
-pub fn dependencies() = [path("jway", "../jway"), path("canvas", "../gui/canvas")]
+pub fn dependencies() = [path("jway", "../jway"), path("canvas", "../jway/canvas")]
 ```
 
 다음 예제는 화면 없이 한 프레임을 그립니다. 클라이언트를 받으려면

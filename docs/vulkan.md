@@ -9,7 +9,7 @@ textured rectangle and lets Vulkan clip and blend the stack.
 
 The runtime needs Linux, glibc 2.34 or later, `libvulkan.so.1` and a Vulkan 1.1
 driver. Download the `jway-vulkan` archive for your CPU (`x86_64` or `aarch64`)
-and its matching `.sha256` file from [v0.3.0](https://github.com/jihoop-lang/jway/releases/tag/v0.3.0).
+and its matching `.sha256` file from [v0.4.0](https://github.com/jihoop-lang/jway/releases/tag/v0.4.0).
 Put just these two files in an empty directory and run the following commands there.
 
 ```sh
@@ -21,10 +21,8 @@ export JWAY_VULKAN="$PWD/bin/jway-vulkan"
 
 ## Build from source
 
-Place a current jway checkout and gui 0.5.1 side by side. The compositor build reads only
-[canvas](https://github.com/jihoop-lang/gui/tree/v0.5.1/canvas) from gui.
-It needs no fonts, widgets, image decoders or other packages.
-Build from the workspace root with the current Jihoop compiler.
+Build from the workspace root with Jihoop 0.20.1 or later. The compositor uses
+the bundled [canvas](../canvas/mod.jhp) package and needs no gui checkout.
 
 ```sh
 export PATH="$PWD/jihoop/out:$PATH"
@@ -125,11 +123,13 @@ before importing it.
 
 ## Write your own compositor
 
-For a project beside jway and gui, add the following dependencies to
+With jway alone, use `import jway.canvas as ui` as in the Vulkan example. To switch between canvas and gui without changing imports, use a separate alias.
+
+For a project beside jway, add the following dependencies to
 `project.jhp`. The paths are relative to the manifest.
 
 ```text
-pub fn dependencies() = [path("jway", "../jway"), path("canvas", "../gui/canvas")]
+pub fn dependencies() = [path("jway", "../jway"), path("canvas", "../jway/canvas")]
 ```
 
 This complete example draws one offscreen frame. Replace the null socket

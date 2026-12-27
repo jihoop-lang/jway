@@ -1,0 +1,85 @@
+// zwp_text_input_v3, version 1. The compositor routes keyboard input to
+// the selected IM. Never synthesize a second key from an IM commit.
+struct TextInput {
+    manager: i64, id: i64, purpose: i64, entered: bool
+    cursor: Rect, moved: bool, serial: u32, stale: bool
+    pending: *mem.Buffer, commit: *mem.Buffer, begin: i64, end: i64, visible: bool
+}
+
+fn reset_text(t: *TextInput) {
+    t.pending.len = 0
+    t.commit.len = 0
+    t.begin = 0
+    t.end = 0
+}
+
+fn apply_text(s: *Display) -> bool {
+    let t = &s.text
+    let r = t.cursor
+    if t.moved && r.width > 0 && r.height > 0 {
+        if !request(s, t.id, 6, [r.x, r.y, r.width, r.height]) { return false }
+    }
+    t.moved = false
+    t.serial += 1
+    bare(s, t.id, 7)
+}
+
+fn enable(s: *Display) -> bool {
+    let t = &s.text
+    t.moved = true
+    t.stale = false
+    // No surrounding text. The PTY owns editing and may be reading a
+    // password. Only the purpose and caret rectangle leave the window.
+    bare(s, t.id, 1) && request(s, t.id, 5, [0, t.purpose]) && apply_text(s)
+}
+
+// Read one nullable, padded Wayland string. Cursor offsets are signed
+// UTF-8 byte offsets. No part of this edit is visible until done.
+fn text_string(t: *TextInput, p: *u32, bytes: i64, preview: bool) -> bool {
+    if bytes < 4 { return false }
+    let size = p[0] as i64
+    let padded = (size + 3) & -4
+    let tail = if preview { 8 } else { 0 }
+    if bytes != padded + 4 + tail || size > events.TEXT_LIMIT { return false }
+    let b = if preview { t.pending } else { t.commit }
+    let data = (p + 1) as *u8
+    b.len = 0
+    if size > 0 {
+        if data[size - 1] != 0 { return false }
+        mem.append(b, data, size - 1)
+    }
+    if preview {
+        t.begin = p[1 + padded / 4] as i32 as i64
+        t.end = p[2 + padded / 4] as i32 as i64
+    }
+    true
+}
+
+fn text_event(s: *Display, op: i64, p: *u32, bytes: i64) -> bool {
+    let t = &s.text
+    if op == 0 || op == 1 {
+        if bytes != 4 { return false }
+        if p[0] as i64 != s.surface { return true }
+        reset_text(t)
+        t.entered = op == 0
+        if t.visible { events.input_text(&s.events, s.arena, null, 0, true, 0, 0) }
+        t.visible = false
+        if t.entered { return enable(s) }
+        return true
+    }
+    if !t.entered { return true }
+    if op == 2 || op == 3 { return text_string(t, p, bytes, op == 2) }
+    // We did not advertise support for editing surrounding text.
+    if op == 4 { return bytes == 8 }
+    if op != 5 || bytes != 4 { return false }
+    events.input_text(&s.events, s.arena, t.commit.data, t.commit.len, false, 0, 0)
+    if t.visible || t.pending.len > 0 {
+        events.input_text(&s.events, s.arena, t.pending.data, t.pending.len, true, t.begin, t.end)
+    }
+    t.visible = t.pending.len > 0
+    reset_text(t)
+    // A serial mismatch never discards input. Defer new protocol state
+    // until the compositor catches up with our last commit.
+    t.stale = p[0] != t.serial
+    !t.moved || t.stale || apply_text(s)
+}

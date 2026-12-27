@@ -1,0 +1,178 @@
+fn check(status: i32, operation: *u8) -> bool {
+    if status == 0 { return true }
+    put(2, operation)
+    put(2, " failed with VkResult ")
+    put_int(2, status as i64)
+    put(2, "\n")
+    false
+}
+
+fn dimensions(r: *Renderer, width: i64, height: i64) -> bool {
+    let limits = &r.properties.limits
+    width > 0 && height > 0 && width <= 8192 && height <= 8192 &&
+    width <= limits.maxFramebufferWidth as i64 && height <= limits.maxFramebufferHeight as i64 &&
+    width <= limits.maxImageDimension2D as i64 && height <= limits.maxImageDimension2D as i64
+}
+
+fn family(a: *mem.Arena, r: *Renderer, gpu: *vk.PhysicalDevice) -> i64 {
+    var count = 0u32
+    r.d.getPhysicalDeviceQueueFamilyProperties(gpu, &count, null)
+    if count == 0 || count > 4096 { return -1 }
+    let queues = mem.alloc_array(vk.QueueFamilyProperties, a, count as i64)
+    r.d.getPhysicalDeviceQueueFamilyProperties(gpu, &count, queues)
+    var i = 0
+    while i < count as i64 {
+        if queues[i].queueCount != 0 && (queues[i].queueFlags & 1) != 0 { return i }
+        i += 1
+    }
+    -1
+}
+
+fn formats(r: *Renderer, gpu: *vk.PhysicalDevice) -> bool {
+    var fmt = zeroed(vk.FormatProperties)
+    r.d.getPhysicalDeviceFormatProperties(gpu, BGRA, &fmt)
+    // Color attachment, blend, transfer source.
+    if (fmt.optimalTilingFeatures & 0x4180) != 0x4180 { return false }
+    // Sampled image, linear filtering, transfer destination.
+    (fmt.optimalTilingFeatures & 0x9001) == 0x9001
+}
+
+// Linux statx has the same 256-byte layout on both targets. Jihoop
+// 0.18.1's FileInfo.device identifies the filesystem, not the DRM node.
+struct Statx {
+    fields: [16]u64, rdev_major: u32, rdev_minor: u32, rest: [15]u64
+}
+
+// Save the device identity while the caller still owns the fd. An
+// unmatched node (e.g. VKMS) keeps the ordinary Vulkan device ranking.
+fn select_node(r: *Renderer, fd: i64) -> bool {
+    if r == null || r.library != null || fd < 0 || fd > 0x7fffffff ||
+       os_fd_info(fd).kind != 0x2000 { return false }
+    let libc = ffi.open("libc.so.6")
+    if libc == null { return false }
+    let statx = ffi.symbol(libc, "statx") as cfn(i32, *u8, i32, u32, *Statx) -> i32
+    var info = zeroed(Statx)
+    let ok = statx != null && statx(fd as i32, "", 0x1000, 0x7ff, &info) == 0
+    ffi.close(libc)
+    if !ok || info.rdev_major != 226 { return false }
+    r.preferred_major = info.rdev_major as i64
+    r.preferred_minor = info.rdev_minor as i64
+    true
+}
+
+fn matches_drm(a: *mem.Arena, r: *Renderer, gpu: *vk.PhysicalDevice) -> bool {
+    if r.preferred_major == 0 { return false }
+    var names: [1]*u8 = ["VK_EXT_physical_device_drm"]
+    if supported(a, r, gpu, &names[0], 1) == 0 { return false }
+    var drm = zeroed(vk.PhysicalDeviceDrmPropertiesEXT)
+    drm.sType = 1000353000
+    var props = zeroed(vk.PhysicalDeviceProperties2)
+    props.sType = 1000059001
+    props.pNext = (&drm) as *u8
+    r.d.getPhysicalDeviceProperties2(gpu, &props)
+    (drm.hasPrimary != 0 && drm.primaryMajor == r.preferred_major && drm.primaryMinor == r.preferred_minor) ||
+    (drm.hasRender != 0 && drm.renderMajor == r.preferred_major && drm.renderMinor == r.preferred_minor)
+}
+
+fn choose(a: *mem.Arena, r: *Renderer) -> bool {
+    var count = 0u32
+    if !check(r.d.enumeratePhysicalDevices(r.instance, &count, null), "vkEnumeratePhysicalDevices") ||
+       count == 0 || count > 1024 { return false }
+    let devices = mem.alloc_array(*vk.PhysicalDevice, a, count as i64)
+    if !check(r.d.enumeratePhysicalDevices(r.instance, &count, devices), "vkEnumeratePhysicalDevices") { return false }
+    var best = 0
+    var i = 0
+    while i < count as i64 {
+        let gpu = devices[i]
+        i += 1
+        var props = zeroed(vk.PhysicalDeviceProperties)
+        r.d.getPhysicalDeviceProperties(gpu, &props)
+        if props.apiVersion < 0x401000 || props.limits.maxImageDimension2D as i64 < r.side || !formats(r, gpu) { continue }
+        let queue = family(a, r, gpu)
+        if queue < 0 { continue }
+        var score = 1
+        if props.deviceType == 1 { score = 2 }
+        if props.deviceType == 2 { score = 3 }
+        if matches_drm(a, r, gpu) { score += 3 }
+        if score > best {
+            best = score
+            r.gpu = gpu
+            r.properties = props
+            r.family = queue as u32
+        }
+    }
+    if best == 0 { put(2, "no compatible Vulkan 1.1 graphics device\n"); return false }
+    r.d.getPhysicalDeviceMemoryProperties(r.gpu, &r.memory)
+    true
+}
+
+// Count the supported prefix of a list ordered by dependency.
+fn supported(a: *mem.Arena, r: *Renderer, gpu: *vk.PhysicalDevice, names: **u8, n: i64) -> i64 {
+    let list = r.d.enumerateDeviceExtensionProperties
+    var count = 0u32
+    if list(gpu, null, &count, null) != 0 || count == 0 || count > 16384 { return 0 }
+    let extensions = mem.alloc_array(vk.ExtensionProperties, a, count as i64)
+    if list(gpu, null, &count, extensions) != 0 { return 0 }
+    var i = 0
+    while i < n {
+        var j = 0
+        while j < count as i64 && !equal(&extensions[j].extensionName[0], names[i]) { j += 1 }
+        if j == count as i64 { return i }
+        i += 1
+    }
+    n
+}
+
+fn buffer_export(r: *Renderer) -> bool {
+    var info = zeroed(vk.PhysicalDeviceExternalBufferInfo)
+    info.sType = 1000071002
+    info.usage = 2
+    info.handleType = 0x200
+    var props = zeroed(vk.ExternalBufferProperties)
+    props.sType = 1000071003
+    r.d.getPhysicalDeviceExternalBufferProperties(r.gpu, &info, &props)
+    (props.externalMemoryProperties.externalMemoryFeatures & 2) != 0
+}
+
+fn start(a: *mem.Arena, r: *Renderer, allow_dma: bool) -> bool {
+    var app = zeroed(vk.ApplicationInfo)
+    app.pApplicationName = "Jihoop GUI"
+    app.pEngineName = "Jihoop"
+    app.apiVersion = 0x401000
+    var info = zeroed(vk.InstanceCreateInfo)
+    info.sType = 1
+    info.pApplicationInfo = &app
+    let d = &r.d
+    if !check(d.createInstance(&info, null, &r.instance), "vkCreateInstance") || !choose(a, r) { return false }
+
+    var priority = 1.0f32
+    var queue = zeroed(vk.DeviceQueueCreateInfo)
+    queue.sType = 2
+    queue.queueFamilyIndex = r.family
+    queue.queueCount = 1
+    queue.pQueuePriorities = &priority
+    var device = zeroed(vk.DeviceCreateInfo)
+    device.sType = 3
+    device.queueCreateInfoCount = 1
+    device.pQueueCreateInfos = &queue
+    var names: [5]*u8 = ["VK_KHR_external_memory_fd", "VK_EXT_external_memory_dma_buf", "VK_EXT_queue_family_foreign",
+                         "VK_EXT_image_drm_format_modifier", "VK_KHR_image_format_list"]
+    if allow_dma {
+        // Three extensions for buffers, plus two for modifier images.
+        let count = supported(a, r, r.gpu, &names[0], 5)
+        if count >= 3 { device.enabledExtensionCount = if count == 5 { 5 } else { 3 } }
+        device.ppEnabledExtensionNames = &names[0]
+    }
+    if !check(d.createDevice(r.gpu, &device, null, &r.device), "vkCreateDevice") { return false }
+    if device.enabledExtensionCount >= 3 && vk.resolve_dma(d, r.device) {
+        r.dma = buffer_export(r)
+        if device.enabledExtensionCount == 5 { image_limits(a, r) }
+    }
+    d.getDeviceQueue(r.device, r.family, 0, &r.queue)
+    var pool = vk.CommandPoolCreateInfo { sType: 39, pNext: null, flags: 1, queueFamilyIndex: r.family }
+    if !check(d.createCommandPool(r.device, &pool, null, &r.pool), "vkCreateCommandPool") { return false }
+    var cmd = vk.CommandBufferAllocateInfo { sType: 40, pNext: null, commandPool: r.pool, level: 0, commandBufferCount: 1 }
+    if !check(d.allocateCommandBuffers(r.device, &cmd, &r.commands), "vkAllocateCommandBuffers") { return false }
+    var fence = vk.FenceCreateInfo { sType: 8, pNext: null, flags: 0 }
+    check(d.createFence(r.device, &fence, null, &r.fence), "vkCreateFence")
+}

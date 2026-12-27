@@ -1,0 +1,68 @@
+import "../vulkan/mod.jhp" as gpu
+import "window.jhp" { Window }
+import "canvas.jhp" { picture }
+import "coords.jhp" { Rect, rect, bounded, physical }
+
+pub import "../vulkan/mod.jhp" { Image, DmaBuf }
+
+pub fn can_import_dmabuf(w: *Window) -> bool {
+    w != null && w.arena != null && w.renderer.import_limit.width > 0
+}
+
+// The descriptor remains owned by the caller. The producer must keep the
+// contents stable until the last presentation or explicit read completes.
+pub fn import_dmabuf(w: *Window, plane: DmaBuf) -> Image {
+    if !can_import_dmabuf(w) { return zeroed(Image) }
+    gpu.import_dmabuf(&w.renderer, plane)
+}
+
+pub fn read_dmabuf(w: *Window, img: Image, dst: *u8, bytes: i64) -> bool {
+    w != null && w.arena != null && gpu.read_dmabuf(&w.renderer, img, dst, bytes)
+}
+
+// The upload finishes before return. The input can be reused immediately.
+pub fn image_rgba(w: *Window, width: i64, height: i64, data: *u8, bytes: i64) -> Image {
+    if w == null || w.arena == null { return zeroed(Image) }
+    gpu.image_rgba(&w.renderer, width, height, data, bytes)
+}
+
+// Tightly packed, premultiplied BGRA8, as returned by read_pixels. Start
+// with a zeroed handle. Replace its contents before drawing it each frame.
+pub fn upload_bgra(w: *Window, img: *Image, width: i64, height: i64, data: *u8, bytes: i64) -> bool {
+    w != null && w.arena != null && gpu.upload_bgra(&w.renderer, &w.frame, img, width, height, data, bytes)
+}
+
+pub fn free_image(w: *Window, img: Image) -> bool {
+    w != null && gpu.free_image(&w.renderer, img, &w.frame)
+}
+
+// The source is in image pixels. Only the destination follows window scale.
+pub fn image_region(w: *Window, img: Image, src: Rect, dst: Rect) -> bool {
+    if w == null || !w.drawing || !gpu.valid_image(&w.renderer, img) ||
+       !bounded(src) || src.x < 0 || src.y < 0 || src.width == 0 || src.height == 0 ||
+       src.x + src.width > img.width || src.y + src.height > img.height || !bounded(dst) { return false }
+    let x = src.x as f32
+    let y = src.y as f32
+    let width = src.width as f32
+    let height = src.height as f32
+    let size = f32x4(img.width as f32, img.height as f32, img.width as f32, img.height as f32)
+    let uv = f32x4(x, y, width, height) / size
+    let limits = f32x4(x + 0.5f32, y + 0.5f32, x + width - 0.5f32, y + height - 0.5f32) / size
+    picture(w, physical(dst, w.scale), img.slot, uv, limits)
+}
+
+pub fn image(w: *Window, img: Image, dst: Rect) -> bool {
+    image_region(w, img, rect(0, 0, img.width, img.height), dst)
+}
+
+// Align the first sample with the first texel when reducing a pixel grid.
+// At 2:1, for example, output pixels sample columns 0, 2, 4, ... . Keep
+// the usual center alignment on axes that are enlarged.
+pub fn blit(w: *Window, img: Image, dst: Rect) -> bool {
+    if w == null || !w.drawing || !gpu.valid_image(&w.renderer, img) || !bounded(dst) { return false }
+    let box = physical(dst, w.scale)
+    if box.width == 0 || box.height == 0 { return true }
+    let x = if img.width > box.width { 0.5f32 / img.width as f32 - 0.5f32 / box.width as f32 } else { 0.0f32 }
+    let y = if img.height > box.height { 0.5f32 / img.height as f32 - 0.5f32 / box.height as f32 } else { 0.0f32 }
+    picture(w, box, img.slot, f32x4(x, y, 1.0, 1.0), f32x4(0.0, 0.0, 1.0, 1.0))
+}

@@ -6,7 +6,7 @@ import std.testing { expect_equal, expect }
 // Compose alternating buffers and inspect shared attachments on a third device.
 pub fn test_scanout(ctx: *Context) {
     unset_env(ctx, "JIHOOP_GUI_SHM")
-    let canvas = format(ctx.mem, f"{ctx.root}/../gui/canvas")
+    let canvas = format(ctx.mem, f"{ctx.root}/canvas")
     consumer(ctx, read(ctx, "tests/scanout.jhp"), canvas, ctx.opt, "")
 }
 

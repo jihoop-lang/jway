@@ -1,7 +1,7 @@
 // The server and the Vulkan drawing library meet here. Both the private
 // readback server and a nested compositor use the same texture cache.
 import jway.output.vulkan as gpu
-import canvas as ui
+import jway.canvas as ui
 include "../importer.jhp"
 
 module vk = gpu.Vulkan(ui)

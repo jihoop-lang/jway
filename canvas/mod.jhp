@@ -1,0 +1,12 @@
+// Standalone Vulkan and Wayland entry point. No fonts, codecs or widgets.
+pub import "src/api.jhp" *
+import "src/window.jhp" { initialize }
+
+// On Linux, pass argv + argc + 1 to use the process's display settings.
+pub fn open(w: *Window, title: *u8, width: i64, height: i64, entries: **u8) -> bool {
+    title != null && initialize(w, title, width, height, entries, 1)
+}
+
+pub fn offscreen(w: *Window, width: i64, height: i64) -> bool {
+    initialize(w, null, width, height, null, 1)
+}

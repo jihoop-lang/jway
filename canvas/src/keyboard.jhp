@@ -1,0 +1,138 @@
+// Translate the display server's keymap into Unicode scalars and named
+// controls. Applications opt in so physical Key/Scan users keep their API.
+import "events.jhp" as e
+import std.ffi
+import libjihoop.linux { os_fd_info, os_unmap }
+import libjihoop.numbers { LINUX_NR_MMAP }
+
+pub struct Keyboard {
+    active: bool, lib: *u8, state: *u8
+    modifiers: i64, rate: i64, delay: i64, repeat: i64, due: i64
+    unicode: cfn(u32) -> u32
+    release: cfn(*u8)
+    update: cfn(*u8, u32, u32, u32, u32, u32, u32) -> u32
+    lookup: cfn(*u8, u32) -> u32
+    keymap: cfn(*u8) -> *u8
+    repeats: cfn(*u8, u32) -> i32
+}
+
+pub fn close(k: *Keyboard) {
+    if k.state != null { k.release(k.state) }
+    if k.lib != null { ffi.close(k.lib) }
+    *k = zeroed(Keyboard)
+}
+
+pub fn open(k: *Keyboard) -> bool {
+    if k.active { return true }
+    let lib = ffi.open("libxkbcommon.so.0")
+    if lib == null { return false }
+    k.lib = lib
+    if !ffi.bind(lib, "xkb_keysym_to_utf32", &k.unicode) ||
+       !ffi.bind(lib, "xkb_state_unref", &k.release) ||
+       !ffi.bind(lib, "xkb_state_update_mask", &k.update) ||
+       !ffi.bind(lib, "xkb_state_key_get_one_sym", &k.lookup) ||
+       !ffi.bind(lib, "xkb_state_get_keymap", &k.keymap) ||
+       !ffi.bind(lib, "xkb_keymap_key_repeats", &k.repeats) {
+        close(k)
+        return false
+    }
+    k.active = true
+    true
+}
+
+fn compile(k: *Keyboard, data: *u8) -> *u8 {
+    var context: cfn(u32) -> *u8 = null
+    var drop_context: cfn(*u8) = null
+    var parse: cfn(*u8, *u8, u32, u32) -> *u8 = null
+    var drop_map: cfn(*u8) = null
+    var create: cfn(*u8) -> *u8 = null
+    if !ffi.bind(k.lib, "xkb_context_new", &context) ||
+       !ffi.bind(k.lib, "xkb_context_unref", &drop_context) ||
+       !ffi.bind(k.lib, "xkb_keymap_new_from_string", &parse) ||
+       !ffi.bind(k.lib, "xkb_keymap_unref", &drop_map) ||
+       !ffi.bind(k.lib, "xkb_state_new", &create) { return null }
+    let ctx = context(0)
+    if ctx == null { return null }
+    let map = parse(ctx, data, 1, 0)
+    drop_context(ctx)
+    if map == null { return null }
+    let state = create(map)
+    drop_map(map)
+    state
+}
+
+// The compositor sends a shared file. Map it privately to avoid changing
+// its shared read offset. The caller still owns the descriptor.
+pub fn load(k: *Keyboard, fd: i64, bytes: i64) -> bool {
+    if !k.active || fd < 0 || bytes < 2 || bytes > 16777216 { return false }
+    if os_fd_info(fd).size < bytes { return false }
+    let address = syscall(LINUX_NR_MMAP, 0, bytes, 1, 2, fd, 0)
+    if address < 0 { return false }
+    let data = address as *u8
+    let next = if data[bytes - 1] == 0 { compile(k, data) } else { null }
+    os_unmap(data, bytes)
+    if next == null { return false }
+    if k.state != null { k.release(k.state) }
+    k.state = next
+    k.due = 0
+    true
+}
+
+// Map the compositor's XKB modifier mask to the public event flags.
+fn mods(mask: i64) -> i64 {
+    var value = mask & 1
+    if (mask & 4) != 0 { value = value | e.CTRL }
+    if (mask & 8) != 0 { value = value | e.ALT }
+    if (mask & 64) != 0 { value = value | e.SUPER }
+    value
+}
+
+pub fn update(k: *Keyboard, depressed: u32, latched: u32, locked: u32, group: u32) {
+    k.modifiers = mods((depressed | latched | locked) as i64)
+    if k.state != null { k.update(k.state, depressed, latched, locked, 0, 0, group) }
+}
+
+fn translate(k: *Keyboard, sym: i64) -> i64 {
+    if sym == 0xff08 { return 8 }
+    if sym == 0xff09 || sym == 0xfe20 || sym == 0xff89 { return 9 }
+    if sym == 0xff0d || sym == 0xff8d { return 13 }
+    if sym == 0xff1b { return 27 }
+    if sym == 0xff31 { return e.HANGUL }
+    if sym == 0xff50 || sym == 0xff95 { return e.HOME }
+    if sym == 0xff51 || sym == 0xff96 { return e.LEFT }
+    if sym == 0xff52 || sym == 0xff97 { return e.UP }
+    if sym == 0xff53 || sym == 0xff98 { return e.RIGHT }
+    if sym == 0xff54 || sym == 0xff99 { return e.DOWN }
+    if sym == 0xff55 || sym == 0xff9a { return e.PAGE_UP }
+    if sym == 0xff56 || sym == 0xff9b { return e.PAGE_DOWN }
+    if sym == 0xff57 || sym == 0xff9c { return e.END }
+    if sym == 0xff63 || sym == 0xff9e { return e.INSERT }
+    if sym == 0xffff || sym == 0xff9f { return e.DELETE }
+    if sym >= 0xffbe && sym <= 0xffc9 { return e.F1 + sym - 0xffbe }
+    if k.unicode == null { return 0 }
+    k.unicode(sym as u32) as i64
+}
+
+pub fn press(k: *Keyboard, q: *e.Queue, key: i64, down: bool, now: i64) {
+    if k.state == null { return }
+    if !down {
+        if k.repeat == key { k.due = 0 }
+        return
+    }
+    let code = translate(k, k.lookup(k.state, key as u32) as i64)
+    if code == 0 { return }
+    e.push(q, e.Stroke(code, k.modifiers))
+    k.due = 0
+    if k.rate > 0 && k.repeats(k.keymap(k.state), key as u32) != 0 {
+        k.repeat = key
+        k.due = now + k.delay
+    }
+}
+
+pub fn tick(k: *Keyboard, now: i64) -> e.Event {
+    if k.due == 0 || k.due > now || k.state == null || k.rate <= 0 { return e.Timeout }
+    k.due = now + 1000 / k.rate
+    let code = translate(k, k.lookup(k.state, k.repeat as u32) as i64)
+    if code != 0 { return e.Stroke(code, k.modifiers) }
+    e.Timeout
+}

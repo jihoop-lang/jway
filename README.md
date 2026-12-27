@@ -1,6 +1,8 @@
-# jway 0.3.0
+# jway 0.4.0
 
 [Manual](https://jihoop-lang.github.io/jway/) · [한국어](README.ko.md) · [Jihoop API](mod.jhp) · [Automation API](automation.jhp) · [Apache-2.0](LICENSE)
+
+jway is a Wayland compositor library. Import `jway` for the server API and choose your own window management policy. The [headless example](examples/headless.jhp) and its [driver](examples/driver.jhp) implement the `jway` command used by gui and jterm tests. [Canvas](canvas/mod.jhp) provides optional Vulkan drawing and Wayland client support.
 
 Build a small Wayland compositor in Jihoop or run a real Wayland client on a
 private, headless Linux output. The default server is a static executable
@@ -10,12 +12,12 @@ wlroots, GPU or desktop session.
 
 The optional [Vulkan compositor](docs/vulkan.md) runs headless, inside
 a Wayland window or on a [DRM/KMS monitor](docs/kms.md).
-It uses the standalone `canvas` package for graphics.
+Use `import jway.canvas as ui` for graphics with the same jway dependency.
 You can use the same drawing code in a desktop built with the full gui.
 
 ## Try it
 
-Use Git and [Jihoop 0.20.0 or later](https://jihoop-lang.github.io/jihoop/#install).
+Use Git and [Jihoop 0.20.1 or later](https://jihoop-lang.github.io/jihoop/#install).
 Install the headless compositor and check its version with
 
 ```sh
