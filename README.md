@@ -27,7 +27,7 @@ Follow the [Vulkan guide](docs/vulkan.md) to verify the archive and select a dev
 Run these commands at the workspace root with the current sibling
 `jihoop`, `jihoop-script` and `jbuild` checkouts built. The [GUI example](examples/hello.jhps)
 also needs the sibling `gui` checkout and a working Vulkan driver.
-jbuild pins Jihoop 0.18.1 in [toolchain](toolchain/jihoop.jihoop). If you
+jbuild pins Jihoop 0.19.0 in [toolchain](toolchain/jihoop.jihoop). If you
 already have that compiler, set `JIHOOP` to its absolute path to skip the
 toolchain fetch. The last three commands try the optional compositor.
 

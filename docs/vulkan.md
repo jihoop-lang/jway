@@ -21,10 +21,10 @@ export JWAY_VULKAN="$PWD/bin/jway-vulkan"
 
 ## Build from source
 
-Place jway 0.2.1 and gui 0.5.0 side by side. The compositor build reads only
-[canvas](https://github.com/jihoop-lang/gui/tree/v0.5.0/canvas) from gui.
+Place jway 0.2.1 and gui 0.5.1 side by side. The compositor build reads only
+[canvas](https://github.com/jihoop-lang/gui/tree/v0.5.1/canvas) from gui.
 It needs no fonts, widgets, image decoders or other packages.
-Build from the workspace root with Jihoop 0.18.1.
+Build from the workspace root with Jihoop 0.19.0.
 
 ```sh
 export PATH="$PWD/jbuild/out:$PWD/jihoop-script/out:$PWD/jihoop/out:$PATH"

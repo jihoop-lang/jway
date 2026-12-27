@@ -21,10 +21,10 @@ export JWAY_VULKAN="$PWD/bin/jway-vulkan"
 
 ## 소스에서 빌드하기
 
-jway 0.2.1과 gui 0.5.0 소스를 나란히 두세요. Vulkan 컴포지터 빌드에는 gui의
-[canvas](https://github.com/jihoop-lang/gui/tree/v0.5.0/canvas) 디렉터리만
+jway 0.2.1과 gui 0.5.1 소스를 나란히 두세요. Vulkan 컴포지터 빌드에는 gui의
+[canvas](https://github.com/jihoop-lang/gui/tree/v0.5.1/canvas) 디렉터리만
 필요합니다. 글꼴, 위젯, 이미지 디코더나 별도 패키지를 받지 않아도 됩니다.
-작업 공간 루트에서 Jihoop 0.18.1로 빌드하세요.
+작업 공간 루트에서 Jihoop 0.19.0로 빌드하세요.
 
 ```sh
 export PATH="$PWD/jbuild/out:$PWD/jihoop-script/out:$PWD/jihoop/out:$PATH"

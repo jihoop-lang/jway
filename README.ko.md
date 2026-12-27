@@ -27,8 +27,8 @@ Vulkan이나 DRM/KMS를 쓰려면 [v0.2.1](https://github.com/jihoop-lang/jway/r
 이웃한 `jihoop`, `jihoop-script`, `jbuild` 저장소의 현재 코드를 빌드한 뒤
 작업 공간 루트에서 다음 명령을 실행하세요. [GUI 예제](examples/hello.jhps)에는
 이웃한 `gui` 저장소와 Vulkan 드라이버도 필요합니다. jbuild는
-[toolchain](toolchain/jihoop.jihoop)에 고정한 Jihoop 0.18.1을 씁니다.
-이미 빌드한 0.18.1이 있으면 `JIHOOP`에 컴파일러의 절대 경로를 지정하고
+[toolchain](toolchain/jihoop.jihoop)에 고정한 Jihoop 0.19.0을 씁니다.
+이미 빌드한 0.19.0이 있으면 `JIHOOP`에 컴파일러의 절대 경로를 지정하고
 toolchain을 받는 단계는 건너뛰어도 됩니다. 마지막 세 명령으로 선택 기능인
 Vulkan 컴포지터를 실행합니다.
 
