@@ -14,7 +14,7 @@ fn setup(f: *Fixture) -> bool {
 
 fn finish(f: *Fixture) {
     close(&f.d)
-    os_close(f.tx)
+    os_close(f.tx);
 }
 
 fn send(f: *Fixture, kind: i64, code: i64, value: i64) -> bool {

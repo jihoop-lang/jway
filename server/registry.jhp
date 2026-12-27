@@ -50,7 +50,7 @@ fn globals(s: *Server) -> i64 {
 
 fn advertise_plane(c: *Client, id: i64, v: i64, format: i64) {
     if v >= 3 { event(c, id, 1, [format, 0, 0]) }
-    else { event(c, id, 0, [format]) }
+    else { event(c, id, 0, [format]) };
 }
 
 fn output(c: *Client, id: i64, v: i64) -> bool {

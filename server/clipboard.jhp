@@ -77,7 +77,7 @@ fn offer_selection(c: *Client) {
     lookup(c, id).generation = sel.generation
     event(c, c.device, 0, [id])
     label(c, id, 0, sel.mime)
-    event(c, c.device, 5, [id])
+    event(c, c.device, 5, [id]);
 }
 
 fn change_selection(s: *Server, owner: *Client, source: i64, mime: *u8) {

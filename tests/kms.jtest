@@ -3,6 +3,9 @@ group kms "Linux atomic KMS without access to a display" {
     test lifecycle "Refuse an invalid display and keep the caller's descriptor open on failure" {
         native "tests/kms.jhp" "lifecycle" "${variant}" stdout ""
     }
+    test connectors "Map adjacent DRM connector IDs to C strings and handle unknown IDs" {
+        native "tests/kms.jhp" "connectors" "${variant}" stdout ""
+    }
     test layout "Keep ioctl sizes, field offsets and 16-bit mode timings compatible with Linux" {
         native "tests/kms.jhp" "layout" "${variant}" stdout ""
     }

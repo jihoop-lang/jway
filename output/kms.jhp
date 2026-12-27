@@ -35,9 +35,11 @@ pub struct Display {
 }
 
 pub fn kind_name(kind: i64) -> *u8 {
-    let names = ["Unknown", "VGA", "DVI-I", "DVI-D", "DVI-A", "Composite", "SVIDEO", "LVDS",
-                 "Component", "DIN", "DP", "HDMI-A", "HDMI-B", "TV", "eDP", "Virtual",
-                 "DSI", "DPI", "Writeback", "SPI", "USB"]
+    let names: [21]*u8 = [
+        "Unknown", "VGA", "DVI-I", "DVI-D", "DVI-A", "Composite", "SVIDEO", "LVDS",
+        "Component", "DIN", "DP", "HDMI-A", "HDMI-B", "TV", "eDP", "Virtual",
+        "DSI", "DPI", "Writeback", "SPI", "USB"
+    ]
     if kind < 0 || kind > 20 { return names[0] }
     names[kind]
 }

@@ -45,7 +45,7 @@ fn primary(d: *Display, crtc: u32, mask: i64) -> bool {
     let rc = request(d.fd, GET_PLANES, &list)
     if rc < 0 { return result(d, rc, "cannot enumerate KMS planes") }
     if list.count > 256 { return result(d, -7, "too many KMS planes") }
-    var attrs = ["type"]
+    var attrs: [1]*u8 = ["type"]
     var chosen = 0u32
     var i = 0
     while i < list.count as i64 {
@@ -73,8 +73,10 @@ fn primary(d: *Display, crtc: u32, mask: i64) -> bool {
     if chosen == 0 { return result(d, -95, "no compatible XR24 primary plane") }
     let s = &d.state
     s.objects[2] = chosen
-    var names = ["FB_ID", "CRTC_ID", "SRC_X", "SRC_Y", "SRC_W", "SRC_H",
-                 "CRTC_X", "CRTC_Y", "CRTC_W", "CRTC_H"]
+    var names: [10]*u8 = [
+        "FB_ID", "CRTC_ID", "SRC_X", "SRC_Y", "SRC_W", "SRC_H",
+        "CRTC_X", "CRTC_Y", "CRTC_W", "CRTC_H"
+    ]
     properties(d, chosen, PLANE, &names[0], 10, &s.props[3], &s.saved[3])
 }
 
@@ -83,8 +85,8 @@ fn configure(d: *Display, crtc: u32, mask: i64, mode: *Mode) -> bool {
     s.objects[0] = d.connector as u32
     s.objects[1] = crtc
     s.counts = [1u32, 2u32, 10u32]
-    var link = ["CRTC_ID"]
-    var pipe = ["MODE_ID", "ACTIVE"]
+    var link: [1]*u8 = ["CRTC_ID"]
+    var pipe: [2]*u8 = ["MODE_ID", "ACTIVE"]
     if !properties(d, s.objects[0], CONNECTOR, &link[0], 1, &s.props[0], &s.saved[0]) ||
        !properties(d, crtc, CRTC, &pipe[0], 2, &s.props[1], &s.saved[1]) ||
        !primary(d, crtc, mask) { return false }
