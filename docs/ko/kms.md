@@ -98,6 +98,15 @@ SIGINT 또는 SIGTERM을 보내세요. 정상 종료 시 프레임버퍼를 해�
 직접 출력이 불가능하면 첫 화면을 표시하기 전에 종료합니다. 옵션을 빼면
 필요한 경우 합성된 화면을 CPU로 복사해 매핑한 버퍼에 쓸 수 있습니다.
 
+독립 캔버스에서는 `jway.output.scanout`을 불러오세요. KMS 출력과 픽셀 크기가
+같은 오프스크린 캔버스를 열고 `scanout.prepare(&display, &window, false)`를
+한 번 호출합니다. 두 버퍼 슬롯을 검사한 뒤 `Direct`, `Mapped`, `Unavailable`
+중 하나를 반환합니다. 직접 출력만 허용하려면 true를 넘기세요. 그리기를
+마치면 `scanout.present(&display, &window, mode)`를 호출합니다. 종료할 때는
+캔버스보다 먼저 KMS 출력을 닫으세요. 여러 입력 장치의 키와 버튼 상태는
+0으로 초기화한 `ev.Held` 하나에 `ev.change(&held, code, down)`으로 모읍니다.
+처음 누를 때와 마지막으로 뗄 때만 true를 돌려줍니다.
+
 [KMS API](../../output/kms.jhp)는 0으로 초기화한 `kms.Display`를 받습니다.
 목록은 `kms.probe`로 조회하고 출력은 `kms.open`으로 준비합니다. 이름이
 `_fd`로 끝나는 함수는 빌린 디스크립터를 복제합니다. 각 슬롯에서

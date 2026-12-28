@@ -1,6 +1,7 @@
 // An explicit DRM card or lease and optional evdev paths. The example
 // never tries to take a display or discover input devices on its own.
 import jway.output.kms as kms
+import jway.output.scanout as scanout
 import jway.input.evdev as ev
 import std.io { print, print_int, put_int }
 import libjihoop.linux { PollFd, os_poll_fds, poll_events, os_open_flags }
@@ -8,8 +9,8 @@ import libjihoop.numbers { LINUX_NR_RT_SIGPROCMASK, LINUX_NR_SIGNALFD4 }
 
 struct Monitor {
     display: kms.Display, seat: Seat
-    paths: [8]*u8, devices: [8]ev.Device, count: i64, held: [275]i64
-    signals: i64, old_mask: i64, cursor: bool, dirty: bool, scanout: bool
+    paths: [8]*u8, devices: [8]ev.Device, count: i64, keys: ev.Held
+    signals: i64, old_mask: i64, cursor: bool, dirty: bool, mode: scanout.Mode
     dma: bool, zero_copy: bool, presented: bool
 }
 
@@ -80,21 +81,10 @@ fn watch_exit(m: *Monitor) -> bool {
     false
 }
 
-fn scanout_slot(d: *kms.Display, w: *ui.Window, index: i64) -> bool {
-    let plane = ui.export_dmabuf(w, index)
-    if plane.fd < 0 { return false }
-    let ok = kms.import_bgra(d, index, plane.fd, plane.stride)
-    os_close(plane.fd)
-    ok && kms.test(d, index)
-}
-
 fn prepare_monitor(m: *Monitor, w: *ui.Window) -> bool {
     let d = &m.display
-    m.scanout = scanout_slot(d, w, 0) && scanout_slot(d, w, 1)
-    if m.zero_copy && !m.scanout { return false }
-    if !m.scanout && (d.lost || !kms.dumb(d, 0) || !kms.dumb(d, 1) || !kms.test(d, 0) || !kms.test(d, 1)) {
-        return false
-    }
+    m.mode = scanout.prepare(d, w, m.zero_copy)
+    if m.mode == scanout.Unavailable { return false }
     m.seat.x = d.width / 2
     m.seat.y = d.height / 2
     put(2, "jway: KMS connector ")
@@ -105,19 +95,12 @@ fn prepare_monitor(m: *Monitor, w: *ui.Window) -> bool {
     put_int(2, d.plane)
     put(2, " / ")
     put(2, ui.device(w))
-    put(2, if m.scanout { " / Vulkan DMA-BUF scanout\n" } else { " / mapped KMS buffers\n" })
+    put(2, if m.mode == scanout.Direct { " / Vulkan DMA-BUF scanout\n" } else { " / mapped KMS buffers\n" })
     true
 }
 
 fn bound(v: i64, length: i64) -> i64 {
     if v < 0 { 0 } else if v >= length { length - 1 } else { v }
-}
-
-fn edge(m: *Monitor, code: i64, down: bool) -> bool {
-    if down { m.held[code] += 1; return m.held[code] == 1 }
-    if m.held[code] == 0 { return false }
-    m.held[code] -= 1
-    m.held[code] == 0
 }
 
 // Bound the work per device so a continuous pointer stream cannot starve
@@ -131,10 +114,10 @@ fn input(m: *Monitor, s: *way.Server, dev: *ev.Device) -> bool {
         if rc == 0 { return true }
         match event {
             ev.Key(code, down) => {
-                if edge(m, code, down) {
+                if ev.change(&m.keys, code, down) {
                     // Ctrl+Alt+Backspace closes the direct session.
-                    if code == 14 && down && (m.held[29] > 0 || m.held[97] > 0) &&
-                       (m.held[56] > 0 || m.held[100] > 0) { return false }
+                    if code == 14 && down && (ev.pressed(&m.keys, 29) || ev.pressed(&m.keys, 97)) &&
+                       (ev.pressed(&m.keys, 56) || ev.pressed(&m.keys, 100)) { return false }
                     way.key(s, code, down)
                 }
             }
@@ -144,7 +127,7 @@ fn input(m: *Monitor, s: *way.Server, dev: *ev.Device) -> bool {
                 motion(s, &m.seat, bound(m.seat.x + dx, s.width), bound(m.seat.y + dy, s.height))
             }
             ev.Button(code, down) => {
-                if edge(m, code, down) {
+                if ev.change(&m.keys, code, down) {
                     m.cursor = true
                     m.dirty = true
                     pointer(s, &m.seat, code, down, m.seat.x, m.seat.y)
@@ -174,16 +157,12 @@ fn cursor(w: *ui.Window, x: i64, y: i64) -> bool {
 
 fn paint_monitor(m: *Monitor, out: *Output, s: *way.Server) -> bool {
     let d = &m.display
-    let slot = if d.front == 0 { 1 } else { 0 }
     let w = &out.window
     arrange(s, &m.seat)
     if m.seat.pressed != 0 && (s.focused == null || m.seat.pressed != s.focused.id) { cancel_grab(&m.seat) }
     if !ui.clear(w, 0x121620) || !vk.draw(s, w, &out.cache) ||
        (m.cursor && !cursor(w, m.seat.x, m.seat.y)) { return false }
-    if m.scanout {
-        if !ui.present_dmabuf(w, slot) { return false }
-    } else if !ui.present(w) || !kms.write(d, slot, ui.read_pixels(w), d.width * d.height * 4) { return false }
-    if !kms.present(d, slot) { return false }
+    if !scanout.present(d, w, m.mode) { return false }
     if s.trace && !m.presented && s.focused != null && way.mapped(s.focused) {
         put(2, "jway: KMS window presented\n")
         m.presented = true

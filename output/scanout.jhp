@@ -1,0 +1,40 @@
+// Pair an offscreen canvas with a single atomic KMS output. Keep both
+// render targets alive until the caller restores the display with kms.close.
+import "kms.jhp" as kms
+import "../canvas/mod.jhp" as ui
+import libjihoop.linux { os_close }
+
+pub type Mode = Unavailable | Mapped | Direct
+
+fn slot(d: *kms.Display, w: *ui.Window, index: i64) -> bool {
+    let plane = ui.export_dmabuf(w, index)
+    if plane.fd < 0 { return false }
+    let ok = kms.import_bgra(d, index, plane.fd, plane.stride)
+    os_close(plane.fd)
+    ok && kms.test(d, index)
+}
+
+// Test both targets before the first modeset. Call after kms.open and
+// ui.offscreen. Mapped buffers also work with software Vulkan drivers.
+pub fn prepare(d: *kms.Display, w: *ui.Window, require_direct: bool) -> Mode {
+    if d == null || w == null || d.front >= 0 || d.width <= 0 || d.height <= 0 ||
+       d.width != w.pixels_w || d.height != w.pixels_h { return Unavailable }
+    if slot(d, w, 0) && slot(d, w, 1) { return Direct }
+    if require_direct || d.lost || !kms.dumb(d, 0) || !kms.dumb(d, 1) ||
+       !kms.test(d, 0) || !kms.test(d, 1) { return Unavailable }
+    Mapped
+}
+
+// A blocking commit releases the other slot for use by the next frame.
+pub fn present(d: *kms.Display, w: *ui.Window, mode: Mode) -> bool {
+    if d == null || w == null || d.width != w.pixels_w || d.height != w.pixels_h { return false }
+    let index = if d.front == 0 { 1 } else { 0 }
+    match mode {
+        Unavailable => { return false }
+        Direct => { if !ui.present_dmabuf(w, index) { return false } }
+        Mapped => {
+            if !ui.present(w) || !kms.write(d, index, ui.read_pixels(w), d.width * d.height * 4) { return false }
+        }
+    }
+    kms.present(d, index)
+}

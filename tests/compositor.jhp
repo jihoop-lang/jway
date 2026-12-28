@@ -1,4 +1,7 @@
 import "../automation.jhp" as way
+import "../canvas/mod.jhp" as canvas_api
+import "../output/kms.jhp" as kms
+import "../output/scanout.jhp" as scanout
 import "../examples/vulkan/project.jhp" as manifest
 import "../testing/fixture.jhp" as fixture
 import "../testing/nested.jhp" { black, nested }
@@ -14,6 +17,18 @@ fn rejected(ctx: *Context, options: way.Options, diagnostic: str) {
         Ok(d) => { way.close(d); fail("unexpected compositor startup") }
         Err(message) => expect(contains(message, diagnostic))
     }
+}
+
+// Reject an unopened output and preserve the in-progress canvas on a failed scanout selection.
+pub fn test_targets() {
+    var display = zeroed(kms.Display)
+    var window = zeroed(canvas_api.Window)
+    expect(canvas_api.offscreen(&window, 11, 9) && canvas_api.clear(&window, 0x234567))
+    expect(scanout.prepare(&display, &window, false) == scanout.Unavailable)
+    expect(!scanout.present(&display, &window, scanout.Mapped))
+    expect(!scanout.present(null, &window, scanout.Direct))
+    expect(canvas_api.present(&window))
+    canvas_api.close(&window)
 }
 
 // Select a Vulkan device, inspect an odd-sized output and reject CPU fallback.

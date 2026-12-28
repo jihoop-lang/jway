@@ -25,6 +25,23 @@ const CODES = 0x113 // Through BTN_MIDDLE inclusive.
 const READ_BATCH = 32
 const MAX_REPORT = 512
 
+// Combine key and button edges from multiple Device streams. Each stream
+// filters repeats and emits synthetic releases on disconnect.
+pub struct Held { private count: [CODES]i64 }
+
+pub fn pressed(keys: *Held, code: i64) -> bool {
+    code > 0 && code < CODES && keys.count[code] > 0
+}
+
+// Report only the seat's first press and last release of a code.
+pub fn change(keys: *Held, code: i64, down: bool) -> bool {
+    if code < 1 || code >= CODES || (code >= 256 && code < BTN_LEFT) { return false }
+    if down { keys.count[code] += 1; return keys.count[code] == 1 }
+    if keys.count[code] == 0 { return false }
+    keys.count[code] -= 1
+    keys.count[code] == 0
+}
+
 struct Edge { code: u16, down: bool }
 struct Wheel { steps: i64, units: i64, precise: bool }
 struct Report {

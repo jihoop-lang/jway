@@ -1,11 +1,24 @@
 // Use a nonblocking pipe for the wire records. No host input node is opened.
 import "../input/evdev.jhp" *
 import "../input/keys.jhp" as keys
-import std.testing { expect_equal }
+import std.testing { expect, expect_equal }
 import libjihoop.linux { Pipe, os_pipe, os_close, os_write, os_wait_fd, POLLIN }
 
 struct Fixture { d: Device, tx: i64 }
 struct Record { seconds: i64, micros: i64, kind: u16, code: u16, value: i32 }
+
+// Keep a modifier or mouse button held until the last device releases it.
+pub fn test_held() {
+    var keys = zeroed(Held)
+    for code in [29, 56, 0x110, 0x112] {
+        expect(change(&keys, code, true))
+        expect(!change(&keys, code, true))
+        expect(!change(&keys, code, false) && pressed(&keys, code))
+        expect(change(&keys, code, false) && !pressed(&keys, code))
+        expect(!change(&keys, code, false))
+    }
+    for code in [-1, 0, 256, 0x113] { expect(!change(&keys, code, true) && !pressed(&keys, code)) }
+}
 
 // Use the same physical codes for compositor bindings and automated input.
 pub fn test_names() {
