@@ -7,11 +7,13 @@ import std.io { print, print_int, put_int }
 import libjihoop.linux { PollFd, os_poll_fds, poll_events, os_open_flags }
 import libjihoop.numbers { LINUX_NR_RT_SIGPROCMASK, LINUX_NR_SIGNALFD4 }
 
+module output = scanout.Scanout(ui)
+
 struct Monitor {
     display: kms.Display, seat: Seat
     paths: [8]*u8, devices: [8]ev.Device, count: i64, keys: ev.Held
     signals: i64, old_mask: i64, cursor: bool, dirty: bool, mode: scanout.Mode
-    dma: bool, zero_copy: bool, presented: bool
+    dma: bool, zero_copy: bool, presented: bool, cursor_box: ui.Rect
 }
 
 fn kms_error(d: *kms.Display) -> i64 {
@@ -83,7 +85,7 @@ fn watch_exit(m: *Monitor) -> bool {
 
 fn prepare_monitor(m: *Monitor, w: *ui.Window) -> bool {
     let d = &m.display
-    m.mode = scanout.prepare(d, w, m.zero_copy)
+    m.mode = output.prepare(d, w, m.zero_copy)
     if m.mode == scanout.Unavailable { return false }
     m.seat.x = d.width / 2
     m.seat.y = d.height / 2
@@ -118,7 +120,7 @@ fn input(m: *Monitor, s: *way.Server, dev: *ev.Device) -> bool {
                     // Ctrl+Alt+Backspace closes the direct session.
                     if code == 14 && down && (ev.pressed(&m.keys, 29) || ev.pressed(&m.keys, 97)) &&
                        (ev.pressed(&m.keys, 56) || ev.pressed(&m.keys, 100)) { return false }
-                    way.key(s, code, down)
+                    seat_key(s, code, down)
                 }
             }
             ev.Motion(dx, dy) => {
@@ -159,16 +161,23 @@ fn paint_monitor(m: *Monitor, out: *Output, s: *way.Server) -> bool {
     let d = &m.display
     let w = &out.window
     arrange(s, &m.seat)
-    if m.seat.pressed != 0 && (s.focused == null || m.seat.pressed != s.focused.id) { cancel_grab(&m.seat) }
-    if !ui.clear(w, 0x121620) || !vk.draw(s, w, &out.cache) ||
-       (m.cursor && !cursor(w, m.seat.x, m.seat.y)) { return false }
-    if !scanout.present(d, w, m.mode) { return false }
+    if !queue_scene(out, s, 0x121620) { return false }
+    var box = zeroed(ui.Rect)
+    if m.cursor {
+        box = ui.rect(m.seat.x - 3, m.seat.y - 3, 18, 26)
+        if !cursor(w, m.seat.x, m.seat.y) { return false }
+    }
+    if m.cursor_box.x != box.x || m.cursor_box.y != box.y || m.cursor_box.width != box.width {
+        if !ui.damage(w, m.cursor_box) || !ui.damage(w, box) { return false }
+    }
+    if !output.present(d, w, m.mode) || !presented(out, s) { return false }
+    m.seat.view = &out.frames[out.displayed]
+    m.cursor_box = box
     if s.trace && !m.presented && s.focused != null && way.mapped(s.focused) {
         put(2, "jway: KMS window presented\n")
         m.presented = true
     }
     m.dirty = false
-    out.drawn = s.revision
     true
 }
 
@@ -176,13 +185,20 @@ fn monitor_loop(m: *Monitor, out: *Output, s: *way.Server) -> i64 {
     var set = zeroed(way.Watches)
     // 32 server watches, eight input devices and the exit signal.
     var fds = zeroed([41]PollFd)
+    s.schedule_frames = true
     var check = os_millis() + 1000
     while true {
         if os_millis() >= check {
             if !kms.connected(&m.display) { return kms_error(&m.display) }
             check = os_millis() + 1000
         }
+        var delay = -1
         if m.dirty || s.revision != out.drawn {
+            delay = scene.wait(&out.clock, s, 1, os_millis())
+            if delay < 0 { return 1 }
+        }
+        if delay == 0 {
+            delay = -1
             if !paint_monitor(m, out, s) {
                 if m.display.status != 0 { return kms_error(&m.display) }
                 return startup_error(false, "cannot draw KMS frame")
@@ -199,7 +215,8 @@ fn monitor_loop(m: *Monitor, out: *Output, s: *way.Server) -> i64 {
             set.pending = set.pending || ev.pending(dev)
             i += 1
         }
-        let left = check - os_millis()
+        var left = check - os_millis()
+        if delay >= 0 && delay < left { left = delay }
         let ready = os_poll_fds(&fds[0], set.count + 1 + m.count, if set.pending || left < 0 { 0 } else { left })
         if ready == -4 { continue }
         if ready < 0 { return 1 }
@@ -216,6 +233,7 @@ fn monitor_loop(m: *Monitor, out: *Output, s: *way.Server) -> i64 {
             i += 1
         }
         if way.poll(s, 0, -1) < 0 { return 1 }
+        seat_events(s, &m.seat)
     }
     1
 }

@@ -1,6 +1,6 @@
 // Keep backing storage independent of reusable Wayland object ids. The
-// lifetime is bounded by live wl_buffers and two references per surface
-// (one pending attachment, one committed direct plane).
+// lifetime is bounded by live wl_buffers and three references per surface
+// (pending requests, a synchronized commit and a displayed direct plane).
 struct Buffer {
     id: i64, pending: i64, readers: i64, next: *Buffer
     plane: Plane, opaque: bool, importer: *Importer, direct: bool
@@ -30,6 +30,10 @@ fn recycle(c: *Client, b: *Buffer) {
 }
 
 fn discard(c: *Client, obj: *Object) {
+    if obj.extra != null {
+        obj.extra.next = c.free_extra
+        c.free_extra = obj.extra
+    }
     if obj.buffer != null {
         obj.buffer.id = 0
         recycle(c, obj.buffer)
@@ -39,11 +43,7 @@ fn discard(c: *Client, obj: *Object) {
 }
 
 fn drop_pending(w: *Window) {
-    if w.attachment != null {
-        w.attachment.pending -= 1
-        recycle(w.client, w.attachment)
-        w.attachment = null
-    }
+    release_state(w, &w.requests)
     w.pending = 0
     w.attached = false
 }
@@ -70,7 +70,7 @@ fn read_buffer(b: *Buffer, pixels: *u8) -> bool {
     let importer = b.importer
     if importer != null {
         if !importer.read(importer.context, &b.plane, pixels) { return false }
-    } else if !read_rows(&b.plane, pixels) { return false }
+    } else { return read_area(&b.plane, pixels, rect(0, 0, b.plane.width, b.plane.height), b.opaque) }
     if b.opaque {
         let colors = pixels as *u32
         let count = b.plane.width * b.plane.height

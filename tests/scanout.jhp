@@ -1,27 +1,70 @@
 // Three independent Vulkan devices. Only the final observer reads pixels.
 import jway as way
+import jway.scene as scene
 import jway.output.vulkan as gpu
 import canvas as ui
 import libjihoop.socket
 import libjihoop.linux *
-import std.bytes { length, copy_bytes }
+import std.bytes { equal }
 import "@jway/testing/client.jhp" *
 
 module direct = gpu.Direct(ui)
 module vk = gpu.Vulkan(ui)
 
-fn attach_plane(s: *way.Server, fd: i64, src: *ui.Window, slot: i64) -> bool {
+fn attach_plane(s: *way.Server, fd: i64, src: *ui.Window, slot: i64, alternate: bool) -> bool {
     let plane = ui.export_dmabuf(src, slot)
     if plane.fd < 0 { return false }
     let ok = send(fd, [12, 1, 13], -1) &&
         send(fd, [13, 1, 0, plane.offset, plane.stride, 0, 0], plane.fd) &&
-        send(fd, [13, 3, 14 + slot, 17, 9, if slot == 0 { way.XR24 } else { way.AR24 }, 0], -1) &&
+        send(fd, [13, 3, 14 + slot, 17, 9, if slot == 0 || !alternate { way.XR24 } else { way.AR24 }, 0], -1) &&
         send(fd, [13, 0], -1) && way.poll(s, 100, -1) == 1 && receive(fd, 1, 1) == 13
     os_close(plane.fd)
     ok
 }
 
-fn main() -> i64 {
+// Move an opaque tile over a fixed background. The visible damage is two
+// 2x2 squares. After each swap both devices must also repair the older tile.
+fn repair(s: *way.Server, fd: i64, src: *ui.Window, out: *ui.Window,
+          observer: *ui.Window, targets: *ui.Image, cache: *gpu.Cache(ui.Window, ui.Image)) -> i64 {
+    var pixels = zeroed([273]u32)
+    var frames = zeroed([2]scene.Frame)
+    var area = zeroed(way.Region)
+    for i in 0..12 {
+        let slot = i % 2
+        let x = 2 + (i % 4) * 4
+        let old = 2 + ((i + 3) % 4) * 4
+        let tile = ui.rect(x, 3, 2, 2)
+        if !ui.clear(src, 0x143658) || !ui.fill(src, tile, 0xf0d480) { return 12 }
+        if i > 0 && (!ui.damage(src, tile) || !ui.damage(src, ui.rect(old, 3, 2, 2)) ||
+                     !send(fd, [6, 2, old, 3, 2, 2], -1) || !send(fd, [6, 2, x, 3, 2, 2], -1)) { return 13 }
+        if !ui.present_dmabuf(src, slot) || !send(fd, [6, 1, 14 + slot, 0, 0], -1) ||
+           !send(fd, [6, 6], -1) || way.poll(s, 100, -1) != 1 { return 14 }
+        if i > 0 && receive(fd, 15 - slot, 0) != 0 { return 15 }
+        if s.focused == null || s.focused.pixels != null || (i == 0 && !way.move(s.focused, -1, 2)) ||
+           !scene.desktop(&frames[slot], s, 1) ||
+           !scene.changes(s, &frames[1 - slot], &frames[slot], &area) ||
+           !ui.clear(out, 0x001122) || !vk.frame(s, out, cache, &frames[slot]) { return 16 }
+        for n in 0..area.count {
+            let b = area.boxes[n]
+            if !ui.damage(out, ui.rect(b.x, b.y, b.width, b.height)) { return 17 }
+        }
+        if !ui.present_dmabuf(out, slot) || s.focused.pixels != null ||
+           !ui.read_dmabuf(observer, targets[slot], (&pixels[0]) as *u8, 1092) { return 18 }
+        if i > 0 && (ui.stats(src).damage_pixels != 8 || ui.stats(out).damage_pixels != 8) { return 19 }
+        if i >= 2 && (ui.stats(src).render_pixels != 12 || ui.stats(out).render_pixels != 12) { return 20 }
+        for row in 0..13 {
+            for col in 0..21 {
+                var expected = 0xff001122u32
+                if row >= 2 && row < 11 && col < 16 { expected = 0xff143658u32 }
+                if row >= 5 && row < 7 && col >= x - 1 && col < x + 1 { expected = 0xfff0d480u32 }
+                if pixels[row * 21 + col] != expected { return 21 }
+            }
+        }
+    }
+    0
+}
+
+fn main(argc: i64, argv: **u8) -> i64 {
     var s = zeroed(way.Server)
     var src = zeroed(ui.Window)
     var out = zeroed(ui.Window)
@@ -36,10 +79,11 @@ fn main() -> i64 {
     if serial <= 0 || !send(fd, [7, 4, serial], -1) || !bind(fd, "zwp_linux_dmabuf_v1", 8, 12) ||
        way.poll(&s, 100, -1) != 1 || receive(fd, 12, 1) != way.XR24 ||
        receive(fd, 12, 1) != way.AR24 { return 2 }
+    let partial = argc == 2 && equal(argv[1], "--repair")
     var targets = zeroed([2]ui.Image)
     var i = 0
     while i < 2 {
-        if !attach_plane(&s, fd, &src, i) { return 3 }
+        if !attach_plane(&s, fd, &src, i, !partial) { return 3 }
         let plane = ui.export_dmabuf(&out, i)
         if plane.fd < 0 { return 4 }
         targets[i] = ui.import_dmabuf(&observer, plane)
@@ -48,6 +92,16 @@ fn main() -> i64 {
         i += 1
     }
     var pixels = zeroed([273]u32)
+    if partial {
+        let result = repair(&s, fd, &src, &out, &observer, &targets[0], &cache)
+        way.close(&s)
+        vk.release(&out, &cache)
+        os_close(fd)
+        ui.close(&observer)
+        ui.close(&out)
+        ui.close(&src)
+        return result
+    }
     let first = &pixels[0]
     i = 0
     while i < 10 {

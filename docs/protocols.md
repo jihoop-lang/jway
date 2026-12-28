@@ -1,11 +1,34 @@
 # Protocols, buffers and limits
 
-This single-output server supports xdg-shell top-level windows, ARGB8888
-and XRGB8888 SHM, keyboard and pointer input, UTF-8 selections and
-text-input-v3. It accepts up to 16 clients and 32 surfaces, with dimensions
-up to 8192×8192. The [DRM/KMS example](kms.md) drives a single monitor
-and accepts explicit evdev inputs. Popups, subsurfaces, drag-and-drop
-and multi-monitor layouts are outside its scope.
+jway supports up to 16 clients, 32 surfaces, four [virtual outputs](scene.md)
+and one pointer and keyboard seat. Buffer dimensions and physical output
+modes are limited to 8192×8192. The [DRM/KMS example](kms.md) drives one
+monitor and accepts explicit evdev inputs. The embedded server works without
+a GPU or display session.
+
+## Surface roles and input
+
+- [Wayland core](https://wayland.app/protocols/wayland) includes
+  `wl_compositor` v4, `wl_shm` v1 for ARGB8888 and XRGB8888, `wl_output` v3,
+  `wl_subcompositor` v1 and `wl_seat` v5. Buffers use the normal transform
+  with integer scales from 1 to 8. Input and opaque regions copy the requested
+  rectangles before commit. A region must fit in 16 disjoint rectangles.
+  Damage may exceed this limit and fall back to a larger repaint.
+- A subsurface starts synchronized. Its buffer, scale, regions and frame
+  callbacks wait for its parent. The parent commits sibling order and
+  position even for a desynchronized child. A synchronized ancestor also
+  synchronizes its descendants. Destroying a parent hides the branch.
+- [xdg-shell v1](https://wayland.app/protocols/xdg-shell) supports toplevels
+  and nested popups. Give a popup a mapped xdg parent and a complete
+  positioner. jway applies anchor, gravity, offset and per-axis flip, slide
+  and resize adjustments. Explicit grabs need a recent press serial from
+  the same client. See [focus and dismissal](policy.md).
+- The seat provides UTF-8 clipboard selection and text-input-v3. Touch,
+  drag-and-drop, rotated buffers, parentless popups and later xdg-shell
+  features such as repositioning are unsupported.
+
+Use `jihoop -C jway test roles policy outputs` to exercise these sequences
+on private sockets, including stale IDs and malformed requests.
 
 ## DMA-BUF support
 

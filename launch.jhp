@@ -1,0 +1,23 @@
+// Construct a client environment for one nested display. Keep unrelated
+// entries, including rendering preferences, borrowed from the original.
+// This redirects desktop connections. It provides no process isolation.
+import std.arena { Arena }
+import std.env { with_value }
+import std.string { to_c }
+
+// Supply an absolute, private XDG runtime directory and a Wayland socket
+// name relative to that directory or an absolute path. A null result means
+// the paths cannot be represented in the child environment.
+pub fn environment(a: *Arena, entries: **u8, runtime: str, display: str) -> **u8 {
+    if a == null || runtime.len == 0 || runtime[0] != '/' || display.len == 0 { return null }
+    let dir = to_c(a, runtime)
+    let path = to_c(a, display)
+    if dir == null || path == null { return null }
+    var vars = entries
+    for key in ["DISPLAY", "XAUTHORITY", "WAYLAND_SOCKET", "SESSION_MANAGER", "XDG_SESSION_ID",
+        "XMODIFIERS", "GTK_IM_MODULE", "QT_IM_MODULE", "IBUS_ADDRESS", "DBUS_SESSION_BUS_ADDRESS"] {
+        vars = with_value(a, vars, to_c(a, key), null)
+    }
+    vars = with_value(a, vars, "XDG_RUNTIME_DIR", dir)
+    with_value(a, vars, "WAYLAND_DISPLAY", path)
+}

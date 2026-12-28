@@ -98,11 +98,12 @@ names the Vulkan device and reports `Vulkan DMA-BUF scanout` or
 `--zero-copy` stops before displaying a frame. To use the mapped fallback,
 omit the flag. A mapped output copies the composed frame through the CPU.
 
-For the standalone canvas, import `jway.output.scanout`. Open the KMS display
+Import `jway.output.scanout as scanout` and `canvas as ui`. Declare
+`module output = scanout.Scanout(ui)`. Open the KMS display
 and an offscreen canvas with matching pixel dimensions. Call
-`scanout.prepare(&display, &window, false)` once. It tests both buffer slots
+`output.prepare(&display, &window, false)` once. It tests both buffer slots
 and returns `Direct`, `Mapped` or `Unavailable`. Pass true to require direct
-scanout. After drawing, call `scanout.present(&display, &window, mode)`.
+scanout. After drawing, call `output.present(&display, &window, mode)`.
 Close the KMS display before closing the canvas. To combine several input
 devices, feed their key and button transitions into `ev.change(&held, code, down)`
 on one zeroed `ev.Held`. It reports the first press and last release.

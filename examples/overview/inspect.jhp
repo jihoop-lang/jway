@@ -1,0 +1,138 @@
+fn rail(w: *g.Window) -> g.Rect { g.rect(26, w.height-52, max(1, w.width-52), 4) }
+
+fn damage_box(w: *g.Window, r: g.Rect) -> bool {
+    g.paint(w, r, 1.0, p.tone(p.PEACH, 0.14)) && g.stroke(w, r, 1, 1.0, p.PEACH)
+}
+
+fn elapsed(draw: *p.Paint, us: i64) -> str {
+    format(draw.temp, f"{us/1000}.{us/100%10} ms")
+}
+
+fn panel(a: *App) -> g.Rect {
+    let w = &a.win
+    let top = !a.overview && a.seat.y >= w.height-108
+    g.rect(18, if top { 64 } else { w.height-98 }, w.width-36, 82)
+}
+
+// Repaint the area occupied by the previous damage highlight as well as
+// the new one. The inset shows repairs without feeding them back into
+// the next frame's damage or forcing a full-screen render.
+fn overlay_damage(a: *App) -> bool {
+    let last = tl.at(a.history, a.history.count-1)
+    if last != null {
+        for i in 0..last.damage.count {
+            if !g.damage(&a.win, box(last.damage.boxes[i])) { return false }
+        }
+    }
+    g.damage(&a.win, p.expand(panel(a), 2))
+}
+
+fn repairs(w: *g.Window, sample: *tl.Sample, view: g.Rect) -> bool {
+    let s = &sample.stats
+    for i in 0..s.repair.count {
+        let r = desk.project(s.repair.boxes[i], s.pixels_w, s.pixels_h, view)
+        if !g.stroke(w, r, 0, 1.5, p.BLUE) { return false }
+    }
+    true
+}
+
+fn inspector(a: *App, f: *scene.Frame, dirty: *scene.Region) -> bool {
+    let draw = &a.paint
+    let w = draw.w
+    let h = a.history
+    let area = panel(a)
+    let last = tl.at(h, h.count-1)
+    let delay = if last == null { "—" } else { elapsed(draw, last.stats.draw_us) }
+    let hit = if a.seat.inside { scene.pick(f, a.seat.x, a.seat.y) } else { zeroed(scene.Hit) }
+    let pixels = scene.damage_pixels(dirty)
+    let loaded = a.cache.upload_bytes
+    for i in 0..dirty.count {
+        let r = dirty.boxes[i]
+        if !damage_box(w, box(r)) { return false }
+    }
+    if !g.paint(w, area, 12.0, p.tone(0x0b1020, 0.98)) ||
+       !g.stroke(w, area, 12, 1.0, p.RULE) { return false }
+    let inset = w.width >= 930
+    let map = g.rect(area.x+area.width-124, area.y+11, 108, 60)
+    if inset && last != null && (!g.fill(w, map, p.SURFACE) || !repairs(w, last, map)) { return false }
+    let frame = format(draw.temp, f"Frame {h.total+1}")
+    let damage = format(draw.temp, f"{pixels} px")
+    let prior = if last == null { "—" } else { format(draw.temp, f"{last.stats.repaint} px") }
+    let bytes = format(draw.temp, f"{loaded} B")
+    let cursor = if hit.id != 0 { format(draw.temp, f"#{hit.id}   {hit.x}, {hit.y}") } else { "—" }
+    let wait = format(draw.temp, f"{a.pending} pending")
+    let columns: [6]str = [frame, "Damage", "Upload", "Pointer", "Prior repair", "Prior draw"]
+    let values: [6]str = [wait, damage, bytes, cursor, prior, delay]
+    let count = if w.width >= 780 { 6 } else { 5 }
+    let width = (area.width-30-(if inset { 126 } else { 0 })) / count
+    for i in 0..count {
+        let x = area.x + 18 + i*width
+        let title = g.rect(x, area.y+12, width-6, 24)
+        let line = g.rect(x, area.y+39, width-6, 28)
+        let color = if i == 0 { p.MINT } else if i == 1 { p.PEACH } else if i == 4 { p.BLUE } else { p.INK }
+        if !p.text(draw, columns[i], title, 13, false, p.MUTED, p.Left) ||
+           !p.text(draw, values[i], line, if width >= 135 { 15 } else { 12 }, true, color, p.Left) {
+            return false
+        }
+    }
+    true
+}
+
+fn replay(a: *App) -> bool {
+    let h = a.history
+    let draw = &a.paint
+    let w = draw.w
+    let f = tl.at(h, h.cursor)
+    if f == null || !p.begin(draw, p.BASE) { return false }
+    let width = min(w.width-48, (w.height-165)*f.width/f.height)
+    let height = max(1, f.height * width / f.width)
+    let view = g.rect((w.width-width)/2, 52 + (w.height-165-height)/2, width, height)
+    if !brand(draw) || !tool_button(a, History) || !tool_button(a, Quit) ||
+       !g.rounded(w, view, 6, p.SURFACE) { return false }
+    let mode = if h.playing { "Playing" } else { "Paused" }
+    let time = f.time - tl.at(h, 0).time
+    let title = format(draw.temp, f"{mode}    ·    Frame {f.number}    ·    +{time} ms")
+    if !p.text(draw, title, g.rect(90, 10, w.width-245, 32), 15, true, p.MINT, p.Center) { return false }
+    for i in 0..f.count {
+        let l = &f.layers[i]
+        let grid = desk.project(box(l.box), f.width, f.height, view)
+        let color = if l.id == f.stats.target { p.PEACH } else if l.root == f.stats.focus { p.MINT } else { p.LILAC }
+        if !g.paint(w, grid, 6.0, p.tone(color, 0.15)) || !g.stroke(w, grid, 6, 1.5, color) { return false }
+        if grid.height >= 24 && grid.width >= 64 {
+            let label = format(draw.temp, f"#{l.id}    buffer {l.frame}")
+            if !p.text(draw, label, g.rect(grid.x+9, grid.y+4, grid.width-18, 24), 13, true, color, p.Left) {
+                return false
+            }
+        }
+    }
+    for i in 0..f.damage.count {
+        let r = desk.project(box(f.damage.boxes[i]), f.width, f.height, view)
+        if !damage_box(w, r) { return false }
+    }
+    if !repairs(w, f, view) { return false }
+    if f.stats.destination > 0 {
+        let slot = desk.project(box(f.stats.slot), f.width, f.height, view)
+        if !g.stroke(w, slot, 6, 2.5, p.MINT) { return false }
+    }
+    if f.stats.x >= 0 && f.stats.y >= 0 {
+        let x = view.x + view.width * f.stats.x / f.width
+        let y = view.y + view.height * f.stats.y / f.height
+        if !g.rounded(w, g.rect(x-6, y-6, 12, 12), 6, p.PEACH) ||
+           !g.stroke(w, g.rect(x-6, y-6, 12, 12), 6, 2.0, p.BASE) { return false }
+    }
+    let action = tl.name(f.stats.action)
+    let damage = scene.damage_pixels(&f.damage)
+    let us = elapsed(draw, f.stats.draw_us)
+    let metrics = if w.width >= 780 {
+        format(draw.temp, f"{action}   ·   Desk {f.stats.desktop+1}   ·   Damage {damage} px   ·   Repair {f.stats.repaint} px   ·   {f.stats.upload} B   ·   {us}")
+    } else { format(draw.temp, f"{action}   ·   Desk {f.stats.desktop+1}   ·   {damage} px   ·   {us}") }
+    let bar = rail(w)
+    let cursor = (h.cursor * bar.width) / max(1, h.count-1)
+    let controls = "← →  Step     ·     Space  Play / pause     ·     Esc  Live"
+    p.text(draw, metrics, g.rect(18, w.height-98, w.width-36, 32), 14, true, p.INK, p.Center) &&
+    g.rounded(w, bar, 2, p.RULE) &&
+    g.rounded(w, g.rect(bar.x, bar.y, cursor, bar.height), 2, p.MINT) &&
+    g.rounded(w, g.rect(bar.x+cursor-6, bar.y-4, 12, 12), 6, p.MINT) &&
+    p.text(draw, controls, g.rect(18, w.height-38, w.width-36, 26), 13, false, p.MUTED, p.Center) &&
+    g.present(w)
+}

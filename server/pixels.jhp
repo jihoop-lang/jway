@@ -1,0 +1,37 @@
+// Compositor-independent reference path shared by both headless renderers.
+// Coordinates are clipped before these loops. Strides count BGRA pixels.
+import "region.jhp" { Rect }
+
+pub fn clear(dst: *u32, stride: i64, area: Rect) {
+    for y in area.y..area.y + area.height {
+        for x in area.x..area.x + area.width { dst[y * stride + x] = 0xff000000u32 }
+    }
+}
+
+fn blend(dst: *u32, color: u32) {
+    let inv = 255 - (color as i64 >> 24)
+    if inv == 0 { *dst = color }
+    else if inv < 255 {
+        let pixel = dst as *u8
+        for channel in 0..3 {
+            let v = ((color as i64 >> (channel * 8)) & 255) + (pixel[channel] as i64 * inv + 127) / 255
+            pixel[channel] = (if v > 255 { 255 } else { v }) as u8
+        }
+    }
+}
+
+pub fn blit(dst: *u32, stride: i64, box: Rect, area: Rect, src: *u8, width: i64, height: i64) {
+    blit_area(dst, stride, box, area, src, width, Rect { x: 0, y: 0, width: width, height: height })
+}
+
+pub fn blit_area(dst: *u32, stride: i64, box: Rect, area: Rect, src: *u8, row: i64, sample: Rect) {
+    if area.width <= 0 || area.height <= 0 { return }
+    let source = src as *u32
+    for y in area.y..area.y + area.height {
+        let line = source + ((sample.y + (y - box.y) * sample.height / box.height) * row + sample.x)
+        let dest = dst + y * stride
+        for x in area.x..area.x + area.width {
+            blend(dest + x, line[(x - box.x) * sample.width / box.width])
+        }
+    }
+}

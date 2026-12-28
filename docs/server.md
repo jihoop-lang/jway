@@ -7,6 +7,11 @@ in a private directory. For an embedded connection, pass `null` and use
 `way.attach(&server, fd)`. A successful attach transfers ownership of the
 connected Unix socket. See [the external consumer](../tests/consumer.jhp).
 
+Use [window policy](policy.md) to manage focus, stacking and client requests.
+Use [presented frames](scene.md) for custom placements, multiple outputs,
+partial repaint and deterministic frame callbacks. Both work with a CPU-only
+server.
+
 ## Poll, draw and close
 
 - Drive `way.poll(&server, timeout_ms, extra_fd)` in one thread. Use −1 for
@@ -27,7 +32,8 @@ connected Unix socket. See [the external consumer](../tests/consumer.jhp).
 ## Borrow a scene and share an event loop
 
 `way.scene(&server, &view)` fills the first `view.count` layers of a
-`way.Scene` in back-to-front order. Fully offscreen windows are skipped.
+`way.Scene` in back-to-front order on the primary output. Each top-level
+includes its popup and subsurface tree. Fully offscreen layers are skipped.
 Coordinates and sizes are logical. Partially clipped windows keep their
 full rectangle. SHM and copied buffers expose tightly packed premultiplied
 BGRA8 in `layer.pixels` at `width * scale` by `height * scale`. The pair
@@ -41,9 +47,11 @@ Finish reading or drawing the borrowed pixels or plane before dispatching
 again or closing the server.
 
 - Compose when `server.revision` changes or the parent requests a redraw.
-- `way.hit(&server, x, y)` finds the frontmost window. Use `way.focus` to
-  select it and `way.motion_at` for output coordinates, including during moves.
-- `way.resize_output` announces the new mode and reconfigures fullscreen clients.
+- `way.hit(&server, x, y)` finds the frontmost surface that accepts input.
+  Use `way.pointer_focus` on that surface and `way.keyboard_focus` on its
+  `way.toplevel`. Use `way.motion_at` with desktop coordinates during a move.
+- `way.resize_output` changes the primary mode and reconfigures fullscreen
+  and maximized windows. `way.output(&server, 1)` describes this output.
 - `way.watches(&server, &set)` fills a `way.Watches` with borrowed descriptors.
   Dispatch immediately when `set.pending` is true. On wakeup, call
   `way.poll(&server, 0, -1)` and rebuild the list before waiting again.

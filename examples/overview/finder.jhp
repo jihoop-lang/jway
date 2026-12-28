@@ -1,0 +1,51 @@
+// Search never changes client focus. Match complete titles and app IDs,
+// keeping a surviving selection across edits and client disconnections.
+import jway as way
+import std.arena as mem
+import std.text
+import std.utf8
+
+pub struct Results { ids: [way.MAX_WINDOWS]i64, count: i64, selected: i64 }
+
+pub fn label(w: *way.Window) -> str {
+    if w == null { return "" }
+    let title = if w.title[0] != 0 { str(w.title) } else { str(w.app_id) }
+    var pos = 0
+    while pos < title.len {
+        let cp = utf8.decode_at(title, pos)
+        if !cp.valid || cp.code < 32 || cp.code == 127 || pos + cp.width > 160 { break }
+        pos += cp.width
+    }
+    if pos == 0 { "Untitled" } else { str(title[..pos]) }
+}
+
+pub fn matches(a: *mem.Arena, folded: str, title: str, app: str) -> bool {
+    folded.len == 0 || text.contains(text.casefold_nfc(a, title), folded) ||
+    text.contains(text.casefold_nfc(a, app), folded)
+}
+
+pub fn position(r: *Results, id: i64) -> i64 {
+    for i in 0..r.count { if r.ids[i] == id { return i } }
+    -1
+}
+
+pub fn select(r: *Results, delta: i64) {
+    if r.count == 0 { r.selected = 0; return }
+    let pos = position(r, r.selected)
+    r.selected = r.ids[if pos < 0 { 0 } else { (pos + delta + r.count) % r.count }]
+}
+
+pub fn update(a: *mem.Arena, r: *Results, s: *way.Server, query: str) {
+    let folded = text.casefold_nfc(a, text.trim(query))
+    var ids = zeroed([way.MAX_WINDOWS]i64)
+    let count = way.toplevels(s, ids[..])
+    r.count = 0
+    for i in 0..count {
+        let w = way.window(s, ids[count - i - 1])
+        if matches(a, folded, str(w.title), str(w.app_id)) {
+            r.ids[r.count] = w.id
+            r.count += 1
+        }
+    }
+    select(r, 0)
+}

@@ -1,5 +1,6 @@
 // Supply a canvas at the call site so a headless server has no graphics dependency.
 import "../mod.jhp" as way
+import "../scene.jhp" as scene
 import std.arena as mem
 
 pub signature Canvas {
@@ -14,7 +15,7 @@ pub signature Canvas {
     fn free_image(w: *Window, img: Image) -> bool
 }
 
-struct Texture(I) { id: i64, frame: i64, image: I }
+struct Texture(I) { id: i64, frame: i64, width: i64, height: i64, image: I }
 
 // Reserve binding storage only when the compositor enables native import.
 // Keep a compositor-wide limit independent of the clients' object tables.
@@ -24,9 +25,32 @@ struct Binding(I) { plane: *way.Plane, image: I }
 // Keep one zeroed cache per server and output window. Never retain a
 // borrowed snapshot or identify a client by the address of its window.
 pub struct Cache(W, I) {
+    upload_bytes: i64
+    private patch: fn(*W, *I, i64, i64, *u8, i64, way.Rect) -> bool
+    private shape: fn(*W, I, *scene.Layer) -> bool
     private server: *way.Server, private owner: *W
     private textures: [way.MAX_WINDOWS]Texture(I)
     private bindings: *Binding(I), private opaque: way.Importer, private alpha: way.Importer
+}
+
+// Existing full-image-only backends still satisfy Canvas. Enable patches
+// once on a cache whose canvas also supports rectangular uploads.
+pub signature RegionCanvas {
+    type Window
+    type Image
+    type Rect
+    fn rect(x: i64, y: i64, width: i64, height: i64) -> Rect
+    fn upload_bgra_region(w: *Window, img: *Image, width: i64, height: i64, data: *u8,
+                          bytes: i64, src: Rect) -> bool
+}
+
+pub module Partial(comptime G: RegionCanvas) {
+    fn update(w: *G.Window, img: *G.Image, width: i64, height: i64, data: *u8,
+              bytes: i64, src: way.Rect) -> bool {
+        G.upload_bgra_region(w, img, width, height, data, bytes, G.rect(src.x, src.y, src.width, src.height))
+    }
+
+    pub fn enable(cache: *Cache(G.Window, G.Image)) { cache.patch = update }
 }
 
 pub signature DmaCanvas {
@@ -37,6 +61,32 @@ pub signature DmaCanvas {
     fn import_dmabuf(w: *Window, plane: DmaBuf) -> Image
     fn read_dmabuf(w: *Window, img: Image, dst: *u8, bytes: i64) -> bool
     fn free_image(w: *Window, img: Image) -> bool
+}
+
+// Custom views can crop an extreme magnification or round the root. Opt
+// in only on canvases that implement the corresponding operations.
+pub signature ShapedCanvas {
+    type Window
+    type Image
+    type Rect
+    fn rect(x: i64, y: i64, width: i64, height: i64) -> Rect
+    fn round_clip(w: *Window, bounds: Rect, radius: i64) -> bool
+    fn unclip(w: *Window) -> bool
+    fn image_region(w: *Window, img: Image, src: Rect, dst: Rect) -> bool
+}
+
+pub module Shaped(comptime G: ShapedCanvas) {
+    fn box(r: way.Rect) -> G.Rect { G.rect(r.x, r.y, r.width, r.height) }
+
+    fn draw(w: *G.Window, img: G.Image, layer: *scene.Layer) -> bool {
+        let rounded = layer.radius > 0
+        if rounded && !G.round_clip(w, box(layer.bounds), layer.radius) { return false }
+        let ok = G.image_region(w, img, box(layer.src), box(layer.dst))
+        if rounded && !G.unclip(w) { return false }
+        ok
+    }
+
+    pub fn enable(cache: *Cache(G.Window, G.Image)) { cache.shape = draw }
 }
 
 pub module Direct(comptime G: DmaCanvas) {
@@ -140,11 +190,32 @@ pub module Vulkan(comptime G: Canvas) {
         if i < 0 { return false }
         let t = &cache.textures[i]
         if t.id != l.id || t.frame != l.frame {
-            if !G.upload_bgra(w, &t.image, l.width * l.scale, l.height * l.scale, l.pixels, l.size) {
-                return false
+            let width = l.width * l.scale
+            let height = l.height * l.scale
+            var damage = zeroed(way.Region)
+            if cache.patch != null && t.id == l.id && t.width == width && t.height == height &&
+               way.damage_since(l, t.frame, &damage) && way.damage_pixels(&damage) < width * height {
+                for j in 0..damage.count {
+                    let box = damage.boxes[j]
+                    if !cache.patch(w, &t.image, width, height, l.pixels, l.size, box) {
+                        // A partial update may have applied a prefix of the
+                        // region. Force a full texture replacement on retry.
+                        t.frame = 0
+                        return false
+                    }
+                    cache.upload_bytes += box.width * box.height * 4
+                }
+            } else {
+                if !G.upload_bgra(w, &t.image, width, height, l.pixels, l.size) {
+                    t.frame = 0
+                    return false
+                }
+                cache.upload_bytes += l.size
             }
             t.id = l.id
             t.frame = l.frame
+            t.width = width
+            t.height = height
         }
         *out = t.image
         true
@@ -157,8 +228,8 @@ pub module Vulkan(comptime G: Canvas) {
                   ids: []i64, out: [var]G.Image) -> bool {
         if s == null || s.arena == null || w == null || cache == null ||
            (cache.owner != null && (cache.owner != w || cache.server != s)) ||
-           ids.len > way.MAX_WINDOWS || ids.len != out.len { return false }
-        var windows = zeroed([way.MAX_WINDOWS]*way.Window)
+           ids.len > scene.MAX_LAYERS || ids.len != out.len { return false }
+        var windows = zeroed([scene.MAX_LAYERS]*way.Window)
         for i, id in ids {
             let client = way.window(s, id)
             if !way.mapped(client) { return false }
@@ -166,9 +237,40 @@ pub module Vulkan(comptime G: Canvas) {
         }
         cache.owner = w
         cache.server = s
+        cache.upload_bytes = 0
         retire(w, cache, windows[..ids.len])
         for i in 0..ids.len {
             if !image(w, cache, windows[i], &out[i]) { return false }
+        }
+        true
+    }
+
+    // Render exactly the clipped views used for hit testing. A repeated
+    // source ID only uploads once, even when several views display it.
+    pub fn frame(s: *way.Server, w: *G.Window, cache: *Cache(G.Window, G.Image), f: *scene.Frame) -> bool {
+        if !scene.current(s, f) { return false }
+        var ids = zeroed([scene.MAX_LAYERS]i64)
+        var textures = zeroed([scene.MAX_LAYERS]G.Image)
+        var order = zeroed([scene.MAX_LAYERS]i64)
+        var n = 0
+        for i in 0..f.count {
+            if scene.visible(f, i) {
+                ids[n] = f.layers[i].id
+                order[n] = i
+                n += 1
+            }
+        }
+        if !images(s, w, cache, ids[..n], textures[..n]) { return false }
+        for i in 0..n {
+            let layer = &f.layers[order[i]]
+            let clip = layer.clip
+            let dst = layer.dst
+            let shaped = layer.radius != 0 || dst.width != layer.bounds.width || dst.height != layer.bounds.height
+            if shaped && cache.shape == null { return false }
+            if !G.clip(w, G.rect(clip.x, clip.y, clip.width, clip.height)) { return false }
+            let ok = if shaped { cache.shape(w, textures[i], layer) }
+                     else { G.blit(w, textures[i], G.rect(dst.x, dst.y, dst.width, dst.height)) }
+            if !G.unclip(w) || !ok { return false }
         }
         true
     }

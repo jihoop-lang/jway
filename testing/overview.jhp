@@ -1,0 +1,179 @@
+import "../automation.jhp" as way
+import "fixture.jhp" as fixture
+import std.build { Context, jihoop, set_env, unset_env }
+import std.arena as mem
+import std.json
+import std.text { contains, lines }
+import std.testing { expect, expect_equal }
+
+pub fn stage(ctx: *Context) -> str {
+    let dest = format(ctx.mem, f"{ctx.tmp}/overview")
+    jihoop(ctx, ["-C", "examples/overview", "stage", "--offline", "--dest", dest])
+    set_env(ctx, "JIHOOP_GUI_SHM", "1")
+    unset_env(ctx, "JIHOOP_GUI_ASSETS")
+    format(ctx.mem, f"{dest}/bin/jway-overview")
+}
+
+pub fn session(ctx: *Context) -> *way.Display {
+    fixture.server(ctx)
+    way.session(ctx, 1152, 720)
+}
+
+pub fn pixel(img: str, x: i64, y: i64) -> str {
+    let offset = 4 * (1152*y+x)
+    img[offset..offset+4]
+}
+
+pub fn paper(img: str, x: i64, y: i64) -> bool {
+    let p = pixel(img, x, y)
+    p[2] > 245 && p[1] > 200 && p[0] >= 135 && p[0] <= 205
+}
+
+pub fn mint(img: str, x: i64, y: i64) -> bool {
+    let p = pixel(img, x, y)
+    p[2] >= 126 && p[2] <= 137 && p[1] >= 230 && p[0] >= 188 && p[0] <= 202
+}
+
+pub fn enabled(img: str, x: i64) -> bool {
+    let p = pixel(img, x, 20)
+    p[2] < 42 && p[1] >= 64 && p[1] < 81 && p[0] >= 58
+}
+
+pub fn home(img: str) -> bool {
+    let swatch = pixel(img, 573, 506)
+    // During cancellation the left edge of the note reappears before
+    // the next drag can reach it at (930, 220). Wait for its far side too.
+    mint(img, 39, 240) && paper(img, 850, 200) && paper(img, 1080, 200) &&
+    !paper(img, 850, 440) &&
+    swatch[2] >= 190 && swatch[2] < 204 && swatch[1] >= 164 && swatch[0] > 249
+}
+
+pub fn copied(before: str, after: str) -> bool {
+    // Wait for the client's copy confirmation before leaving the window.
+    // Otherwise the keyboard serial may expire before set_selection.
+    for y in 656..690 {
+        let start = 4*(y*1152 + 680)
+        let end = start+390*4
+        if before[start..end] != after[start..end] { return true }
+    }
+    false
+}
+
+// A moving second hand must be visible even in an inactive thumbnail.
+// Wait for two partial commits so that both output buffers get reused.
+pub fn partial(w: *way.Window) {
+    var count = 0
+    var info = way.info(w)
+    for i in 0..28 {
+        info = way.after(w, info.frame)
+        if info.damage_pixels > 0 && info.damage_pixels < 1152*720/2 {
+            expect(info.copied > 0 && info.copied <= 1152*720*4)
+            count += 1
+            if count >= 2 { return }
+        }
+    }
+    expect_equal(count, 2)
+}
+
+fn number(f: *json.Value, key: *u8) -> i64 { json.integer(json.field(f, key)) }
+
+fn check_region(f: *json.Value, key: *u8) -> i64 {
+    let r = json.field(f, key)
+    expect(r != null && r.kind == json.ARRAY)
+    var box = r.first
+    var sum = 0
+    while box != null {
+        let x = box.first
+        let y = x.next
+        let width = json.integer(y.next)
+        let height = json.integer(y.next.next)
+        expect(width > 0 && height > 0 && json.integer(x) >= 0 && json.integer(y) >= 0)
+        sum += width*height
+        box = box.next
+    }
+    sum
+}
+
+pub fn trace(data: str) {
+    let a = mem.arena()
+    var preview = false
+    var cancel = false
+    var drop = false
+    var selected = false
+    var focus = false
+    var partial = false
+    var origin = 0
+    var number_seen = 0
+    var last_ms = 0
+    var intermediate = false
+    expect(!contains(data, "noTE") && !contains(data, "Quick note") && !contains(data, "World clock"))
+    for line in lines(data) {
+        if line.len == 0 { continue }
+        mem.reset_arena(a)
+        let f = json.parse_slice(a, line, null)
+        expect(f != null)
+        if number_seen > 0 { expect_equal(number(f, "frame"), number_seen + 1) }
+        number_seen = number(f, "frame")
+        let ms = number(f, "ms")
+        expect(ms >= last_ms)
+        last_ms = ms
+        let action = str(json.get(f, "action"))
+        let target = number(f, "target")
+        let desk = number(f, "desk")
+        let kbd = number(f, "focus")
+        if json.enabled(f, "overview") { expect_equal(kbd, 0) }
+        let rendered = check_region(f, "repair")
+        expect_equal(rendered, number(f, "render_pixels"))
+        expect(check_region(f, "visible") <= rendered)
+        if rendered > 0 && rendered < 1152*720/2 && number(f, "upload_bytes") > 0 { partial = true }
+        if action == "preview" && number(f, "destination") == 1 {
+            origin = target
+            expect(origin > 0 && number(f, "anchor") > 0 && json.field(f, "slot") != null)
+            expect_equal(number(f, "pending"), 0)
+            preview = true
+        }
+        if action == "cancel" && preview { cancel = true }
+        if action == "drop" && cancel && target == origin { drop = true }
+        if action == "select" && drop && target == origin { selected = true }
+        if action == "switch" && desk == 3 && selected && kbd == origin { focus = true }
+        if focus && !json.enabled(f, "overview") && desk == 3 {
+            var layer = json.field(f, "layers").first
+            while layer != null {
+                let id = json.integer(layer.first)
+                let width = json.integer(layer.first.next.next.next.next.next)
+                if id == origin && width > 295 && width < 1124 { intermediate = true }
+                layer = layer.next
+            }
+        }
+    }
+    expect(preview && cancel && drop && selected && focus && intermediate && partial)
+    mem.release(a)
+}
+
+pub fn note(img: str) -> bool {
+    mint(img, 14, 200) && paper(img, 108, 145) && paper(img, 1100, 605)
+}
+
+pub fn written(img: str) -> bool {
+    for y in 354..410 {
+        for x in 90..690 {
+            let ink = pixel(img, x, y)
+            if ink[2] < 64 && ink[0] < 64 { return true }
+        }
+    }
+    false
+}
+
+pub fn same_note(a: str, b: str) -> bool {
+    for y in 354..410 {
+        let start = 4*(y*1152 + 90)
+        let end = start+600*4
+        if a[start..end] != b[start..end] { return false }
+    }
+    true
+}
+
+pub fn clear(w: *way.Window) {
+    way.key(w, "Ctrl+u")
+    way.wait_pixels(w, fn img => note(img) && !written(img));
+}

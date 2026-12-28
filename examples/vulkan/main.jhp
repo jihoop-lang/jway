@@ -1,12 +1,16 @@
 // The server and the Vulkan drawing library meet here. Both the private
 // readback server and a nested compositor use the same texture cache.
 import jway.output.vulkan as gpu
-import jway.canvas as ui
+import canvas as ui
 include "../importer.jhp"
 
 module vk = gpu.Vulkan(ui)
 module direct = gpu.Direct(ui)
-struct Output { window: ui.Window, cache: gpu.Cache(ui.Window, ui.Image), drawn: i64 }
+module partial = gpu.Partial(ui)
+struct Output {
+    window: ui.Window, cache: gpu.Cache(ui.Window, ui.Image), drawn: i64
+    frames: [2]scene.Frame, displayed: i64, metrics: FrameStats, clock: scene.Clock
+}
 include "seat.jhp"
 include "nested.jhp"
 include "display.jhp"
@@ -24,21 +28,54 @@ fn offscreen(context: *u8, s: *way.Server) -> *u8 {
     ui.device(&out.window)
 }
 
-fn draw(out: *Output, s: *way.Server) -> bool {
-    if !ui.clear(&out.window, 0) || !vk.draw(s, &out.window, &out.cache) ||
-       !ui.present(&out.window) { return false }
+fn queue_scene(out: *Output, s: *way.Server, background: i64) -> bool {
+    let w = &out.window
+    let next = &out.frames[1 - out.displayed]
+    var area = zeroed(way.Region)
+    if !scene.desktop(next, s, 1) || !scene.changes(s, &out.frames[out.displayed], next, &area) ||
+       !ui.clear(w, background) || !vk.frame(s, w, &out.cache, next) { return false }
+    // Allow for the neighbouring texel used by interpolation on a scaled host.
+    let pad = (w.scale != 120) as i64
+    for i in 0..area.count {
+        let b = area.boxes[i]
+        if !ui.damage(w, ui.rect(b.x - pad, b.y - pad, b.width + pad * 2, b.height + pad * 2)) { return false }
+    }
+    area.count > 0 || ui.damage(w, ui.rect(0, 0, 0, 0))
+}
+
+// Private readback uses the controller's clock. Only a physical or nested
+// presentation below may complete frame callbacks with the host clock.
+fn record(out: *Output, s: *way.Server) {
+    out.displayed = 1 - out.displayed
     out.drawn = s.revision
-    true
+    let stats = ui.stats(&out.window)
+    out.metrics = FrameStats { revision: s.revision, damage_pixels: stats.damage_pixels,
+                               render_pixels: stats.render_pixels, upload_bytes: stats.upload_bytes,
+                               copy_bytes: stats.copy_bytes, frame_ns: stats.frame_ns }
+}
+
+fn presented(out: *Output, s: *way.Server) -> bool {
+    record(out, s)
+    let now = os_millis()
+    scene.finish(s, &out.frames[out.displayed], now) && scene.tick(&out.clock, s, 1, now)
+}
+
+fn draw(out: *Output, s: *way.Server) -> bool {
+    queue_scene(out, s, 0) && ui.present(&out.window) && presented(out, s)
 }
 
 fn readback(context: *u8, s: *way.Server) -> *u8 {
     let out = context as *Output
-    if s.revision != out.drawn && !draw(out, s) { return null }
+    if s.revision != out.drawn {
+        if !queue_scene(out, s, 0) || !ui.present(&out.window) { return null }
+        record(out, s)
+    }
     ui.read_pixels(&out.window)
 }
 
 fn main(argc: i64, argv: **u8) -> i64 {
     var out = zeroed(Output)
+    partial.enable(&out.cache)
     if argc > 1 && equal(argv[1], "--device") {
         if argc > 3 { put(2, "Usage: jway-vulkan --device [DRM_NODE]\n"); return 2 }
         if argc == 3 {
@@ -76,7 +113,7 @@ fn main(argc: i64, argv: **u8) -> i64 {
         return nested(&out, argv[2], number(argv[3]), number(argv[4]), argv + argc + 1, dma, zero_copy, supervised)
     }
     var renderer = Renderer {
-        context: (&out) as *u8, name: null, open: offscreen, direct: enable_direct, render: readback
+        context: (&out) as *u8, name: null, metrics: &out.metrics, open: offscreen, direct: enable_direct, render: readback
     }
     let result = drive_egl(argc, argv, &renderer)
     vk.release(&out.window, &out.cache)

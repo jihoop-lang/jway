@@ -1,0 +1,468 @@
+type Tool = Mode | Meter | History | Board | Quit
+
+fn tab(w: i64, i: i64) -> g.Rect {
+    let x = if w >= 880 { 117 } else { 49 }
+    g.rect(x + 36*i, 11, 31, 32)
+}
+
+fn tool(w: i64, kind: Tool) -> g.Rect {
+    let i = match kind { Mode => 4, Meter => 3, History => 2, Board => 1, Quit => 0 }
+    let step = if w >= 880 { 84 } else { 36 }
+    if kind == Quit { g.rect(w-43, 11, 30, 32) }
+    else { g.rect(w-43-i*step, 11, step-5, 32) }
+}
+
+fn search_box(w: i64) -> g.Rect {
+    let last = tab(w, desk.DESKS-1)
+    let start = last.x + last.width + 16
+    let room = tool(w, Mode).x - start - 16
+    let width = limit(room, 1, 464)
+    g.rect(start + (room-width)/2, 9, width, 36)
+}
+
+fn invitation(w: i64) -> g.Rect {
+    let r = search_box(w)
+    let width = min(178, r.width)
+    g.rect(r.x + (r.width-width)/2, r.y, width, r.height)
+}
+
+fn super_key(a: *App) -> bool { a.seat.raw[125] || a.seat.raw[126] }
+
+fn release_grab(a: *App) {
+    let seat = &a.seat
+    if seat.buttons != 0 {
+        for i in 0..3 {
+            if (seat.buttons & (1 << i)) != 0 { way.button(&a.server, 0x110 + i, false) }
+        }
+    }
+    seat.buttons = 0
+    seat.grab = zeroed(scene.Hit)
+    seat.dx = 0
+    seat.dy = 0
+    way.clear_pointer(&a.server)
+}
+
+fn dismiss(a: *App) {
+    if a.server.popup_grab != 0 && way.dismiss_grab(&a.server) { a.repaint = true }
+}
+
+fn cancel(a: *App) {
+    if a.gesture.kind == None { return }
+    a.gesture = zeroed(Gesture)
+    release_grab(a)
+    animate(a, tl.Cancel)
+}
+
+fn mode(a: *App) {
+    cancel(a)
+    dismiss(a)
+    let d = current(a)
+    d.floating = !d.floating
+    d.zoom = 0
+    animate(a, if d.floating { tl.Float } else { tl.Tile })
+}
+
+fn overview(a: *App, open: bool) {
+    cancel(a)
+    dismiss(a)
+    release_grab(a)
+    a.seat.hover = 0
+    a.seat.field = false
+    a.overview = open
+    a.searching = false
+    if !open { ui.retire(a.search) }
+    ui.set_value(a.search, "")
+    if open {
+        a.results.selected = current(a).active
+        refilter(a)
+    }
+    animate(a, if open { tl.Open } else { tl.Close })
+}
+
+fn switch_to(a: *App, index: i64, id: i64) {
+    if index < 0 || index >= desk.DESKS { return }
+    cancel(a)
+    dismiss(a)
+    release_grab(a)
+    if a.overview { overview(a, false) }
+    a.model.current = index
+    if id != 0 { desk.focus(&a.model, id) }
+    animate(a, tl.Switch)
+}
+
+fn choose(a: *App, id: i64) {
+    let i = desk.index(&a.model, id)
+    if i != 0 { switch_to(a, a.model.nodes[i].desk, id) }
+}
+
+fn toggle_replay(a: *App) {
+    cancel(a)
+    dismiss(a)
+    release_grab(a)
+    a.seat.scrub = false
+    a.seat.field = false
+    ui.retire(a.search)
+    tl.freeze(a.history, !a.history.frozen)
+    changed(a, tl.Inspect)
+}
+
+// Let editors show their save prompt while the nested display still
+// works. A second, explicit close also handles a client that never replies.
+fn ask_close(a: *App) {
+    if a.closing || a.model.count == 0 { a.quitting = true; return }
+    if a.history.frozen { toggle_replay(a) }
+    if a.overview { overview(a, false) }
+    cancel(a)
+    dismiss(a)
+    release_grab(a)
+    a.closing = true
+    for i in 1..desk.SLOTS {
+        let id = a.model.nodes[i].id
+        if id != 0 { way.request_close(way.window(&a.server, id)) }
+    }
+    changed(a, tl.Close)
+}
+
+fn activate(a: *App, button: Tool) {
+    if button == Quit { ask_close(a); return }
+    if button == History { toggle_replay(a); return }
+    if a.history.frozen { return }
+    match button {
+        Mode => { mode(a) }
+        Meter => { a.inspector = !a.inspector; changed(a, tl.Inspect) }
+        Board => { overview(a, !a.overview) }
+        _ => {}
+    }
+}
+
+fn shortcut(a: *App, key: i64) {
+    if key == 19 { activate(a, History); return } // R
+    if a.history.frozen { return }
+    if key == 57 { activate(a, Board) }
+    else if key == 33 { activate(a, Mode) } // F
+    else if key == 23 { activate(a, Meter) } // I
+    else if key == 16 { // Q
+        let id = if a.overview { a.results.selected } else { current(a).active }
+        if a.overview { choose(a, id) }
+        way.request_close(way.window(&a.server, id));
+    }
+    else if key >= 2 && key < 2 + desk.DESKS {
+        let dest = key - 2
+        let id = if a.overview { a.results.selected } else { current(a).active }
+        if a.seat.raw[42] || a.seat.raw[54] {
+            let i = desk.index(&a.model, id)
+            if i != 0 && (a.model.nodes[i].desk == dest || desk.move(&a.model, id, desk.to_desk(dest))) {
+                switch_to(a, dest, id)
+            }
+        } else { switch_to(a, dest, 0) }
+    }
+}
+
+fn raw(a: *App, key: i64, down: bool) {
+    if key < 1 || key > 255 { return }
+    a.seat.raw[key] = down
+    if key == 125 || key == 126 { return }
+    if !down {
+        if a.server.keys[key] { way.key(&a.server, key, false) }
+        return
+    }
+    if key == 1 {
+        if a.gesture.kind != None { cancel(a); return }
+        if a.history.frozen { toggle_replay(a); return }
+        if a.overview { overview(a, false); return }
+        if a.closing { a.closing = false; changed(a, tl.Cancel); return }
+        if a.server.popup_grab != 0 { dismiss(a); return }
+    }
+    if super_key(a) { shortcut(a, key); return }
+    if !a.history.frozen && !a.overview { way.key(&a.server, key, true) }
+}
+
+fn edit(a: *App, e: g.Event) {
+    match ui.edit(a.search, &a.win, e) {
+        ui.Changed => { a.searching = ui.value(a.search).len != 0; refilter(a); changed(a, tl.Select) }
+        ui.Handled => { if a.search.pending.len != 0 { a.searching = true }; a.full = true }
+        _ => {}
+    }
+}
+
+fn stroke(a: *App, key: i64, mods: i64) {
+    let h = a.history
+    if h.frozen {
+        if key == 32 { tl.play(h, time.millis()) }
+        else if key == g.LEFT { tl.seek(h, h.cursor - 1) }
+        else if key == g.RIGHT { tl.seek(h, h.cursor + 1) }
+        else if key == g.HOME { tl.seek(h, 0) }
+        else if key == g.END { tl.seek(h, h.count - 1) }
+        else { return }
+        a.full = true
+        return
+    }
+    if !a.overview || a.gesture.kind != None { return }
+    if key == 13 { choose(a, a.results.selected); return }
+    if key == 9 || key == g.BACK_TAB || key == g.UP || key == g.DOWN {
+        let back = key == g.BACK_TAB || key == g.UP || (mods & g.SHIFT) != 0
+        finder.select(&a.results, if back { -1 } else { 1 })
+        changed(a, tl.Select)
+        return
+    }
+    edit(a, g.Stroke(key, mods))
+}
+
+// A nested client may request a move or an edge resize after a button
+// press. Never turn a late request into a new grab after the release.
+fn client_grab(a: *App, id: i64, edge: i64) {
+    if a.seat.grab.root != id || a.seat.buttons != 1 || !current(a).floating ||
+       current(a).zoom != 0 || a.gesture.kind != None { return }
+    begin_gesture(a, if edge == 0 { Move } else { Resize }, id, edge)
+}
+
+fn begin_gesture(a: *App, kind: Kind, id: i64, edge: i64) {
+    let i = desk.index(&a.model, id)
+    if i == 0 { return }
+    let t = &a.gesture
+    t.kind = kind
+    t.button = 0x110
+    t.id = id
+    t.edge = edge
+    t.x = a.seat.x
+    t.y = a.seat.y
+    t.loose = a.model.nodes[i].loose
+    a.moving = false
+    changed(a, tl.Pick)
+}
+
+fn update_gesture(a: *App) {
+    let t = &a.gesture
+    let dx = a.seat.x - t.x
+    let dy = a.seat.y - t.y
+    if !t.started && max(dx, -dx) < 5 && max(dy, -dy) < 5 { return }
+    t.started = true
+    if t.kind == Arrange {
+        t.dest = desk.destination(&a.model, &a.shown.cards, t.id, a.seat.x, a.seat.y)
+        t.valid = t.dest.desk >= 0
+    } else { t.valid = true }
+    changed(a, tl.Preview)
+}
+
+// Run on a copy during preview. Only the release path changes the model
+// seen by configure(). A client can disappear at any point in between.
+fn apply_gesture(a: *App, m: *desk.Model) -> bool {
+    let t = &a.gesture
+    let i = desk.index(m, t.id)
+    if !t.valid || i == 0 { return false }
+    if t.kind == Arrange { return desk.move(m, t.id, t.dest) }
+    let r = t.loose
+    let dx = a.seat.x - t.x
+    let dy = a.seat.y - t.y
+    if t.kind == Move { desk.drag(m, t.id, r.x + dx, r.y + dy); return true }
+    let w = way.window(&a.server, t.id)
+    if w == null { return false }
+    let mw = min(m.width, max(96, w.min_w))
+    let mh = min(m.height, max(80, w.min_h))
+    var x = r.x
+    var y = r.y
+    var right = r.x + r.width
+    var bottom = r.y + r.height
+    if (t.edge & 4) != 0 { x = limit(x + dx, 0, max(0, right - mw)) }
+    if (t.edge & 8) != 0 { right = limit(right + dx, x + mw, m.width) }
+    if (t.edge & 1) != 0 { y = limit(y + dy, 0, max(0, bottom - mh)) }
+    if (t.edge & 2) != 0 { bottom = limit(bottom + dy, y + mh, m.height) }
+    m.nodes[i].loose = g.rect(x, y, min(right, m.width)-x, min(bottom, m.height)-y)
+    true
+}
+
+fn end_gesture(a: *App) {
+    let id = a.gesture.id
+    let select = a.gesture.kind == Arrange && !a.gesture.started
+    let applied = apply_gesture(a, &a.model)
+    a.gesture = zeroed(Gesture)
+    release_grab(a)
+    if select { choose(a, id); return }
+    if applied {
+        if a.overview { a.results.selected = id }
+        animate(a, tl.Drop)
+    } else { animate(a, tl.Cancel) }
+}
+
+fn route(a: *App) -> scene.Hit {
+    let b = &a.seat
+    let s = &a.server
+    let hit = if b.buttons == 0 { scene.pick(&a.previous, b.x, b.y) }
+              else { scene.locate(&a.previous, b.grab.view, b.grab.id, b.x, b.y) }
+    let i = desk.index(&a.model, hit.root)
+    if i != 0 && a.model.nodes[i].desk == a.model.current {
+        let w = way.window(s, hit.id)
+        if way.pointer_focus_at(w, hit.x, hit.y) {
+            way.motion(s, hit.x, hit.y)
+            return hit
+        }
+    }
+    release_grab(a)
+    zeroed(scene.Hit)
+}
+
+fn scrub(a: *App) {
+    let r = rail(&a.win)
+    let x = limit(a.seat.x - r.x, 0, r.width)
+    tl.seek(a.history, x * (a.history.count - 1) / r.width)
+    a.full = true
+}
+
+fn motion(a: *App, x: i64, y: i64) {
+    let b = &a.seat
+    if y < 50 || b.y < 50 { a.full = true }
+    if a.inspector && !a.overview && (y >= a.win.height-108) != (b.y >= a.win.height-108) { a.full = true }
+    if a.inspector { a.repaint = true; a.overlay = true }
+    b.inside = true
+    b.x = x
+    b.y = y
+    if b.scrub { scrub(a); return }
+    if a.history.frozen { return }
+    if b.field { edit(a, g.Motion(x, y)); return }
+    if a.gesture.kind != None { update_gesture(a); return }
+    if a.overview {
+        let hit = scene.pick(&a.previous, x, y).root
+        let hover = if hit != 0 { hit } else { legend_at(a, x, y) }
+        if b.hover != hover { b.hover = hover; a.full = true }
+    } else { route(a); }
+}
+
+fn toolbar(a: *App, x: i64, y: i64) {
+    let width = a.win.width
+    for button in [Mode, Meter, History, Board, Quit] {
+        if g.contains(tool(width, button), x, y) { activate(a, button); return }
+    }
+    if !a.history.frozen {
+        for i in 0..desk.DESKS {
+            if g.contains(tab(width, i), x, y) { switch_to(a, i, 0); return }
+        }
+        if a.overview && !a.searching && g.contains(invitation(width), x, y) {
+            a.searching = true
+            a.full = true
+            return
+        }
+        if a.overview && a.searching && g.contains(search_box(width), x, y) {
+            a.seat.field = true
+            edit(a, g.Click(x, y))
+            return
+        }
+    }
+    g.begin_move(&a.win);
+}
+
+fn pointer(a: *App, code: i64, down: bool, x: i64, y: i64) {
+    let b = &a.seat
+    if b.x != x || b.y != y { motion(a, x, y) }
+    let left = code == 0x110
+    if !down && (left || code == a.gesture.button) {
+        if b.scrub { b.scrub = false; return }
+        if b.field { b.field = false; edit(a, g.Release(x, y)); return }
+        if code == a.gesture.button { end_gesture(a); return }
+    }
+    if a.gesture.kind != None { return }
+    if down && a.server.popup_grab != 0 {
+        let popup = way.window(&a.server, a.server.popup_grab)
+        let hit = way.window(&a.server, scene.pick(&a.previous, x, y).id)
+        if popup == null || hit == null || popup.client != hit.client { dismiss(a) }
+    }
+    if down && left && b.buttons == 0 && y < 50 { toolbar(a, x, y); return }
+    if a.history.frozen {
+        if down && left && y >= a.win.height - 68 { b.scrub = true; scrub(a) }
+        return
+    }
+    if a.overview {
+        if down && left && b.buttons == 0 {
+            let id = scene.pick(&a.previous, x, y).root
+            if id != 0 { begin_gesture(a, Arrange, id, 0) }
+            else {
+                let named = legend_at(a, x, y)
+                if named != 0 { choose(a, named) }
+                else { switch_to(a, desk.desk_at(&a.shown.cards, x, y), 0) }
+            }
+        }
+        return
+    }
+    let mask = 1 << (code - 0x110)
+    if ((b.buttons & mask) != 0) == down { return }
+    let hit = route(a)
+    if hit.id == 0 { return }
+    if down && b.buttons == 0 {
+        desk.focus(&a.model, hit.root)
+        keyboard(a)
+        changed(a, tl.Focus)
+        if super_key(a) && current(a).floating && current(a).zoom == 0 {
+            if left { begin_gesture(a, Move, hit.root, 0); return }
+            if code == 0x111 { begin_gesture(a, Resize, hit.root, 10); a.gesture.button = code; return }
+        }
+        b.grab = hit
+    }
+    way.button(&a.server, code, down)
+    b.buttons = b.buttons ^ mask
+    if b.buttons == 0 { b.grab = zeroed(scene.Hit); route(a); }
+}
+
+fn event(a: *App, e: g.Event) {
+    // The translated half of an already handled Scan is not a fresh user
+    // action. In particular, Escape may just have retired a composition.
+    match e {
+        g.Stroke(code, mods) => {
+            if code == 27 || super_key(a) || (mods & g.SUPER) != 0 { return }
+        }
+        _ => {}
+    }
+    if ui.late_input(a.search, e) { return }
+    let b = &a.seat
+    match e {
+        g.Redraw => { resized(a) }
+        g.Focus(active) => {
+            b.focused = active
+            if !active {
+                cancel(a)
+                dismiss(a)
+                release_grab(a)
+                b.raw = zeroed([256]bool)
+                b.field = false
+                b.scrub = false
+                edit(a, e)
+            }
+            a.full = true
+        }
+        g.Scan(code, down) => { raw(a, code, down) }
+        g.Stroke(code, mods) => { stroke(a, code, mods) }
+        g.Clipboard(_, _) => { edit(a, e) }
+        g.Commit(data, bytes) => {
+            if !a.history.frozen {
+                if a.overview { edit(a, e) }
+                else { way.text(a.server.focused, mem.substring(a.temp, data, bytes), null, -1, -1); }
+            }
+        }
+        g.Preedit(data, bytes, begin, end) => {
+            if !a.history.frozen {
+                if a.overview { edit(a, e) }
+                else { way.text(a.server.focused, null, mem.substring(a.temp, data, bytes), begin, end); }
+            }
+        }
+        g.Motion(x, y) => { motion(a, x, y) }
+        g.Click(x, y) => { pointer(a, 0x110, true, x, y) }
+        g.Release(x, y) => { pointer(a, 0x110, false, x, y) }
+        g.MouseButton(button, down, x, y) => {
+            pointer(a, if button == 2 { 0x112 } else { 0x111 }, down, x, y)
+        }
+        g.Leave => {
+            b.inside = false
+            b.hover = 0
+            if b.buttons == 0 { way.clear_pointer(&a.server) }
+            a.full = true
+        }
+        g.Scroll(dx, dy) => {
+            if !a.overview && !a.history.frozen && a.gesture.kind == None && (b.inside || b.buttons != 0) {
+                b.dx += dx
+                b.dy += dy
+                if b.dx / 256 != 0 || b.dy / 256 != 0 { way.scroll(&a.server, b.dx / 256, b.dy / 256) }
+                b.dx = b.dx % 256
+                b.dy = b.dy % 256
+            }
+        }
+        _ => {}
+    }
+}

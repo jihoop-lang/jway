@@ -1,0 +1,448 @@
+// Build a frame in paint order. Placements refer to stable surface IDs,
+// never Window slots, CPU snapshots or borrowed DMA-BUF handles.
+import "mod.jhp" as way
+import "server/pixels.jhp" as cpu
+pub import "mod.jhp" { Rect, Region, rect, intersect, contains, add_damage, damage_pixels }
+
+pub const MAX_LAYERS = 64
+pub struct Layer {
+    view: i64, root: i64, id: i64
+    frame: i64, commits: i64, width: i64, height: i64, scale: i64
+    bounds: Rect, clip: Rect, opaque: bool, input: Region
+    src: Rect, dst: Rect, radius: i64
+}
+
+pub struct Frame {
+    width: i64, height: i64, count: i64, layers: [MAX_LAYERS]Layer
+    output: i64, private generation: i64, private owner: *way.Server, private session: i64
+}
+
+pub struct Hit { view: i64, root: i64, id: i64, x: i64, y: i64 }
+
+pub fn begin(f: *Frame, s: *way.Server, width: i64, height: i64) -> bool {
+    if f == null || s == null || s.arena == null ||
+       width < 1 || width > 8192 || height < 1 || height > 8192 { return false }
+    f.owner = s
+    f.session = s.session
+    f.output = 0
+    f.generation = 0
+    f.width = width
+    f.height = height
+    f.count = 0
+    true
+}
+
+// Begin a custom layout with this output's dimensions and generation.
+pub fn begin_output(f: *Frame, s: *way.Server, id: i64) -> bool {
+    let head = way.output(s, id)
+    if head == null { return false }
+    let area = head.bounds
+    if !begin(f, s, area.width, area.height) { return false }
+    f.output = head.id
+    f.generation = head.generation
+    true
+}
+
+// Construct this output's default desktop in logical coordinates.
+// A window crossing two outputs gets a differently clipped view in each.
+pub fn desktop(f: *Frame, s: *way.Server, id: i64) -> bool {
+    if !begin_output(f, s, id) { return false }
+    let area = way.output(s, id).bounds
+    var ids = zeroed([way.MAX_WINDOWS]i64)
+    let count = way.toplevels(s, ids[..])
+    if count < 0 { return false }
+    let clip = rect(0, 0, f.width, f.height)
+    for i in 0..count {
+        var dst = way.bounds(way.window(s, ids[i]))
+        dst.x -= area.x
+        dst.y -= area.y
+        if !place(f, ids[i], ids[i], dst, clip) { return false }
+    }
+    true
+}
+
+fn bounded(r: Rect) -> bool {
+    r.x >= -1048576 && r.x <= 1048576 && r.y >= -1048576 && r.y <= 1048576 &&
+    r.width >= 0 && r.height >= 0 && r.width <= 1048576 && r.height <= 1048576
+}
+
+// Floor division keeps points to the left of a grab strictly negative.
+fn map(value: i64, src: i64, dst: i64) -> i64 {
+    let n = value * dst
+    if n < 0 { (n - src + 1) / src } else { n / src }
+}
+
+fn transform(r: Rect, width: i64, height: i64, dst: Rect) -> Rect {
+    let x = map(r.x, width, dst.width)
+    let y = map(r.y, height, dst.height)
+    let right = map(r.x + r.width, width, dst.width)
+    let bottom = map(r.y + r.height, height, dst.height)
+    rect(dst.x + x, dst.y + y, right - x, bottom - y)
+}
+
+struct Span { first: i64, pixels: i64, start: i64, size: i64 }
+
+// A one-pixel root can magnify a large child past the canvas coordinate
+// limit. Restrict only the sampled axis, preserving a texel of filtering
+// support at either edge when it fits.
+fn sample_axis(src: i64, start: i64, size: i64, visible: i64, length: i64) -> Span {
+    if size <= 1048576 && start >= -1048576 && start <= 1048576 {
+        return Span { first: 0, pixels: src, start: start, size: size }
+    }
+    var first = (visible - start) * src / size
+    var end = ((visible + length - start) * src + size - 1) / size
+    if (end - first + 2) * size <= 1048576 * src {
+        if first > 0 { first -= 1 }
+        if end < src { end += 1 }
+    }
+    var left = start + first * size / src
+    var right = start + (end * size + src - 1) / src
+    if right - left > 1048576 {
+        // Two adjacent texels may themselves span more than one canvas.
+        // Keep their shared boundary and the entire visible clip in range.
+        let boundary = start + (first + 1) * size / src
+        left = boundary - 524288
+        right = boundary + 524288
+    }
+    Span { first: first, pixels: end - first, start: left, size: right - left }
+}
+
+fn sample(l: *Layer) {
+    let b = l.bounds
+    let clip = l.clip
+    l.src = rect(0, 0, l.width * l.scale, l.height * l.scale)
+    if bounded(b) { l.dst = b; return }
+    if clip.width == 0 || clip.height == 0 {
+        l.clip = zeroed(Rect)
+        return
+    }
+    let x = sample_axis(l.src.width, b.x, b.width, clip.x, clip.width)
+    let y = sample_axis(l.src.height, b.y, b.height, clip.y, clip.height)
+    l.src = rect(x.first, y.first, x.pixels, y.pixels)
+    l.dst = rect(x.start, y.start, x.size, y.size)
+}
+
+// A view is one occurrence of a root surface. Its descendants inherit the
+// root transformation and the supplied outer clip, not the root's edges.
+pub fn place(f: *Frame, view: i64, id: i64, dst: Rect, clip: Rect) -> bool {
+    if f == null || f.owner == null || !live_output(f.owner, f) || view < 1 || !bounded(dst) || !bounded(clip) ||
+       dst.width == 0 || dst.height == 0 { return false }
+    let w = way.window(f.owner, id)
+    var tree = zeroed(way.Tree)
+    if !way.tree(w, &tree) || f.count + tree.count > MAX_LAYERS { return false }
+    for i in 0..f.count {
+        if f.layers[i].view == view { return false }
+    }
+    let outer = intersect(rect(0, 0, f.width, f.height), clip)
+    for i in 0..tree.count {
+        let child = &tree.children[i]
+        let surface = way.window(f.owner, child.id)
+        let box = transform(child.bounds, w.width, w.height, dst)
+        f.layers[f.count + i] = Layer {
+            view: view, root: id, id: child.id, bounds: box, clip: intersect(outer, box),
+            frame: surface.frame, commits: surface.commits, width: surface.width,
+            height: surface.height, scale: surface.scale, opaque: surface.opaque, input: surface.input,
+            src: zeroed(Rect), dst: zeroed(Rect), radius: 0,
+        }
+        sample(&f.layers[f.count + i])
+    }
+    f.count += tree.count
+    true
+}
+
+// Round only the root. A popup or a subsurface can extend past its edges.
+pub fn rounded(f: *Frame, view: i64, radius: i64) -> bool {
+    if f == null || radius < 0 || radius > 1048576 { return false }
+    for i in 0..f.count {
+        let l = &f.layers[i]
+        if l.view == view && l.root == l.id { l.radius = radius; return true }
+    }
+    false
+}
+
+// Disable occlusion for a whole view masked by a custom effect.
+pub fn translucent(f: *Frame, view: i64) {
+    for i in 0..f.count {
+        if f.layers[i].view == view { f.layers[i].opaque = false }
+    }
+}
+
+fn coordinates(l: *Layer, x: i64, y: i64) -> Hit {
+    let b = l.bounds
+    if b.width <= 0 || b.height <= 0 ||
+       x < -1048576 || x > 1048576 || y < -1048576 || y > 1048576 { return zeroed(Hit) }
+    if l.dst.width > 0 && l.dst.height > 0 {
+        let sx = l.src.x + map(x - l.dst.x, l.dst.width, l.src.width)
+        let sy = l.src.y + map(y - l.dst.y, l.dst.height, l.src.height)
+        return Hit { view: l.view, root: l.root, id: l.id, x: map(sx, l.scale, 1), y: map(sy, l.scale, 1) }
+    }
+    Hit {
+        view: l.view, root: l.root, id: l.id,
+        x: map(x - b.x, b.width, l.width), y: map(y - b.y, b.height, l.height),
+    }
+}
+
+// Test pixel centers using doubled integers. A large radius is clamped
+// to half the shortest side, matching the canvas rounded clip.
+fn in_mask(l: *Layer, x: i64, y: i64, padding: i64) -> bool {
+    if l.radius == 0 { return true }
+    let b = l.bounds
+    var r = l.radius * 2
+    if r > b.width { r = b.width }
+    if r > b.height { r = b.height }
+    let px = (x - b.x) * 2 + 1
+    let py = (y - b.y) * 2 + 1
+    let dx = if px < r { r - px } else if px > 2 * b.width - r { px - 2 * b.width + r } else { 0 }
+    let dy = if py < r { r - py } else if py > 2 * b.height - r { py - 2 * b.height + r } else { 0 }
+    dx * dx + dy * dy <= (r + padding) * (r + padding)
+}
+
+// For a drag, keep using the pressed occurrence outside its visible bounds.
+pub fn locate(f: *Frame, view: i64, id: i64, x: i64, y: i64) -> Hit {
+    if f == null { return zeroed(Hit) }
+    for i in 0..f.count {
+        let l = &f.layers[i]
+        if l.view == view && l.id == id { return coordinates(l, x, y) }
+    }
+    zeroed(Hit)
+}
+
+// The caller can use a previous frame for input, even after dispatch.
+// Resolve the returned ID again with way.window before forwarding events.
+pub fn pick(f: *Frame, x: i64, y: i64) -> Hit {
+    if f == null { return zeroed(Hit) }
+    var i = f.count
+    while i > 0 {
+        i -= 1
+        let l = &f.layers[i]
+        if contains(l.clip, x, y) && in_mask(l, x, y, 0) {
+            let hit = coordinates(l, x, y)
+            if way.accepts(&l.input, hit.x, hit.y) { return hit }
+        }
+    }
+    zeroed(Hit)
+}
+
+// Include only the part of a layer that can affect the output. Opaque
+// surfaces can hide a lower surface even when several of them overlap.
+fn exposed(f: *Frame, index: i64, b: Rect, out: *Region) {
+    var visible = zeroed(Region)
+    let layer = &f.layers[index]
+    let area = intersect(b, layer.clip)
+    if area.width == 0 || area.height == 0 { return }
+    if layer.radius > 0 {
+        var x = layer.bounds.x + layer.bounds.width / 2
+        var y = layer.bounds.y + layer.bounds.height / 2
+        if x < area.x { x = area.x }
+        if y < area.y { y = area.y }
+        if x >= area.x + area.width { x = area.x + area.width - 1 }
+        if y >= area.y + area.height { y = area.y + area.height - 1 }
+        // Preserve the half-pixel antialiasing fringe of a GPU clip.
+        if !in_mask(layer, x, y, 1) { return }
+    }
+    add_damage(&visible, area)
+    for i in index + 1..f.count {
+        if visible.count == 0 { return }
+        if f.layers[i].opaque && f.layers[i].radius == 0 { way.subtract(&visible, f.layers[i].clip) }
+    }
+    for i in 0..visible.count { add_damage(out, visible.boxes[i]) }
+}
+
+pub fn visible(f: *Frame, index: i64) -> bool {
+    if f == null || index < 0 || index >= f.count { return false }
+    var r = zeroed(Region)
+    exposed(f, index, f.layers[index].clip, &r)
+    r.count > 0
+}
+
+fn same_rect(a: Rect, b: Rect) -> bool {
+    a.x == b.x && a.y == b.y && a.width == b.width && a.height == b.height
+}
+
+fn same_placement(a: *Layer, b: *Layer) -> bool {
+    same_rect(a.bounds, b.bounds) && same_rect(a.clip, b.clip) && a.opaque == b.opaque &&
+    a.width == b.width && a.height == b.height && a.scale == b.scale && a.radius == b.radius
+}
+
+fn index_of(f: *Frame, layer: *Layer) -> i64 {
+    for i in 0..f.count {
+        let l = &f.layers[i]
+        if l.view == layer.view && l.id == layer.id { return i }
+    }
+    -1
+}
+
+// An expanded source texel covers bilinear filtering at fractional edges.
+fn project(area: Rect, l: *Layer) -> Rect {
+    var b = intersect(area, l.src)
+    if b.width == 0 || b.height == 0 { return zeroed(Rect) }
+    b.x -= l.src.x
+    b.y -= l.src.y
+    let width = l.src.width
+    let height = l.src.height
+    let dst = l.dst
+    let pad_x = (width != dst.width) as i64
+    let pad_y = (height != dst.height) as i64
+    let x = map(b.x - pad_x, width, dst.width)
+    let y = map(b.y - pad_y, height, dst.height)
+    let right = ((b.x + b.width + pad_x) * dst.width + width - 1) / width
+    let bottom = ((b.y + b.height + pad_y) * dst.height + height - 1) / height
+    rect(dst.x + x, dst.y + y, right - x, bottom - y)
+}
+
+fn live_output(s: *way.Server, f: *Frame) -> bool {
+    if s == null || s.arena == null || f == null || f.owner != s || f.session != s.session { return false }
+    if f.output != 0 {
+        let head = way.output(s, f.output)
+        if head == null || head.generation != f.generation { return false }
+    }
+    true
+}
+
+pub fn current(s: *way.Server, f: *Frame) -> bool {
+    if !live_output(s, f) { return false }
+    for i in 0..f.count {
+        let l = &f.layers[i]
+        let w = way.window(s, l.id)
+        if !way.mapped(w) || w.frame != l.frame { return false }
+    }
+    true
+}
+
+// Compare two displayed arrangements of a single output. A zeroed previous
+// frame or a mode change invalidates the whole output. One surface may
+// contribute to several views, each transformed and clipped independently.
+pub fn changes(s: *way.Server, previous: *Frame, next: *Frame, out: *Region) -> bool {
+    if previous == null || out == null || !current(s, next) { return false }
+    out.count = 0
+    if previous.owner != s || previous.session != s.session ||
+       previous.width != next.width || previous.height != next.height ||
+       previous.output != next.output || previous.generation != next.generation {
+        add_damage(out, rect(0, 0, next.width, next.height))
+        return true
+    }
+    for i in 0..previous.count {
+        let l = &previous.layers[i]
+        let j = index_of(next, l)
+        if j < 0 || !same_placement(l, &next.layers[j]) { exposed(previous, i, l.clip, out) }
+    }
+    var positions = zeroed([MAX_LAYERS]i64)
+    for i in 0..next.count {
+        let l = &next.layers[i]
+        let j = index_of(previous, l)
+        positions[i] = j
+        if j < 0 || !same_placement(l, &previous.layers[j]) {
+            exposed(next, i, l.clip, out)
+            continue
+        }
+        // A change in relative stacking only affects overlapping pixels.
+        for k in 0..i {
+            if positions[k] > j { exposed(next, i, next.layers[k].clip, out) }
+        }
+        let old = &previous.layers[j]
+        if old.frame != l.frame {
+            var source = zeroed(Region)
+            if !way.damage_since(way.window(s, l.id), old.frame, &source) { return false }
+            for k in 0..source.count { exposed(next, i, project(source.boxes[k], l), out) }
+        }
+    }
+    true
+}
+
+// The time is supplied by the caller, in milliseconds. A private display
+// can advance the same deterministic clock through individual presents.
+pub fn finish(s: *way.Server, f: *Frame, now: i64) -> bool {
+    if !live_output(s, f) || now < 0 { return false }
+    for i in 0..f.count {
+        let l = &f.layers[i]
+        let w = way.window(s, l.id)
+        if way.mapped(w) && w.waiting > 0 && visible(f, i) &&
+           !way.frame_done(w, l.commits, now) { return false }
+    }
+    true
+}
+
+// Keep one clock per output. The origin is the first successful presentation.
+// Counting elapsed fractions from it avoids accumulating 17 ms at 60 Hz.
+pub struct Clock {
+    output: i64, next: i64
+    private owner: *way.Server, private session: i64
+    private generation: i64, private origin: i64, private last: i64
+}
+
+// Return milliseconds until the next presentation, or -1 on bad input.
+pub fn wait(c: *Clock, s: *way.Server, id: i64, now: i64) -> i64 {
+    let h = way.output(s, id)
+    if c == null || h == null || now < 0 || now > 0x7fffffffffefffff { return -1 }
+    if c.owner != s || c.session != s.session || c.output != id || c.generation != h.generation { return 0 }
+    if now < c.last { return -1 }
+    if c.next > now { c.next - now } else { 0 }
+}
+
+// A late presentation skips missed intervals. The caller supplies either
+// monotonic milliseconds or deterministic virtual time, without sleeping.
+pub fn tick(c: *Clock, s: *way.Server, id: i64, now: i64) -> bool {
+    if wait(c, s, id, now) < 0 { return false }
+    let h = way.output(s, id)
+    if c.owner != s || c.session != s.session || c.output != id || c.generation != h.generation {
+        c.owner = s
+        c.session = s.session
+        c.output = id
+        c.generation = h.generation
+        c.origin = now
+    }
+    let phase = ((now - c.origin) % 1000000) * h.refresh % 1000000
+    c.last = now
+    c.next = now + (1000000 - phase + h.refresh - 1) / h.refresh
+    true
+}
+
+fn paint_layer(pixels: *u32, stride: i64, layer: *Layer, clip: Rect, source: *u8) {
+    let row = layer.width * layer.scale
+    if layer.radius == 0 {
+        cpu.blit_area(pixels, stride, layer.dst, clip, source, row, layer.src)
+        return
+    }
+    let b = layer.bounds
+    for y in clip.y..clip.y + clip.height {
+        var left = 0
+        var right = b.width / 2
+        while left < right {
+            let middle = (left + right) / 2
+            if in_mask(layer, b.x + middle, y, 0) { right = middle }
+            else { left = middle + 1 }
+        }
+        let line = intersect(clip, rect(b.x + left, y, b.width - left * 2, 1))
+        cpu.blit_area(pixels, stride, layer.dst, line, source, row, layer.src)
+    }
+}
+
+// Repaint the requested boxes on an existing tightly packed BGRA target.
+// Keep a previous Frame per target when rotating through several buffers.
+pub fn paint(s: *way.Server, f: *Frame, area: *Region, data: *u8, bytes: i64) -> bool {
+    if !current(s, f) || data == null || bytes < f.width * f.height * 4 ||
+       area == null || area.count < 0 || area.count > way.MAX_RECTS { return false }
+    let output_box = rect(0, 0, f.width, f.height)
+    let pixels = data as *u32
+    for i in 0..area.count {
+        let box = intersect(area.boxes[i], output_box)
+        if box.width == 0 || box.height == 0 { continue }
+        cpu.clear(pixels, f.width, box)
+        for j in 0..f.count {
+            let layer = &f.layers[j]
+            let clip = intersect(box, layer.clip)
+            if clip.width == 0 || clip.height == 0 || !visible(f, j) { continue }
+            let source = way.snapshot(way.window(s, layer.id))
+            if source == null { return false }
+            paint_layer(pixels, f.width, layer, clip, source)
+        }
+    }
+    true
+}
+
+pub fn render(s: *way.Server, f: *Frame, data: *u8, bytes: i64) -> bool {
+    if f == null { return false }
+    var full = zeroed(Region)
+    add_damage(&full, rect(0, 0, f.width, f.height))
+    paint(s, f, &full, data, bytes)
+}

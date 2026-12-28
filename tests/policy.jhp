@@ -1,0 +1,191 @@
+import "../mod.jhp" as way
+import "../testing/client.jhp" { bind, send, receive }
+import "../testing/surface.jhp" as fixture
+import libjihoop.linux { os_wait_fd, POLLIN }
+import std.testing { expect, expect_equal }
+import std.bytes { equal }
+
+fn drain(s: *way.Server) {
+    while true {
+        match way.next_event(s) {
+            way.NoEvent => { break }
+            _ => {}
+        }
+    }
+}
+
+fn seat(s: *way.Server, fd: i64) {
+    expect(bind(fd, "wl_seat", 5, 11) && send(fd, [11, 0, 12], -1) && send(fd, [11, 1, 13], -1))
+    expect(way.poll(s, 100, -1) == 1 && receive(fd, 13, 0) == 1)
+}
+
+// Dispatch a key and a pointer button to different clients without raising either.
+pub fn test_focus() {
+    var s = zeroed(way.Server)
+    expect(way.open(&s, null, 8, 6))
+    s.auto_focus = false
+    var a = fixture.create(&s, 4, 4, 1)
+    var b = fixture.create(&s, 4, 4, 2)
+    seat(&s, a.fd)
+    seat(&s, b.fd)
+    let first = way.window(&s, a.id)
+    let second = way.window(&s, b.id)
+    expect(s.focused == null && s.pointer == null && way.hit(&s, 0, 0) == second)
+    expect(way.keyboard_focus(first) && way.pointer_focus(second))
+    expect(receive(a.fd, 13, 4) > 0 && receive(b.fd, 12, 0) > 0)
+    expect(way.hit(&s, 0, 0) == second && way.key(&s, 30, true))
+    expect(receive(a.fd, 13, 3) > 0 && os_wait_fd(b.fd, POLLIN, 0) == 0)
+    expect(way.motion(&s, 1, 1) && way.button(&s, 0x110, true))
+    expect(receive(b.fd, 12, 3) > 0 && os_wait_fd(a.fd, POLLIN, 0) == 0)
+    expect(way.raise(first) && way.hit(&s, 0, 0) == first && s.pointer == second && s.focused == first)
+    expect(way.button(&s, 0x110, false) && receive(b.fd, 12, 3) > 0)
+    way.clear_keyboard(&s)
+    expect(!way.key(&s, 30, false) && s.focused == null && s.pointer == second)
+    expect(way.scroll(&s, 0, 10) && receive(b.fd, 12, 4) >= 0)
+    way.clear_pointer(&s)
+    expect(!way.motion(&s, 2, 2) && s.pointer == null)
+    expect(way.focus(second) && s.focused == second && s.pointer == second && way.hit(&s, 0, 0) == second)
+    fixture.finish(&a)
+    fixture.finish(&b)
+    way.close(&s)
+}
+
+// Record ordered lifecycle, metadata and configure serials without retaining client pointers.
+pub fn test_lifecycle() {
+    var s = zeroed(way.Server)
+    expect(way.open(&s, null, 8, 6))
+    var c = fixture.create(&s, 4, 3, 0)
+    let w = way.window(&s, c.id)
+    expect(match way.next_event(&s) { way.Created(id) => id == c.id, _ => false })
+    expect(match way.next_event(&s) {
+        way.Configured(id, serial, x, y) => id == c.id && serial == c.serial && x == 0 && y == 0
+        _ => false
+    })
+    expect(match way.next_event(&s) { way.Acknowledged(id, n) => id == c.id && n == c.serial, _ => false })
+    expect(match way.next_event(&s) { way.Mapped(id) => id == c.id, _ => false })
+    expect(match way.next_event(&s) {
+        way.Committed(id, frame, serial) => id == c.id && frame == 1 && serial == c.serial
+        _ => false
+    })
+    expect(send(c.fd, [8, 2, 4, 0x00746f64], -1) && send(c.fd, [8, 3, 4, 0x00707061], -1))
+    expect(way.poll(&s, 100, -1) == 1 && equal(w.title, "dot") && equal(w.app_id, "app"))
+    for i in 0..2 { expect(match way.next_event(&s) { way.Metadata(id) => id == c.id, _ => false }) }
+    expect(match way.next_event(&s) { way.NoEvent => true, _ => false })
+    fixture.finish(&c)
+    expect_equal(way.poll(&s, 100, -1), 1)
+    expect(match way.next_event(&s) { way.Unmapped(id) => id == c.id, _ => false })
+    expect(match way.next_event(&s) { way.Destroyed(id) => id == c.id, _ => false })
+    expect(way.window(&s, c.id) == null && s.focused == null && s.pointer == null)
+    way.close(&s)
+}
+
+// Keep transient dialogs independent and detach them when their parent unmaps.
+pub fn test_dialog() {
+    var s = zeroed(way.Server)
+    expect(way.open(&s, null, 8, 6))
+    var c = fixture.create(&s, 4, 3, 0)
+    let fd = c.fd
+    expect(send(fd, [3, 0, 12], -1) && send(fd, [5, 2, 13, 12], -1) && send(fd, [13, 1, 14], -1))
+    expect(send(fd, [14, 1, 8], -1) && send(fd, [12, 6], -1) && way.poll(&s, 100, -1) == 1)
+    let dialog = way.window(&s, s.last_window)
+    expect(dialog.transient_for == c.id && dialog.parent_id == 0)
+    let serial = receive(fd, 13, 0)
+    expect(serial > 0 && send(fd, [13, 4, serial], -1))
+    expect(send(fd, [12, 1, 10, 0, 0], -1) && send(fd, [12, 6], -1) && way.poll(&s, 100, -1) == 1)
+    var ids = zeroed([2]i64)
+    expect(way.toplevels(&s, ids[..]) == 2 && ids[0] == c.id && ids[1] == dialog.id)
+    expect(send(fd, [6, 1, 0, 0, 0], -1) && send(fd, [6, 6], -1) && way.poll(&s, 100, -1) == 1)
+    expect(way.mapped(dialog) && dialog.transient_for == 0 && way.hit(&s, 0, 0) == dialog)
+    fixture.finish(&c)
+    way.close(&s)
+}
+
+// Advance the displayed serial at commit and let an acknowledgement consume older requests.
+pub fn test_configure() {
+    var s = zeroed(way.Server)
+    expect(way.open(&s, null, 8, 6))
+    var c = fixture.create(&s, 4, 3, 0)
+    let w = way.window(&s, c.id)
+    let original = w.frame
+    expect(w.committed_serial == c.serial && way.resize(w, 5, 4))
+    let first = w.requested_serial
+    expect(way.resize(w, 6, 5))
+    let second = w.requested_serial
+    expect(second > first && w.count == 2 && w.width == 4 && w.requested_width == 6)
+    expect(send(c.fd, [7, 4, first], -1) && way.poll(&s, 100, -1) == 1)
+    expect(w.count == 1 && w.acked_serial == first && w.committed_serial == c.serial && w.frame == original)
+    expect(send(c.fd, [6, 6], -1) && way.poll(&s, 100, -1) == 1)
+    expect(w.committed_serial == first && w.requested_serial == second && w.frame == original)
+    expect(way.resize(w, 7, 5))
+    let latest = w.requested_serial
+    expect(send(c.fd, [7, 4, latest], -1))
+    fixture.submit(&s, &c)
+    expect(w.committed_serial == latest && w.count == 0 && w.frame == original + 1)
+    expect(send(c.fd, [8, 8, 3, 2], -1) && send(c.fd, [8, 7, 5, 4], -1))
+    expect_equal(way.poll(&s, 100, -1), 1)
+    expect(w.min_w == 0 && w.max_w == 0)
+    fixture.latch(&s, c.fd)
+    expect(w.min_w == 3 && w.max_w == 5)
+    expect(!way.resize(w, 2, 4) && !way.resize(w, 6, 4) && way.resize(w, 5, 4))
+    fixture.finish(&c)
+    way.close(&s)
+}
+
+// Let policy decline or accept live grabs and reject a stale serial after release.
+pub fn test_requests() {
+    var s = zeroed(way.Server)
+    expect(way.open(&s, null, 12, 10))
+    s.manage_requests = true
+    var c = fixture.create(&s, 4, 3, 0)
+    let w = way.window(&s, c.id)
+    seat(&s, c.fd)
+    drain(&s)
+    expect(way.motion(&s, 2, 1) && way.button(&s, 0x110, true))
+    let serial = receive(c.fd, 12, 3)
+    expect(serial > 0 && send(c.fd, [8, 5, 11, serial + 1], -1))
+    expect(send(c.fd, [8, 6, 11, serial, 10], -1) && send(c.fd, [8, 5, 11, serial], -1))
+    expect(way.poll(&s, 100, -1) == 1 && !way.moving(w))
+    expect(match way.next_event(&s) {
+        way.ResizeRequested(id, n, edge) => id == c.id && n == serial && edge == 10
+        _ => false
+    })
+    expect(match way.next_event(&s) { way.MoveRequested(id, n) => id == c.id && n == serial, _ => false })
+    expect(match way.next_event(&s) { way.NoEvent => true, _ => false })
+    expect(way.start_move(w, serial) && way.moving(w) && way.motion_at(&s, 4, 6))
+    expect(w.x == 2 && w.y == 5 && way.button(&s, 0x110, false))
+    expect(!way.moving(w) && !way.start_move(w, serial))
+    expect(send(c.fd, [8, 11, 0], -1) && send(c.fd, [8, 9], -1) && send(c.fd, [8, 13], -1))
+    expect(way.poll(&s, 100, -1) == 1 && !w.fullscreen && !w.maximized && w.count == 0)
+    expect(match way.next_event(&s) { way.FullscreenRequested(id, yes) => id == c.id && yes, _ => false })
+    expect(match way.next_event(&s) { way.MaximizeRequested(id, yes) => id == c.id && yes, _ => false })
+    expect(match way.next_event(&s) { way.MinimizeRequested(id) => id == c.id, _ => false })
+    expect(way.respond(w) && way.maximize(w, true) && w.maximized && w.requested_width == 12)
+    expect(way.fullscreen(w, true) && !way.resize(w, 8, 6) && w.maximized && w.fullscreen)
+    expect(way.fullscreen(w, false) && w.maximized && way.maximize(w, false))
+    expect(w.requested_width == 4 && w.requested_height == 3 && way.bounds(w).x == 2)
+    fixture.finish(&c)
+    way.close(&s)
+}
+
+// Signal one rescan after queue overflow and enumerate a mapped off-screen client.
+pub fn test_overflow() {
+    var s = zeroed(way.Server)
+    expect(way.open(&s, null, 8, 6))
+    var c = fixture.create(&s, 4, 3, 0)
+    expect(way.move(way.window(&s, c.id), -6, -6))
+    for i in 0..300 { expect(way.resize_output(&s, 9 + i, 6)) }
+    expect(match way.next_event(&s) { way.Rescan => true, _ => false })
+    var ids = zeroed([way.MAX_WINDOWS]i64)
+    expect(way.toplevels(&s, ids[..]) == 1 && ids[0] == c.id)
+    var count = 0
+    while true {
+        match way.next_event(&s) {
+            way.OutputChanged(id) => { expect_equal(id, 1); count += 1 }
+            way.NoEvent => { break }
+            _ => { expect(false) }
+        }
+    }
+    expect_equal(count, 256)
+    fixture.finish(&c)
+    way.close(&s)
+}

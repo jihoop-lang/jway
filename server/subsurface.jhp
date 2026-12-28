@@ -1,0 +1,235 @@
+// The relationship uses stable IDs. A client can build a tree before
+// assigning an xdg role to its root, and destroy either endpoint first.
+fn surface_by_id(s: *Server, id: i64) -> *Window {
+    if id == 0 { return null }
+    for i in 0..MAX_WINDOWS {
+        if s.windows[i].id == id { return s.windows + i }
+    }
+    null
+}
+
+fn has_ancestor(w: *Window, ancestor: *Window) -> bool {
+    var current = w
+    for i in 0..MAX_WINDOWS {
+        if current == null { return false }
+        if current == ancestor { return true }
+        current = surface_by_id(w.client.server, current.parent_id)
+    }
+    false
+}
+
+fn synchronized(w: *Window) -> bool {
+    var current = w
+    for i in 0..MAX_WINDOWS {
+        if current == null || current.subsurface == 0 { return false }
+        if !current.desync { return true }
+        current = surface_by_id(w.client.server, current.parent_id)
+    }
+    false
+}
+
+fn discard_cached(w: *Window) {
+    if !w.cached { return }
+    let b = w.cache.attachment
+    if b != null {
+        b.readers -= 1
+        if b.readers == 0 && b.id != 0 { empty(w.client, b.id, 0) }
+    }
+    release_state(w, &w.cache)
+    w.cached = false
+}
+
+// An attachment moves from pending to cached without losing the reference
+// even if the client has already destroyed the buffer's wire object.
+fn cache_commit(w: *Window) {
+    let st = &w.requests
+    let previous = w.cached
+    let attached = w.cache.attached
+    let buffer = w.cache.attachment
+    if st.attached {
+        if st.attachment != null { st.attachment.readers += 1 }
+        discard_cached(w)
+    }
+    w.cache = *st
+    if previous {
+        // Several commits may carry damage in different coordinate spaces.
+        // Preserve the last attachment and refresh it in full on application.
+        if !st.attached { w.cache.attached = attached; w.cache.attachment = buffer }
+        w.cache.damage_declared = false
+    }
+    w.cached = true
+    w.pending = 0
+    w.attached = false
+    reset_requests(st)
+    if w.callbacks != w.waiting { mark_callbacks(w, 0, -1) }
+}
+
+// Position and sibling order belong to the parent's pending state. A
+// synchronized parent can have a committed and a newer pending position.
+struct Position { x: i64, y: i64, z: i64 }
+
+fn stage_children(parent: *Window) {
+    let s = parent.client.server
+    for i in 0..MAX_WINDOWS {
+        let child = s.windows + i
+        if child.subsurface != 0 && child.parent_id == parent.id { child.staged = child.position }
+    }
+}
+
+fn apply_cached(w: *Window) -> bool {
+    if !w.cached { return true }
+    let b = w.cache.attachment
+    if b != null { b.readers -= 1 }
+    w.cached = false
+    let ok = apply_state(w, &w.cache)
+    release_state(w, &w.cache)
+    ok
+}
+
+fn apply_children(parent: *Window, inherited: bool) -> bool {
+    let s = parent.client.server
+    for i in 0..MAX_WINDOWS {
+        let child = s.windows + i
+        if child.subsurface == 0 || child.parent_id != parent.id { continue }
+        let p = child.staged
+        let moved = child.x != p.x || child.y != p.y
+        if moved || child.z != p.z {
+            child.x = p.x
+            child.y = p.y
+            child.z = p.z
+            s.revision += 1
+        }
+        if inherited || !child.desync {
+            if !apply_cached(child) || !apply_children(child, true) { return false }
+        }
+        if !show_branch(child) { return false }
+        // Membership must see the new size and new position atomically.
+        if moved { update_branch(child) }
+    }
+    true
+}
+
+// Removing the last synchronized ancestor also releases descendants
+// previously forced into synchronization by that ancestor.
+fn desynchronize(w: *Window) -> bool {
+    if !w.desync { return true }
+    if w.cached && (!apply_cached(w) || !apply_children(w, false)) { return false }
+    let s = w.client.server
+    for i in 0..MAX_WINDOWS {
+        let child = s.windows + i
+        if child.subsurface != 0 && child.parent_id == w.id && !desynchronize(child) { return false }
+    }
+    true
+}
+
+fn new_subsurface(c: *Client, r: *Request) -> bool {
+    if r.n != 3 || !is_object(c, argument(r, 1), SURFACE) || !is_object(c, argument(r, 2), SURFACE) {
+        return false
+    }
+    let w = lookup(c, argument(r, 1)).window
+    let parent = lookup(c, argument(r, 2)).window
+    if w.shell != 0 || w.subsurface != 0 || (w.role != 0 && w.role != SUBSURFACE) ||
+       has_ancestor(parent, w) { return false }
+    let role = create(c, argument(r, 0), SUBSURFACE, 1)
+    if role == null { return false }
+    var z = 1
+    for i in 0..MAX_WINDOWS {
+        let sibling = c.server.windows + i
+        if sibling.parent_id == parent.id && sibling.subsurface != 0 && sibling.position.z >= z {
+            z = sibling.position.z + 1
+        }
+    }
+    role.window = w
+    w.role = SUBSURFACE
+    w.subsurface = argument(r, 0)
+    w.parent_id = parent.id
+    w.desync = false
+    w.position = Position { x: 0, y: 0, z: z }
+    w.staged = w.position
+    w.x = 0
+    w.y = 0
+    w.z = z
+    true
+}
+
+fn before_sibling(a: *Window, b: *Window) -> bool { a.position.z < b.position.z }
+
+// Insert before or after a sibling. Compact ranks so the parent always
+// stays at zero and repeated restacks never grow the z range.
+fn restack(w: *Window, reference: *Window, above: bool) -> bool {
+    let parent = surface_by_id(w.client.server, w.parent_id)
+    if parent == null || w == reference { return false }
+    if reference != parent && (reference.subsurface == 0 || reference.parent_id != parent.id) { return false }
+    var order = zeroed([MAX_WINDOWS]*Window)
+    var n = 0
+    for i in 0..MAX_WINDOWS {
+        let sibling = w.client.server.windows + i
+        if sibling == w || sibling.subsurface == 0 || sibling.parent_id != parent.id { continue }
+        order[n] = sibling
+        n += 1
+    }
+    sort.by(order[..n], before_sibling)
+    var zero = 0
+    while zero < n && order[zero].position.z < 0 { zero += 1 }
+    var index = n
+    while index > zero { order[index] = order[index - 1]; index -= 1 }
+    order[zero] = parent
+    n += 1
+    index = 0
+    while index < n && order[index] != reference { index += 1 }
+    if index == n { return false }
+    if above { index += 1 }
+    if index <= zero { zero += 1 }
+    w.position.z = index - zero
+    for i in 0..n {
+        if order[i] != parent { order[i].position.z = i + (i >= index) as i64 - zero }
+    }
+    true
+}
+
+fn detach_subsurface(w: *Window) {
+    let role = lookup(w.client, w.subsurface)
+    role.window = null
+    unmap(w)
+    discard_cached(w)
+    // The wl_surface and its callbacks may survive destruction of the role.
+    mark_callbacks(w, -1, 0)
+    w.subsurface = 0
+    w.parent_id = 0
+    w.desync = false
+}
+
+fn orphan_children(w: *Window) {
+    let s = w.client.server
+    for i in 0..MAX_WINDOWS {
+        let child = s.windows + i
+        if child.parent_id == w.id && child.subsurface != 0 { detach_subsurface(child) }
+    }
+}
+
+fn subsurface_request(c: *Client, obj: *Object, r: *Request) -> bool {
+    if obj.kind == SUBCOMPOSITOR {
+        if r.op == 0 && r.n == 0 { return retire(c, r.id) }
+        return r.op == 1 && new_subsurface(c, r)
+    }
+    let w = obj.window
+    if r.op == 0 && r.n == 0 {
+        if w != null { detach_subsurface(w) }
+        return retire(c, r.id)
+    }
+    if r.op == 1 && r.n == 2 {
+        let x = signed(r, 0)
+        let y = signed(r, 1)
+        if x < -LIMIT || x > LIMIT || y < -LIMIT || y > LIMIT { return false }
+        if w != null { w.position.x = x; w.position.y = y }
+        return true
+    }
+    if (r.op == 2 || r.op == 3) && r.n == 1 {
+        let id = argument(r, 0)
+        return w == null || (is_object(c, id, SURFACE) && restack(w, lookup(c, id).window, r.op == 2))
+    }
+    if r.n != 0 || (r.op != 4 && r.op != 5) { return false }
+    if w == null { return true }
+    w.desync = r.op == 5
+    synchronized(w) || desynchronize(w)
+}

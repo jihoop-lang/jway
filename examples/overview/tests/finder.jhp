@@ -1,0 +1,36 @@
+import "../finder.jhp" as finder
+import std.arena as mem
+import std.testing { expect, expect_equal }
+import std.text { casefold_nfc, nfd }
+
+// Search across canonically equivalent Hangul and case-folded app IDs.
+pub fn test_unicode() {
+    let a = mem.arena()
+    let query = casefold_nfc(a, nfd(a, "안녕"))
+    expect(finder.matches(a, query, "안녕하세요", ""))
+    expect(finder.matches(a, "editor", "Notes", "org.example.EDITOR"))
+    expect(!finder.matches(a, "clock", "Notes", "org.example.editor"))
+    expect(finder.matches(a, "", "", ""))
+    mem.release(a)
+}
+
+// Keep a live selection on reordering and discard an ID that disappeared.
+pub fn test_selection() {
+    var r = zeroed(finder.Results)
+    r.ids[0] = 55
+    r.ids[1] = 87
+    r.count = 2
+    r.selected = 87
+    finder.select(&r, 0)
+    expect_equal(r.selected, 87)
+    finder.select(&r, 1)
+    expect_equal(r.selected, 55)
+    finder.select(&r, -1)
+    expect_equal(r.selected, 87)
+    r.count = 1
+    finder.select(&r, 0)
+    expect_equal(r.selected, 55)
+    r.count = 0
+    finder.select(&r, 0)
+    expect_equal(r.selected, 0)
+}

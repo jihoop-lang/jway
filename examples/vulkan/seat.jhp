@@ -1,8 +1,14 @@
-// Shared policy for the nested and directly connected displays.
+// Shared floating policy for the nested and directly connected displays.
+struct Resize {
+    id: i64, edge: i64, start_x: i64, start_y: i64, original: way.Rect
+    width: i64, height: i64, sent_width: i64, sent_height: i64, serial: i64
+}
+
 struct Seat {
-    restore: i64, pressed: i64, last: i64
+    restore: i64, pressed: i64, seen: [way.MAX_WINDOWS]i64
     buttons: [3]bool, inside: bool
     x: i64, y: i64, dx: i64, dy: i64
+    view: *scene.Frame, resize: Resize
 }
 
 fn cancel_grab(seat: *Seat) {
@@ -10,55 +16,200 @@ fn cancel_grab(seat: *Seat) {
     seat.buttons = zeroed([3]bool)
     seat.dx = 0
     seat.dy = 0
+    seat.resize = zeroed(Resize)
 }
 
-fn accepts_pointer(s: *way.Server, seat: *Seat) -> bool {
-    s.focused != null && (s.focused.id == seat.pressed ||
-        (seat.inside && s.focused == way.hit(s, seat.x, seat.y)))
+fn seat_key(s: *way.Server, code: i64, down: bool) {
+    if code == 1 && down && way.dismiss_grab(s) { return }
+    way.key(s, code, down);
+}
+
+// Keep only the latest pointer target while a configure is outstanding.
+// An anchored edge moves after the client commits its actual dimensions.
+fn update_resize(s: *way.Server, seat: *Seat) {
+    let r = &seat.resize
+    if r.id == 0 { return }
+    let w = way.window(s, r.id)
+    if !way.mapped(w) || w.fullscreen || w.maximized {
+        *r = zeroed(Resize)
+        return
+    }
+    if r.serial != 0 {
+        if w.committed_serial != r.serial {
+            if w.requested_serial != r.serial { *r = zeroed(Resize) }
+            return
+        }
+        let x = r.original.x + (if (r.edge & 4) != 0 { r.original.width - w.width } else { 0 })
+        let y = r.original.y + (if (r.edge & 1) != 0 { r.original.height - w.height } else { 0 })
+        way.move(w, x, y)
+        r.serial = 0
+    }
+    if r.sent_width != r.width || r.sent_height != r.height {
+        if way.resize(w, r.width, r.height) {
+            r.sent_width = r.width
+            r.sent_height = r.height
+            r.serial = w.requested_serial
+        }
+    } else if !seat.buttons[0] { *r = zeroed(Resize) }
+}
+
+fn constrained(size: i64, minimum: i64, maximum: i64) -> i64 {
+    if size < minimum { return minimum }
+    if maximum > 0 && size > maximum { return maximum }
+    if size < 1 { 1 } else if size > 8192 { 8192 } else { size }
+}
+
+fn resize_motion(s: *way.Server, seat: *Seat) {
+    let r = &seat.resize
+    let w = way.window(s, r.id)
+    if !way.mapped(w) { return }
+    let dx = seat.x - r.start_x
+    let dy = seat.y - r.start_y
+    let width = r.original.width + (if (r.edge & 4) != 0 { -dx } else if (r.edge & 8) != 0 { dx } else { 0 })
+    let height = r.original.height + (if (r.edge & 1) != 0 { -dy } else if (r.edge & 2) != 0 { dy } else { 0 })
+    r.width = constrained(width, w.min_w, w.max_w)
+    r.height = constrained(height, w.min_h, w.max_h)
+    update_resize(s, seat)
+}
+
+fn seat_events(s: *way.Server, seat: *Seat) {
+    if seat.pressed != 0 && (s.pointer == null || s.pointer.id != seat.pressed) { cancel_grab(seat) }
+    while true {
+        match way.next_event(s) {
+            way.NoEvent => { break }
+            way.MoveRequested(id, serial) => {
+                if seat.resize.id == 0 { way.start_move(way.window(s, id), serial) }
+            }
+            way.ResizeRequested(id, serial, edge) => {
+                let w = way.window(s, id)
+                if edge != 0 && seat.buttons[0] && way.can_grab(w, serial) {
+                    seat.resize = Resize { id: id, edge: edge, start_x: seat.x, start_y: seat.y,
+                                           original: way.bounds(w), width: w.width, height: w.height,
+                                           sent_width: w.width, sent_height: w.height, serial: 0 }
+                }
+            }
+            way.FullscreenRequested(id, on) => {
+                let w = way.window(s, id)
+                if w != null && s.manage_requests {
+                    let output = if w.requested_output == 0 { 1 } else { w.requested_output }
+                    let n = w.requested_serial
+                    if !way.fullscreen_on(w, output, on) || n == w.requested_serial { way.respond(w) }
+                }
+            }
+            way.MaximizeRequested(id, on) => {
+                let w = way.window(s, id)
+                if w != null && s.manage_requests {
+                    let n = w.requested_serial
+                    if !way.maximize(w, on) || n == w.requested_serial { way.respond(w) }
+                }
+            }
+            _ => {}
+        }
+    }
+    update_resize(s, seat)
 }
 
 fn arrange(s: *way.Server, seat: *Seat) {
-    var view = zeroed(way.Scene)
-    if !way.scene(s, &view) || view.count == 0 { return }
-    var i = 0
-    while i < view.count {
-        let layer = &view.layers[i]
-        if layer.id > seat.last {
-            let w = way.window(s, layer.id)
-            if !w.fullscreen {
-                let x = 48 * (i % 6)
-                let y = 40 * (i % 6)
-                if x < s.width && y < s.height { way.move(w, x, y) }
-            }
-            seat.last = layer.id
+    s.manage_requests = true
+    seat_events(s, seat)
+    var ids = zeroed([way.MAX_WINDOWS]i64)
+    let n = way.toplevels(s, ids[..])
+    if n < 0 { return }
+    for i in 0..n {
+        var known = false
+        for id in seat.seen { if ids[i] == id { known = true; break } }
+        let w = way.window(s, ids[i])
+        if !known && !w.fullscreen && !w.maximized {
+            let x = 48 * (i % 6)
+            let y = 40 * (i % 6)
+            if x < s.width && y < s.height { way.move(w, x, y) }
         }
-        i += 1
     }
-    if s.auto_focus && s.focused == null { way.focus(way.window(s, view.layers[view.count - 1].id)) }
+    seat.seen = ids
+    if s.auto_focus && s.focused == null && n > 0 {
+        let selected = if s.popup_grab != 0 { s.popup_grab } else { ids[n - 1] }
+        way.keyboard_focus(way.window(s, selected))
+    }
+}
+
+// Use exactly the frame the user saw. Resolve every surface again after
+// polling, including a pressed descendant that can outlive its parent.
+fn hit_at(s: *way.Server, seat: *Seat) -> scene.Hit {
+    if seat.view != null { return scene.pick(seat.view, seat.x, seat.y) }
+    let w = way.hit(s, seat.x, seat.y)
+    if w == null { return zeroed(scene.Hit) }
+    let b = way.bounds(w)
+    let id = way.toplevel(w).id
+    scene.Hit { view: id, root: id, id: w.id, x: seat.x - b.x, y: seat.y - b.y }
+}
+
+fn accepts_pointer(s: *way.Server, seat: *Seat) -> bool {
+    s.pointer != null && (s.pointer.id == seat.pressed ||
+        (seat.inside && s.pointer.id == hit_at(s, seat).id))
+}
+
+fn point(s: *way.Server, seat: *Seat, hit: scene.Hit) -> bool {
+    let w = way.window(s, hit.id)
+    if !way.mapped(w) || way.toplevel(w).id != hit.root {
+        way.clear_pointer(s)
+        return false
+    }
+    if s.pointer != w { seat.dx = 0; seat.dy = 0 }
+    if !way.pointer_focus_at(w, hit.x, hit.y) { way.clear_pointer(s); return false }
+    true
+}
+
+fn press_target(s: *way.Server, seat: *Seat) -> bool {
+    let hit = hit_at(s, seat)
+    let w = way.window(s, hit.id)
+    if s.popup_grab != 0 {
+        let menu = way.window(s, s.popup_grab)
+        var owner = w
+        while owner != null && owner.subsurface != 0 { owner = way.window(s, owner.parent_id) }
+        if menu == null || menu != owner {
+            way.dismiss_grab(s)
+            return false
+        }
+    }
+    if !point(s, seat, hit) { return false }
+    let root = way.window(s, hit.root)
+    if s.popup_grab == 0 && (!way.raise(root) || !way.keyboard_focus(root)) { return false }
+    seat.pressed = hit.id
+    true
+}
+
+fn send_motion(s: *way.Server, seat: *Seat) {
+    let w = s.pointer
+    if w == null { return }
+    if seat.resize.id != 0 && seat.buttons[0] { resize_motion(s, seat); return }
+    if seat.view != null && !way.moving(w) {
+        let hit = scene.locate(seat.view, way.toplevel(w).id, w.id, seat.x, seat.y)
+        if hit.id != 0 { way.motion(s, hit.x, hit.y); return }
+    }
+    way.motion_at(s, seat.x, seat.y);
 }
 
 fn pointer(s: *way.Server, seat: *Seat, code: i64, down: bool, x: i64, y: i64) {
-    if seat.pressed != 0 && (s.focused == null || s.focused.id != seat.pressed) { cancel_grab(seat) }
+    seat_events(s, seat)
     let button = code - 0x110
     if button < 0 || button >= 3 || seat.buttons[button] == down { return }
     seat.inside = true
     seat.x = x
     seat.y = y
-    if down && seat.pressed == 0 {
-        let w = way.hit(s, x, y)
-        if w == null || !way.focus(w) { return }
-        seat.pressed = w.id
-    }
-    way.motion_at(s, x, y)
+    if down && seat.pressed == 0 && !press_target(s, seat) { return }
+    send_motion(s, seat)
     way.button(s, code, down)
     seat.buttons[button] = down
     // Releasing another button must not terminate a left-button move.
     if !seat.buttons[0] && !seat.buttons[1] && !seat.buttons[2] { seat.pressed = 0 }
+    update_resize(s, seat)
 }
 
 fn motion(s: *way.Server, seat: *Seat, x: i64, y: i64) {
+    seat_events(s, seat)
     seat.inside = true
     seat.x = x
     seat.y = y
-    if accepts_pointer(s, seat) { way.motion_at(s, x, y) }
+    if seat.pressed == 0 && !point(s, seat, hit_at(s, seat)) { return }
+    send_motion(s, seat)
 }

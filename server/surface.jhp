@@ -10,22 +10,65 @@ fn new_surface(c: *Client, id: i64, v: i64) -> bool {
     let obj = create(c, id, SURFACE, v)
     if obj == null { return false }
     let w = s.windows + i
-    if w.title == null { w.title = mem.alloc(s.arena, 4096) }
+    if w.title == null {
+        w.title = mem.alloc(s.arena, 4096)
+        w.app_id = mem.alloc(s.arena, 4096)
+    }
     w.title[0] = 0
+    w.app_id[0] = 0
     w.client = c
     w.pid = c.pid
     w.surface = id
     w.scale = 1
     w.pending_scale = 1
+    w.requests.scale = 1
+    set_region(c, &w.requests, 0, true)
     w.id = s.last_window + 1
     s.last_window = w.id
     obj.window = w
+    emit(s, Created(w.id))
+    true
+}
+
+fn show(w: *Window) -> bool {
+    if w.shown || !mapped(w) { return true }
+    let s = w.client.server
+    w.shown = true
+    emit(s, Mapped(w.id))
+    notify_outputs(w.client, w, 0)
+    if w.top != 0 {
+        if s.auto_focus && s.popup_grab == 0 {
+            if s.pointer != null && s.pointer.client.press != 0 { return raise(w) && keyboard_focus(w) }
+            return focus(w)
+        }
+        s.depth += 1
+        w.z = s.depth
+    }
+    if w.popup != 0 && w.grab {
+        if s.popup_grab != 0 && s.popup_grab != w.parent_id { return end_popup(w, true) }
+        s.popup_grab = w.id
+        if s.pointer != null && s.pointer.client != w.client { clear_pointer(s) }
+        return keyboard_focus(w)
+    }
+    true
+}
+
+fn show_branch(w: *Window) -> bool {
+    if w.shown || !mapped(w) { return true }
+    if !show(w) { return false }
+    for i in 0..MAX_WINDOWS {
+        let child = w.client.server.windows + i
+        if child.parent_id == w.id && !show_branch(child) { return false }
+    }
     true
 }
 
 fn discard_content(w: *Window) {
-    if mapped(w) { w.client.server.revision += 1 }
-    drop_pending(w)
+    if w.shown {
+        w.shown = false
+        w.client.server.revision += 1
+        emit(w.client.server, Unmapped(w.id))
+    }
     drop_plane(w)
     clear_pixels(w)
     w.dma = false
@@ -33,35 +76,77 @@ fn discard_content(w: *Window) {
 
 fn release_window(w: *Window) {
     let title = w.title
+    let app_id = w.app_id
+    drop_pending(w)
+    discard_cached(w)
     discard_content(w)
+    emit(w.client.server, Destroyed(w.id))
     *w = zeroed(Window)
     w.title = title
+    w.app_id = app_id
+}
+
+fn hide_branch(w: *Window) {
+    let c = w.client
+    for i in 0..MAX_WINDOWS {
+        let child = c.server.windows + i
+        if child.parent_id == w.id && child.shown { hide_branch(child) }
+    }
+    if c.server.focused == w { clear_keyboard(c.server) }
+    if c.server.pointer == w { clear_pointer(c.server) }
+    if w.shown {
+        notify_outputs(c, w, 1)
+        w.shown = false
+        c.server.revision += 1
+        emit(c.server, Unmapped(w.id))
+    }
 }
 
 fn unmap(w: *Window) {
-    let c = w.client
-    if c.server.focused == w { blur(c.server) }
-    if mapped(w) { notify_outputs(c, w, 1) }
+    if w.top != 0 { reparent_transients(w) }
+    var menu = top_popup(w)
+    while menu != null {
+        if !end_popup(menu, true) { break }
+        menu = top_popup(w)
+    }
+    hide_branch(w)
     discard_content(w)
     w.configured = false
     w.acknowledged = false
+    w.requested_serial = 0
+    w.acked_serial = 0
+    w.committed_serial = 0
     w.count = 0
     w.pending_size = false
 }
 
-fn configure(w: *Window, width: i64, height: i64) -> bool {
-    if w.top == 0 || w.count == 32 { return false }
+fn record_configure(w: *Window, width: i64, height: i64) -> i64 {
+    if w.count == 32 { return 0 }
     let c = w.client
     let n = next_serial(c.server)
+    w.requested_serial = n
+    w.requested_width = width
+    w.requested_height = height
     w.configs[w.count] = n as u32
     w.count += 1
     w.configured = true
+    emit(c.server, Configured(w.id, n, width, height))
+    n
+}
+
+fn configure(w: *Window, width: i64, height: i64) -> bool {
+    if w.top == 0 { return false }
+    let c = w.client
+    let n = record_configure(w, width, height)
+    if n == 0 { return false }
     begin(c, w.top, 0)
     word(c, width)
     word(c, height)
-    word(c, if w.fullscreen { 8 } else { 4 })
-    word(c, 4) // activated
+    let activated = !c.server.manage_requests || toplevel(c.server.focused) == w
+    word(c, 4 * (activated as i64 + w.fullscreen as i64 + w.maximized as i64))
+    if activated { word(c, 4) }
     if w.fullscreen { word(c, 2) }
+    if w.maximized { word(c, 1) }
     finish(c, -1) && event(c, w.shell, 0, [n])
 }
 
@@ -74,9 +159,11 @@ fn acknowledge(w: *Window, serial: i64) -> bool {
     i = 0
     while i < w.count { w.configs[i] = w.configs[i + consumed]; i += 1 }
     w.acknowledged = true
+    w.acked_serial = serial
+    emit(w.client.server, Acknowledged(w.id, serial))
     if w.pending_size {
         w.pending_size = false
-        return configure(w, w.client.server.width, w.client.server.height)
+        return resize_to_output(w)
     }
     true
 }
@@ -101,13 +188,15 @@ fn make_buffer(c: *Client, pool: *Object, r: *Request) -> bool {
     true
 }
 
-fn read_rows(b: *Plane, data: *u8) -> bool {
+fn read_area(b: *Plane, data: *u8, box: Rect, opaque: bool) -> bool {
     // pread avoids SIGBUS if a peer truncates a pool during a commit.
     let row = b.width * 4
-    let unit = if b.stride == row { row * b.height } else { row }
-    var pos = 0
-    while pos < row * b.height {
-        let base = b.offset + (pos / row) * b.stride
+    let lines = if b.stride == row && box.width == b.width { box.height } else { 1 }
+    let unit = box.width * 4 * lines
+    var y = box.y
+    while y < box.y + box.height {
+        let base = b.offset + y * b.stride + box.x * 4
+        let pos = y * row + box.x * 4
         var copied = 0
         while copied < unit {
             let n = os_read_at(b.fd, data + pos + copied, unit - copied, base + copied)
@@ -115,15 +204,47 @@ fn read_rows(b: *Plane, data: *u8) -> bool {
             if n <= 0 { return false }
             copied += n
         }
-        pos += unit
+        if opaque {
+            let colors = (data + pos) as *u32
+            for i in 0..unit / 4 { colors[i] = colors[i] | 0xff000000u32 }
+        }
+        y += lines
     }
     true
 }
 
-fn present(w: *Window, b: *Buffer) -> bool {
+// Surface and buffer damage have different coordinate spaces. Only the
+// committed scale maps one into the other. A client without damage hints
+// gets the legacy full copy so old clients keep working.
+fn collect_damage(w: *Window, st: *SurfaceState, p: *Plane, full: bool) {
+    let area = rect(0, 0, p.width, p.height)
+    w.damage.count = 0
+    if full || !st.damage_declared {
+        add_damage(&w.damage, area)
+        return
+    }
+    for i in 0..st.surface_damage.count {
+        let r = st.surface_damage.boxes[i]
+        let pixels = rect(r.x * w.scale, r.y * w.scale, r.width * w.scale, r.height * w.scale)
+        add_damage(&w.damage, intersect(pixels, area))
+    }
+    for i in 0..st.buffer_damage.count { add_damage(&w.damage, intersect(st.buffer_damage.boxes[i], area)) }
+}
+
+fn remember_frame(w: *Window) {
+    w.history[w.frame % w.history.len] = w.damage
+    w.frame += 1
+    w.client.server.revision += 1
+}
+
+fn present(w: *Window, st: *SurfaceState, b: *Buffer, scaled: bool) -> bool {
     let p = &b.plane
-    if !w.acknowledged || p.width % w.scale != 0 || p.height % w.scale != 0 { return false }
+    if (!w.acknowledged && w.subsurface == 0) || p.width % w.scale != 0 || p.height % w.scale != 0 { return false }
     let size = p.width * p.height * 4
+    collect_damage(w, st, p, scaled || w.size == 0 || w.source_opaque != b.opaque ||
+                   w.width * w.scale != p.width || w.height * w.scale != p.height ||
+                   (w.plane != null) != b.direct)
+    w.copied = 0
     if b.direct {
         if !producer_ready(p.fd) { return false }
         clear_pixels(w)
@@ -142,73 +263,148 @@ fn present(w: *Window, b: *Buffer) -> bool {
             w.pixels = storage as *u8
             w.size = size
         }
-        if !read_buffer(b, w.pixels) { return false }
+        if b.importer != null {
+            if !read_buffer(b, w.pixels) { return false }
+            w.copied = size
+        } else {
+            for i in 0..w.damage.count {
+                if !read_area(p, w.pixels, w.damage.boxes[i], b.opaque) { return false }
+            }
+            w.copied = damage_pixels(&w.damage) * 4
+        }
         drop_plane(w)
     }
-    w.frame += 1
-    w.client.server.revision += 1
+    remember_frame(w)
+    w.source_opaque = b.opaque
     w.dma = b.importer != null
     w.width = p.width / w.scale
     w.height = p.height / w.scale
     true
 }
 
-fn callbacks(w: *Window) -> bool {
+// Frame callbacks follow request order even when the client recycles an
+// older (lower-numbered) object ID for its latest request.
+fn mark_callbacks(w: *Window, from: i64, to: i64) -> i64 {
+    var count = 0
+    var id = w.first_callback
+    while id != 0 {
+        let obj = w.client.objects + id
+        if obj.generation == from { obj.generation = to; count += 1 }
+        id = obj.next_callback
+    }
+    count
+}
+
+fn send_callbacks(w: *Window, through: i64, now: i64, destroy: bool) -> bool {
     let c = w.client
-    var i = 2
-    while i < OBJECTS {
+    while w.first_callback != 0 {
+        let i = w.first_callback
         let obj = c.objects + i
-        if obj.kind == CALLBACK && obj.window == w {
-            if !event(c, i, 0, [os_millis()]) || !retire(c, i) { return false }
-        }
-        i += 1
+        if !destroy && (obj.generation <= 0 || obj.generation > through) { break }
+        if !destroy && !event(c, i, 0, [now]) { return false }
+        if obj.generation > 0 { w.waiting -= 1 }
+        w.callbacks -= 1
+        w.first_callback = obj.next_callback
+        if w.first_callback == 0 { w.last_callback = 0 }
+        if !retire(c, i) { return false }
     }
     true
 }
 
-fn commit(w: *Window) -> bool {
+fn callbacks(w: *Window, cached: bool) -> bool {
+    w.commits += 1
+    if w.callbacks == 0 { return true }
+    let c = w.client
+    if w.waiting != w.callbacks {
+        let marker = if cached { -1 } else { 0 }
+        let count = mark_callbacks(w, marker, w.commits)
+        w.waiting += count
+        if c.server.schedule_frames && count > 0 { c.server.revision += 1 }
+    }
+    c.server.schedule_frames || send_callbacks(w, w.commits, os_millis(), false)
+}
+
+fn apply_state(w: *Window, st: *SurfaceState) -> bool {
     let c = w.client
     let s = c.server
+    if w.shell != 0 && w.top == 0 && w.popup == 0 { return false }
+    if w.top != 0 && !apply_constraints(w, st) { return false }
+    if w.popup != 0 && w.dismissed {
+        if st.attachment != null && st.attachment.readers == 0 && st.attachment.id != 0 {
+            empty(c, st.attachment.id, 0)
+        }
+        return callbacks(w, false)
+    }
+    let old_width = w.width
+    let old_height = w.height
     // set_buffer_scale is double-buffered. Until this commit, render()
     // must still sample the old snapshot with the old stride.
-    if w.scale != w.pending_scale {
-        if !w.attached && mapped(w) {
+    let scaled = w.scale != st.scale
+    if scaled {
+        if !st.attached && w.size != 0 {
             let wide = w.width * w.scale
             let high = w.height * w.scale
-            if wide % w.pending_scale != 0 || high % w.pending_scale != 0 { return false }
-            w.width = wide / w.pending_scale
-            w.height = high / w.pending_scale
-            w.frame += 1
-            s.revision += 1
+            if wide % st.scale != 0 || high % st.scale != 0 { return false }
+            w.width = wide / st.scale
+            w.height = high / st.scale
+            w.damage.count = 0
+            add_damage(&w.damage, rect(0, 0, wide, high))
+            w.copied = 0
+            remember_frame(w)
         }
-        w.scale = w.pending_scale
+        w.scale = st.scale
     }
-    if w.attached {
-        if w.pending == 0 { unmap(w); return callbacks(w) }
-        let buffer = w.attachment
-        let first = !mapped(w)
-        if w.top != 0 {
-            if !present(w, buffer) { return false }
-            if first {
-                notify_outputs(c, w, 0)
-                if s.auto_focus { if !focus(w) { return false } }
-                else { s.depth += 1; w.z = s.depth }
-            }
+    // Input-only commits still need a fresh frame for displayed hit testing.
+    if w.shown && !same_region(&w.input, &st.input) { s.revision += 1 }
+    w.input = st.input
+    w.geometry = st.geometry
+    if !position_popups(w) { return false }
+    if st.attached {
+        if st.attachment == null {
+            if w.popup != 0 { if !end_popup(w, true) { return false } }
+            else { unmap(w) }
+            return callbacks(w, st == &w.cache)
+        }
+        let buffer = st.attachment
+        if w.top != 0 || w.subsurface != 0 || w.popup != 0 {
+            if !present(w, st, buffer, scaled) || !show(w) { return false }
         }
         if buffer.readers == 0 && buffer.id != 0 && !empty(c, buffer.id, 0) { return false }
-        drop_pending(w)
+    } else if w.popup != 0 && !w.configured {
+        if !configure_popup(w) { return false }
     } else if w.top != 0 && !w.configured {
-        if !configure(w, if w.fullscreen { s.width } else { 0 }, if w.fullscreen { s.height } else { 0 }) { return false }
+        let head = output(s, target_output(w))
+        if !configure(w, if head != null { head.bounds.width } else { 0 },
+                      if head != null { head.bounds.height } else { 0 }) { return false }
     }
-    callbacks(w)
+    let opaque = w.source_opaque || covers(&st.opaque, w.width, w.height)
+    if w.opaque != opaque { w.opaque = opaque; s.revision += 1 }
+    if mapped(w) {
+        if old_width != w.width || old_height != w.height { notify_outputs(c, w, 0) }
+        w.committed_serial = w.acked_serial
+        emit(s, Committed(w.id, w.frame, w.committed_serial))
+    }
+    callbacks(w, st == &w.cache)
+}
+
+fn commit(w: *Window) -> bool {
+    stage_children(w)
+    if synchronized(w) { cache_commit(w); return true }
+    let ok = apply_state(w, &w.requests)
+    drop_pending(w)
+    reset_requests(&w.requests)
+    ok && apply_children(w, false)
 }
 
 fn wl_surface(c: *Client, obj: *Object, r: *Request) -> bool {
     let w = obj.window
+    let st = &w.requests
     if r.op == 0 && r.n == 0 {
         if w.shell != 0 { return false }
+        orphan_children(w)
+        if w.subsurface != 0 { detach_subsurface(w) }
         unmap(w)
-        callbacks(w)
+        if w.callbacks != 0 && !send_callbacks(w, 0, 0, true) { return false }
         release_window(w)
         return retire(c, r.id)
     }
@@ -217,21 +413,27 @@ fn wl_surface(c: *Client, obj: *Object, r: *Request) -> bool {
         if id != 0 && !is_object(c, id, BUFFER) { return false }
         drop_pending(w)
         w.attached = true
+        st.attached = true
         w.pending = id
         if id != 0 {
-            w.attachment = lookup(c, id).buffer
-            w.attachment.pending += 1
+            st.attachment = lookup(c, id).buffer
+            st.attachment.pending += 1
         }
         return true
     }
     if r.op == 3 && r.n == 1 {
-        let callback = create(c, argument(r, 0), CALLBACK, 1)
+        let id = argument(r, 0)
+        let callback = create(c, id, CALLBACK, 1)
         if callback == null { return false }
         callback.window = w
+        if w.last_callback == 0 { w.first_callback = id }
+        else { c.objects[w.last_callback].next_callback = id }
+        w.last_callback = id
+        w.callbacks += 1
         return true
     }
     if (r.op == 4 || r.op == 5) && r.n == 1 {
-        return argument(r, 0) == 0 || is_object(c, argument(r, 0), REGION)
+        return set_region(c, st, argument(r, 0), r.op == 5)
     }
     if r.op == 6 && r.n == 0 { return commit(w) }
     if r.op == 7 && obj.version >= 2 { return r.n == 1 && argument(r, 0) == 0 }
@@ -239,61 +441,93 @@ fn wl_surface(c: *Client, obj: *Object, r: *Request) -> bool {
         let scale = signed(r, 0)
         if scale < 1 || scale > 8 { return false }
         w.pending_scale = scale
+        st.scale = scale
         return true
     }
-    // Full redraws also cover wl_surface.damage and damage_buffer.
-    r.n == 4 && (r.op == 2 || (r.op == 9 && obj.version >= 4))
+    if r.n == 4 && (r.op == 2 || (r.op == 9 && obj.version >= 4)) {
+        let area = rect(signed(r, 0), signed(r, 1), signed(r, 2), signed(r, 3))
+        let clipped = intersect(area, rect(0, 0, LIMIT, LIMIT))
+        if r.op == 2 { add_damage(&st.surface_damage, clipped) }
+        else { add_damage(&st.buffer_damage, clipped) }
+        st.damage_declared = true
+        return true
+    }
+    false
 }
 
-fn toplevel(c: *Client, w: *Window, r: *Request) -> bool {
+fn toplevel_request(c: *Client, w: *Window, r: *Request) -> bool {
     if r.op == 0 && r.n == 0 { unmap(w); w.top = 0; return retire(c, r.id) }
-    if r.op == 1 { return r.n == 1 && (argument(r, 0) == 0 || is_object(c, argument(r, 0), TOP)) }
+    if r.op == 1 { return r.n == 1 && transient_parent(w, argument(r, 0)) }
     if r.op == 2 || r.op == 3 {
         let value = string_arg(r, 0, 0)
         if value == null { return false }
-        if r.op == 2 {
-            let size = length(value) + 1
-            if size > 4096 { return false }
-            copy_bytes(w.title, value, size)
+        let size = length(value) + 1
+        if size > 4096 { return false }
+        let dest = if r.op == 2 { w.title } else { w.app_id }
+        if !equal(dest, value) {
+            copy_bytes(dest, value, size)
+            metadata(w)
         }
         return true
     }
     if r.op == 4 { return r.n == 4 }
-    if r.op == 5 {
-        if r.n != 2 || !is_object(c, argument(r, 0), SEAT) { return false }
-        if c.server.focused == w && !w.fullscreen && c.pointer != 0 &&
-           c.press != 0 && c.press == argument(r, 1) && !c.moving {
-            c.moving = true
-            c.origin_x = w.x
-            c.origin_y = w.y
+    if r.op == 5 || r.op == 6 {
+        if r.n != r.op - 3 || !is_object(c, argument(r, 0), SEAT) { return false }
+        let serial = argument(r, 1)
+        if !can_grab(w, serial) { return true }
+        if r.op == 5 {
+            emit(c.server, MoveRequested(w.id, serial))
+            if !c.server.manage_requests { return start_move(w, serial) }
+        } else {
+            let edge = argument(r, 2)
+            if edge > 10 || edge == 3 || edge == 7 { return false }
+            emit(c.server, ResizeRequested(w.id, serial, edge))
         }
         return true
     }
-    if r.op == 6 { return r.n == 3 }
     if r.op == 7 || r.op == 8 {
         if r.n != 2 || signed(r, 0) < 0 || signed(r, 1) < 0 { return false }
-        if r.op == 8 { w.min_w = signed(r, 0); w.min_h = signed(r, 1) }
+        if r.op == 8 { w.requests.min_w = signed(r, 0); w.requests.min_h = signed(r, 1) }
+        else { w.requests.max_w = signed(r, 0); w.requests.max_h = signed(r, 1) }
         return true
     }
-    if r.op == 11 && r.n == 1 { return fullscreen(w, true) }
-    if r.op == 12 && r.n == 0 { return fullscreen(w, false) }
-    // The headless shell has no minimize or maximize policy.
-    r.n == 0 && (r.op == 9 || r.op == 10 || r.op == 13)
+    if (r.op == 11 && r.n == 1) || (r.op == 12 && r.n == 0) {
+        w.requested_output = 0
+        if r.op == 11 && argument(r, 0) != 0 {
+            if !is_object(c, argument(r, 0), OUTPUT) { return false }
+            let id = lookup(c, argument(r, 0)).generation
+            if output(c.server, id) != null { w.requested_output = id }
+        }
+        emit(c.server, FullscreenRequested(w.id, r.op == 11))
+        let selected = if w.requested_output == 0 { 1 } else { w.requested_output }
+        if c.server.manage_requests { return true }
+        if w.fullscreen == (r.op == 11) && (!w.fullscreen || w.fullscreen_output == selected) {
+            return respond(w)
+        }
+        return fullscreen_on(w, selected, r.op == 11)
+    }
+    if r.n != 0 { return false }
+    if r.op == 9 || r.op == 10 {
+        emit(c.server, MaximizeRequested(w.id, r.op == 9))
+        return c.server.manage_requests || respond(w)
+    }
+    if r.op == 13 { emit(c.server, MinimizeRequested(w.id)); return true }
+    false
 }
 
 fn surface_request(c: *Client, obj: *Object, r: *Request) -> bool {
     let id = r.id
     let op = r.op
     let kind = obj.kind
+    if kind == POSITIONER { return positioner_request(c, obj, r) }
+    if kind == POPUP { return popup_request(c, obj.window, r) }
+    if kind == SUBCOMPOSITOR || kind == SUBSURFACE { return subsurface_request(c, obj, r) }
     if kind == SURFACE { return wl_surface(c, obj, r) }
     if kind == COMPOSITOR && r.n == 1 {
         if op == 0 { return new_surface(c, argument(r, 0), obj.version) }
-        if op == 1 { return create(c, argument(r, 0), REGION, 1) != null }
+        if op == 1 { return extra_object(c, argument(r, 0), REGION) != null }
     }
-    if kind == REGION {
-        if op == 0 && r.n == 0 { return retire(c, id) }
-        return (op == 1 || op == 2) && r.n == 4
-    }
+    if kind == REGION { return region_request(c, obj, r) }
     if kind == OUTPUT && op == 0 && obj.version >= 3 && r.n == 0 {
         c.outputs -= 1
         return retire(c, id)
@@ -316,11 +550,12 @@ fn surface_request(c: *Client, obj: *Object, r: *Request) -> bool {
     if kind == BUFFER && op == 0 && r.n == 0 { return retire(c, id) }
     if kind == WM {
         if op == 0 && r.n == 0 { c.wm = 0; return retire(c, id) }
+        if op == 1 && r.n == 1 { return extra_object(c, argument(r, 0), POSITIONER) != null }
         if op == 3 && r.n == 1 { c.pong = argument(r, 0); return true }
         if op == 2 && r.n == 2 && is_object(c, argument(r, 1), SURFACE) {
             let w = lookup(c, argument(r, 1)).window
             let shell = create(c, argument(r, 0), SHELL, 1)
-            if w.shell != 0 || shell == null { return false }
+            if w.shell != 0 || w.role == SUBSURFACE || w.requests.attachment != null || shell == null { return false }
             w.shell = argument(r, 0)
             shell.window = w
             return true
@@ -328,44 +563,23 @@ fn surface_request(c: *Client, obj: *Object, r: *Request) -> bool {
     }
     if kind == SHELL {
         let w = obj.window
-        if op == 0 && r.n == 0 && w.top == 0 { w.shell = 0; return retire(c, id) }
+        if op == 0 && r.n == 0 && w.top == 0 && w.popup == 0 { w.shell = 0; return retire(c, id) }
+        if op == 2 { return create_popup(c, w, r) }
         if op == 1 && r.n == 1 {
             let top = create(c, argument(r, 0), TOP, 1)
-            if w.top != 0 || top == null { return false }
+            if w.top != 0 || (w.role != 0 && w.role != TOP) || top == null { return false }
+            w.role = TOP
             w.top = argument(r, 0)
             top.window = w
             return true
         }
-        if op == 3 && r.n == 4 { return signed(r, 2) > 0 && signed(r, 3) > 0 }
+        if op == 3 && r.n == 4 {
+            if signed(r, 2) <= 0 || signed(r, 3) <= 0 { return false }
+            w.requests.geometry = rect(signed(r, 0), signed(r, 1), signed(r, 2), signed(r, 3))
+            return true
+        }
         if op == 4 && r.n == 1 { return acknowledge(w, argument(r, 0)) }
     }
-    if kind == TOP { return toplevel(c, obj.window, r) }
+    if kind == TOP { return toplevel_request(c, obj.window, r) }
     false
-}
-
-fn composite(s: *Scene, w: *Layer, pixels: *u32) {
-    let source = w.pixels as *u32
-    let left = w.x
-    let top = w.y
-    var y = if top < 0 { -top } else { 0 }
-    while y < w.height && top + y < s.height {
-        var x = if left < 0 { -left } else { 0 }
-        while x < w.width && left + x < s.width {
-            let offset = (top + y) * s.width + left + x
-            let color = source[(y * w.width * w.scale + x) * w.scale]
-            let inv = 255 - (color as i64 >> 24)
-            if inv == 0 { pixels[offset] = color }
-            else if inv < 255 {
-                let dst = (pixels + offset) as *u8
-                var shift = 0
-                while shift < 24 {
-                    let v = ((color as i64 >> shift) & 255) + (dst[shift / 8] as i64 * inv + 127) / 255
-                    dst[shift / 8] = (if v > 255 { 255 } else { v }) as u8
-                    shift += 8
-                }
-            }
-            x += 1
-        }
-        y += 1
-    }
 }

@@ -14,9 +14,11 @@ fn check_version(ctx: *Context, program: str) {
     expect_equal(capture(ctx, [program, "--version"]), format(ctx.mem, f"jway {project().version}\n"))
 }
 
-// Verify both the headless and Vulkan packages before uploading either.
+// Verify the server, Vulkan compositor and workspace overview together.
 pub fn release(ctx: *Context) {
     if checked_packages(ctx, project(), ["x86_64-linux", "aarch64-linux"], check_version) {
-        jihoop(ctx, arguments(ctx, ["-C", "examples/vulkan", "ci", "release", "--offline", "--"], ctx.args))
+        for name in ["examples/vulkan", "examples/overview"] {
+            jihoop(ctx, arguments(ctx, ["-C", name, "ci", "release", "--offline", "--"], ctx.args))
+        }
     }
 }

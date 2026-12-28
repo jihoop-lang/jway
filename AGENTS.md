@@ -107,13 +107,15 @@ The shared instructions above come from the [workspace guide](../.github/AGENTS.
 When refreshing them, keep this section with the project.
 
 - Read the [README](README.md) for the supported Wayland protocols and
-  the limits of the single-output server. Keep [README.ko.md](README.ko.md)
+  the limits of the output and seat implementations. Keep [README.ko.md](README.ko.md)
   in sync.
 - Keep the server in Jihoop. The shared-memory path must work without a
   C compiler, libwayland, wlroots, a GPU or a desktop session. Keep EGL
   imports in the optional backend under `output/`. Keep Vulkan composition
-  in `output/vulkan.jhp` and import `jway.canvas`
+  in `output/vulkan.jhp` and import `canvas`
   in `examples/vulkan/`. The server itself has no graphics dependency.
+  Fetch locked dependencies with `jihoop -C examples/vulkan fetch --locked` or
+  `jihoop -C examples/overview fetch --locked` before testing either example.
 - Use `libjihoop.socket` and `std.socket_stream` for transport. Bound message
   lengths, buffer extents, descriptor queues and waits. A bad request from
   one client must leave other clients usable.

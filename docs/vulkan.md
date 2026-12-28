@@ -9,7 +9,7 @@ textured rectangle and lets Vulkan clip and blend the stack.
 
 The runtime needs Linux, glibc 2.34 or later, `libvulkan.so.1` and a Vulkan 1.1
 driver. Download the `jway-vulkan` archive for your CPU (`x86_64` or `aarch64`)
-and its matching `.sha256` file from [v0.4.0](https://github.com/jihoop-lang/jway/releases/tag/v0.4.0).
+and its matching `.sha256` file from [v1.0.0](https://github.com/jihoop-lang/jway/releases/tag/v1.0.0).
 Put just these two files in an empty directory and run the following commands there.
 
 ```sh
@@ -21,12 +21,13 @@ export JWAY_VULKAN="$PWD/bin/jway-vulkan"
 
 ## Build from source
 
-Build from the workspace root with Jihoop 0.20.1 or later. The compositor uses
-the bundled [canvas](../canvas/mod.jhp) package and needs no gui checkout.
+Build from the workspace root with Jihoop 0.21.0 or later. The compositor uses
+[canvas 0.1.0](https://github.com/jihoop-lang/canvas/tree/v0.1.0) and needs no gui checkout.
 
 ```sh
 export PATH="$PWD/jihoop/out:$PATH"
-jihoop -C jway build vulkan
+jihoop -C jway/examples/vulkan fetch --locked
+jihoop -C jway build vulkan --offline
 export JWAY_VULKAN="$PWD/jway/out/jway-vulkan"
 "$JWAY_VULKAN" --device
 ```
@@ -123,13 +124,15 @@ before importing it.
 
 ## Write your own compositor
 
-With jway alone, use `import jway.canvas as ui` as in the Vulkan example. To switch between canvas and gui without changing imports, use a separate alias.
+Add canvas as a direct dependency. Change the old `import jway.canvas as ui`
+to `import canvas as ui`. The headless server remains independent of both
+canvas and gui.
 
 For a project beside jway, add the following dependencies to
 `project.jhp`. The paths are relative to the manifest.
 
 ```text
-pub fn dependencies() = [path("jway", "../jway"), path("canvas", "../jway/canvas")]
+pub fn dependencies() = [path("jway", "../jway"), path("canvas", "../canvas")]
 ```
 
 This complete example draws one offscreen frame. Replace the null socket
@@ -190,6 +193,22 @@ For a desktop with text, widgets and image loading, change just the
 dependency to `path("canvas", "../gui")` and fetch gui's dependencies.
 The import and render loop stay the same. To use another renderer, iterate
 the borrowed [scene](server.md) or supply a module matching `gpu.Canvas`.
+
+## Upload only changed pixels
+
+Declare `module partial = gpu.Partial(ui)` and call `partial.enable(&cache)`
+once on a stable, zeroed cache. Draw a complete [scene](scene.md) with
+`vk.frame(&s, &w, &cache, &frame)`. Compute `scene.changes` against the
+last successful presentation. Feed its old and new bounds to `ui.damage`
+after clearing the window, along with any changed overlays. Expand edges
+for filtering when the parent is scaled. A zero-sized rectangle marks an
+explicitly unchanged frame. Omitting damage requests a full redraw.
+
+Keep the last presented scene for input until the next presentation
+succeeds. Read `ui.stats(&w)` after presenting. `vulkan/damage` moves two
+4×3 patches through SHM and Vulkan and checks for 96-byte uploads.
+`vulkan_dma/repair` moves a tile through two alternating DMA-BUF slots and
+checks every output pixel through a third device.
 
 ## Check the compositor
 

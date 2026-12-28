@@ -7,7 +7,7 @@ fn check_version(ctx: *Context, program: str) {
     expect_equal(capture(ctx, [program, "--version"]), format(ctx.mem, f"jway {project().version}\n"))
 }
 
-// Build the standalone Vulkan command with the bundled canvas package.
+// Build the standalone Vulkan command with the locked Canvas package.
 pub fn release(ctx: *Context) {
     checked_packages(ctx, project(), ["x86_64-linux", "aarch64-linux"], check_version);
 }

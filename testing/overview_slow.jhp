@@ -1,0 +1,43 @@
+// This client speaks the real Wayland protocol over the nested socket.
+// It holds configure responses until the test sees the old pixels in the
+// new arrangement. No clock delays or compositor test hooks are needed.
+import "client.jhp" as wire
+import libjihoop.socket { connect_local }
+import libjihoop.linux { os_memfd, os_write, os_close, os_wait_fd, POLLIN }
+import std.arena as mem
+import std.string { to_c }
+import std.testing { expect, expect_equal }
+import std.task { Context }
+
+pub fn next(fd: i64, id: i64, op: i64) -> i64 {
+    expect(os_wait_fd(fd, POLLIN, 4000) == 1)
+    wire.receive(fd, id, op)
+}
+
+pub fn open(ctx: *Context, socket: str, width: i64, color: i64) -> i64 {
+    let fd = connect_local(to_c(ctx.mem, socket), socket.len)
+    expect(fd >= 0)
+    let initial = wire.configure(null, fd)
+    expect(initial > 0)
+    let count = width*650
+    let size = count*4
+    let file = os_memfd("jway-delayed")
+    let pixels = mem.alloc_array(u32, ctx.mem, count)
+    for i in 0..count { pixels[i] = color as u32 }
+    expect(file >= 0 && os_write(file, pixels as *u8, size) == size)
+    expect(wire.send(fd, [7, 4, initial], -1) && wire.send(fd, [4, 0, 9, size], file))
+    os_close(file)
+    expect(wire.send(fd, [9, 0, 10, 0, width, 650, 4*width, 1], -1))
+    expect(wire.send(fd, [6, 1, 10, 0, 0], -1) && wire.send(fd, [6, 6], -1))
+    expect_equal(next(fd, 10, 0), 0)
+    fd
+}
+
+pub fn ack(fd: i64, serial: i64) {
+    expect(serial > 0 && wire.send(fd, [7, 4, serial], -1))
+}
+
+pub fn recommit(fd: i64) {
+    expect(wire.send(fd, [6, 1, 10, 0, 0], -1) && wire.send(fd, [6, 6], -1))
+    expect_equal(next(fd, 10, 0), 0)
+}

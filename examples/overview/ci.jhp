@@ -1,0 +1,13 @@
+import "project.jhp" { project }
+import std.ci { Context, capture }
+import std.release { checked_packages }
+import std.testing { expect_equal }
+
+fn check_version(ctx: *Context, program: str) {
+    expect_equal(capture(ctx, [program, "--version"]), format(ctx.mem, f"jway-overview {project().version}\n"))
+}
+
+// Check the nested desktop package without opening a parent display.
+pub fn release(ctx: *Context) {
+    checked_packages(ctx, project(), ["x86_64-linux", "aarch64-linux"], check_version);
+}

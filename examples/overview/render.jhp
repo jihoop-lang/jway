@@ -1,0 +1,408 @@
+fn bounds(r: g.Rect) -> scene.Rect { scene.rect(r.x, r.y, r.width, r.height) }
+fn box(r: scene.Rect) -> g.Rect { g.rect(r.x, r.y, r.width, r.height) }
+
+fn hot(a: *App, r: g.Rect) -> bool {
+    a.seat.inside && g.contains(r, a.seat.x, a.seat.y)
+}
+
+fn brand(draw: *p.Paint) -> bool {
+    let w = draw.w
+    let logo = g.rounded(w, g.rect(17, 17, 10, 20), 3, p.MINT) &&
+               g.rounded(w, g.rect(30, 17, 8, 8), 2, p.PEACH) &&
+               g.rounded(w, g.rect(30, 28, 8, 9), 2, p.LILAC)
+    logo && (w.width < 880 || p.text(draw, "jway", g.rect(49, 8, 58, 36), 19, true, p.INK, p.Left))
+}
+
+fn tool_button(a: *App, kind: Tool) -> bool {
+    let draw = &a.paint
+    let w = draw.w
+    let r = tool(w.width, kind)
+    let hover = hot(a, r)
+    if kind == Quit {
+        let x = r.x + 15
+        let y = r.y + 16
+        return ((!hover && !a.closing) || g.rounded(w, r, 8, 0x6a3547)) &&
+               g.line(w, x-4, y-4, x+4, y+4, 1.7, p.INK) &&
+               g.line(w, x-4, y+4, x+4, y-4, 1.7, p.INK)
+    }
+    let small = w.width < 880
+    let active = (kind == Board && a.overview) || (kind == Meter && a.inspector) ||
+                 (kind == History && a.history.frozen)
+    let text = match kind {
+        Mode => if current(a).floating { if small { "F" } else { "Floating" } }
+                else { if small { "T" } else { "Tiled" } }
+        Meter => if small { "I" } else { "Inspect" }
+        History => if a.history.frozen { if small { "R" } else { "Live" } }
+                   else { if small { "R" } else { "Replay" } }
+        Board => if small { "O" } else { "Overview" }
+        Quit => ""
+    }
+    let bg = if active { if hover { 0x315b56 } else { 0x234743 } }
+             else { if hover { p.RULE } else { p.SURFACE } }
+    g.rounded(w, r, 8, bg) &&
+    p.text(draw, text, r, 13, true, if active { p.MINT } else { p.INK }, p.Center)
+}
+
+fn header(a: *App) -> bool {
+    let draw = &a.paint
+    let w = draw.w
+    if !g.fill(w, g.rect(0, 0, w.width, 50), p.BASE) || !brand(draw) { return false }
+    for i in 0..desk.DESKS {
+        let r = tab(w.width, i)
+        let selected = i == a.model.current
+        if selected || hot(a, r) {
+            if !g.rounded(w, r, 8, if selected { p.MINT } else { p.RULE }) { return false }
+        }
+        if !p.text(draw, format(draw.temp, f"{i+1}"), r, 15, true,
+                   if selected { p.BASE } else { p.MUTED }, p.Center) { return false }
+    }
+    for kind in [Mode, Meter, History, Board, Quit] { if !tool_button(a, kind) { return false } }
+    let field = search_box(w.width)
+    if !a.searching && !a.closing {
+        for kind in [Mode, Meter, History, Board, Quit] {
+            if hot(a, tool(w.width, kind)) {
+                let hint = match kind {
+                    Mode => if current(a).floating { "Tile    ·    Super + F" } else { "Float    ·    Super + F" }
+                    Meter => "Inspect    ·    Super + I"
+                    History => "Replay    ·    Super + R"
+                    Board => "Overview    ·    Super + Space"
+                    Quit => "Close desktop"
+                }
+                return p.text(draw, hint, field, 13, true, p.MUTED, p.Center)
+            }
+        }
+    }
+    if a.overview {
+        if !a.searching {
+            // The existing title area is also a mouse target. The field
+            // itself appears on the first text edit, preedit or click.
+            let r = invitation(w.width)
+            let x = r.x+25
+            let y = r.y+16
+            let ink = if hot(a, r) { p.MINT } else { p.MUTED }
+            if hot(a, r) && !g.rounded(w, r, 10, p.SURFACE) { return false }
+            if !g.stroke(w, g.rect(x-6, y-6, 12, 12), 6, 1.5, ink) ||
+               !g.line(w, x+4, y+4, x+9, y+9, 1.7, ink) { return false }
+            return p.text(draw, "Type to search", g.rect(x+18, r.y, r.width-43, r.height), 15, false, ink, p.Left)
+        }
+        var theme = ui.dark()
+        theme.accent = p.MINT
+        theme.raised = p.SURFACE
+        theme.muted = p.MUTED
+        return ui.draw_field(w, a.search, field, draw.body, 15, "Find a window", a.seat.focused, theme)
+    }
+    if a.closing {
+        let note = if field.width >= 298 { "Close again to disconnect    ·    Esc  Cancel" } else { "Closing    ·    Esc  Cancel" }
+        return p.text(draw, note, field, 13, true, p.PEACH, p.Center)
+    }
+    let label = finder.label(way.window(&a.server, current(a).active))
+    p.text(draw, label, field, 14, true, p.INK, p.Center)
+}
+
+fn footer(a: *App) -> bool {
+    let draw = &a.paint
+    let w = draw.w
+    let x = if w.width >= 920 { 36 } else { 22 }
+    let y = w.height - (if w.height >= 540 { 64 } else { 46 })
+    let left = g.rect(x, y, w.width/3, 36)
+    let right = g.rect(left.x + left.width, y, w.width-left.width-2*x, 36)
+    let results = &a.results
+    let picked = finder.position(results, results.selected)
+    var text: str = "No matches"
+    var hint: str = if w.width >= 880 { "Drag to split    ·    ↑ ↓  Select    ·    Enter  Open    ·    Esc  Back" }
+               else { "Drag to split    ·    Esc  Back" }
+    if a.gesture.started {
+        text = if a.gesture.valid { "Release to place" } else { "Move over a workspace" }
+        hint = "Esc  Cancel"
+    } else if picked >= 0 {
+        let name = finder.label(way.window(&a.server, results.selected))
+        text = format(draw.temp, f"{picked+1} / {results.count}     {name}")
+    } else if a.model.count == 0 { text = "No windows" }
+    p.text(draw, text, left, 14, true, p.MINT, p.Left) &&
+    p.text(draw, hint, right, 13, false, p.MUTED, p.Right)
+}
+
+fn empty(a: *App, r: g.Rect) -> bool {
+    let draw = &a.paint
+    let w = draw.w
+    if r.width < 120 || r.height < 70 { return true }
+    let x = r.x + r.width/2
+    let y = r.y + r.height/2 - 14
+    let text = if a.overview { "Drop a window" } else { "Empty workspace" }
+    if !g.rounded(w, g.rect(x-16, y-16, 32, 32), 10, 0x293953) ||
+       !g.line(w, x-6, y, x+6, y, 2.0, p.LILAC) || !g.line(w, x, y-6, x, y+6, 2.0, p.LILAC) ||
+       !p.text(draw, text, g.rect(r.x, y+21, r.width, 24), 14, true, p.MUTED, p.Center) { return false }
+    if a.overview { return true }
+    let tip = if a.session.options.socket.len != 0 && a.model.count == 0 {
+        format(draw.temp, f"WAYLAND_DISPLAY={a.session.options.socket}")
+    } else { "Super + Space    ·    Browse all workspaces" }
+    p.text(draw, tip, g.rect(r.x + 20, y+56, r.width-40, 32), 14, false, p.MINT, p.Center)
+}
+
+fn cards(a: *App, m: *desk.Model, view: *View) -> bool {
+    let draw = &a.paint
+    let w = draw.w
+    if !g.paint(w, g.rect(0, 0, w.width, w.height), 0.0, g.gradient(p.BASE, 0x141d30)) { return false }
+    for i in 0..desk.DESKS {
+        let r = view.cards.bounds[i]
+        if r.x+r.width <= 0 || r.x >= w.width { continue }
+        let active = m.current == i
+        if a.overview {
+            let count = desk.members(m, i)
+            let title = format(draw.temp, f"Workspace {i+1}")
+            let label = if count == 1 { "1 window" } else { format(draw.temp, f"{count} windows") }
+            let line = g.rect(r.x, r.y - (if w.height >= 540 { 37 } else { 29 }), r.width, 24)
+            let ink = if active { p.MINT } else { p.INK }
+            if !p.text(draw, title, line, 15, true, ink, p.Left) ||
+               (r.width > 205 && !p.text(draw, label, line, 13, false, p.MUTED, p.Right)) { return false }
+        }
+        if !g.rounded(w, p.expand(r, 4), 14, if active { 0x28394a } else { 0x222e43 }) ||
+           !g.paint(w, r, 11.0, g.gradient(0x1b273c, 0x182134)) { return false }
+        if m.spaces[i].root == 0 && !empty(a, r) { return false }
+        if a.overview && !legend(a, m, i, r) { return false }
+    }
+    true
+}
+
+fn legend_limit(w: *g.Window, r: g.Rect) -> i64 {
+    if w.height < 540 || w.width < 730 { return 0 }
+    min(way.MAX_WINDOWS, r.width/116)
+}
+
+fn name_box(m: *desk.Model, r: g.Rect, ids: []i64, index: i64) -> g.Rect {
+    var columns = true
+    for id in ids {
+        let n = &m.nodes[desk.index(m, id)]
+        if n.tile.height != m.height || m.spaces[n.desk].floating { columns = false }
+    }
+    let step = r.width/ids.len
+    let n = &m.nodes[desk.index(m, ids[index])]
+    let area = if columns { desk.project(n.tile, m.width, m.height, r) }
+               else { g.rect(r.x + step*index, 0, step, 0) }
+    g.rect(area.x, r.y+r.height+10, min(258, max(1, area.width-6)), 28)
+}
+
+fn legend_at(a: *App, x: i64, y: i64) -> i64 {
+    var ids = zeroed([way.MAX_WINDOWS]i64)
+    for i in 0..desk.DESKS {
+        let r = a.shown.cards.bounds[i]
+        let n = desk.ordered(&a.model, i, ids[..])
+        if n > legend_limit(&a.win, r) { continue }
+        for j in 0..n { if g.contains(name_box(&a.model, r, ids[..n], j), x, y) { return ids[j] } }
+    }
+    0
+}
+
+fn legend(a: *App, m: *desk.Model, space: i64, r: g.Rect) -> bool {
+    let w = &a.win
+    var ids = zeroed([way.MAX_WINDOWS]i64)
+    let n = desk.ordered(m, space, ids[..])
+    if n > legend_limit(w, r) { return true }
+    for j in 0..n {
+        let id = ids[j]
+        let area = name_box(m, r, ids[..n], j)
+        if area.width < 50 { continue }
+        let picked = a.results.selected == id
+        let muted = finder.position(&a.results, id) < 0
+        let ink = if muted { 0x68768c } else if picked { p.MINT } else { p.INK }
+        let label = finder.label(way.window(&a.server, id))
+        if hot(a, area) && !g.rounded(w, area, 6, p.RULE) { return false }
+        if !g.rounded(w, g.rect(area.x+7, area.y+11, 7, 7), 4, if picked { p.MINT } else { p.RULE }) ||
+           !p.text(&a.paint, label, g.rect(area.x+22, area.y, area.width-28, area.height),
+                   13, picked, ink, p.Left) { return false }
+    }
+    true
+}
+
+// Sample the interrupted transition from the last visible coordinates.
+// A slot reused for a different client never inherits the old animation.
+fn arrangement(a: *App, m: *desk.Model, view: *View, now: i64) {
+    let w = &a.win
+    let target = desk.cards(w.width, w.height, m.current, a.overview)
+    let q = if a.moving { ui.sample(&a.tween, now) } else { 1000 }
+    if a.moving {
+        a.moving = ui.animating(&a.tween, now)
+        a.tick = now + 16
+        a.full = true
+    }
+    for i in 0..desk.DESKS {
+        let card = target.bounds[i]
+        view.cards.bounds[i] = if a.gesture.kind == Arrange { a.shown.cards.bounds[i] }
+                               else { desk.interpolate(a.from.cards.bounds[i], card, q) }
+    }
+    for i in 1..desk.SLOTS {
+        let n = &m.nodes[i]
+        if n.id == 0 { continue }
+        let card = if a.gesture.kind == Arrange { view.cards.bounds[n.desk] } else { target.bounds[n.desk] }
+        let dst = desk.project(desk.area(m, n), m.width, m.height, card)
+        let last = &a.from.boxes[i]
+        let box = if last.id == n.id { desk.interpolate(last.bounds, dst, q) }
+                  else { desk.project(desk.area(m, n), m.width, m.height, view.cards.bounds[n.desk]) }
+        view.boxes[i] = Position { id: n.id, bounds: box }
+    }
+}
+
+fn add_view(f: *scene.Frame, id: i64, dst: g.Rect, clip: g.Rect, radius: i64) -> bool {
+    if clip.x + clip.width <= 0 || clip.x >= f.width { return true }
+    scene.place(f, id, id, bounds(dst), bounds(clip)) && scene.rounded(f, id, radius)
+}
+
+fn place(a: *App, m: *desk.Model, view: *View, f: *scene.Frame) -> bool {
+    let w = &a.win
+    if !scene.begin(f, &a.server, w.width, w.height) { return false }
+    let dragging = a.gesture.kind == Arrange && a.gesture.started
+    let radius = if a.overview { 10 } else { 7 }
+    let selected = if a.overview { a.results.selected } else { current(a).active }
+    var order = zeroed([way.MAX_WINDOWS]i64)
+    var count = 0
+    for i in 1..desk.SLOTS {
+        let n = &m.nodes[i]
+        if n.id == 0 || (dragging && a.gesture.id == n.id) { continue }
+        let zoom = m.spaces[n.desk].zoom
+        if zoom != 0 && zoom != n.id { continue }
+        var j = count
+        while j > 0 {
+            let prev = &m.nodes[order[j-1]]
+            if n.id == selected || (prev.id != selected && prev.order < n.order) { break }
+            order[j] = order[j-1]
+            j -= 1
+        }
+        order[j] = i
+        count += 1
+    }
+    for i in order[..count] {
+        let n = &m.nodes[i]
+        let client = way.window(&a.server, n.id)
+        let r = desk.contain(client.width, client.height, view.boxes[i].bounds)
+        if !add_view(f, n.id, r, view.cards.bounds[n.desk], radius) { return false }
+    }
+    if dragging {
+        let id = a.gesture.id
+        let c = way.window(&a.server, id)
+        if !way.mapped(c) { return true }
+        let width = min(172, w.width/4)
+        let ghost = desk.contain(c.width, c.height, g.rect(a.seat.x-width/2, a.seat.y-62, width, 124))
+        if !add_view(f, id, ghost, g.rect(0, 0, w.width, w.height), radius) { return false }
+    }
+    true
+}
+
+// Apply focus and filtering before painting the next floating client.
+fn decorate(a: *App, layer: *scene.Layer) -> bool {
+    let draw = &a.paint
+    let w = draw.w
+    let r = box(layer.bounds)
+    let id = layer.root
+    let selected = if a.overview { a.results.selected == id } else { current(a).active == id }
+    let ghost = a.gesture.started && a.gesture.id == id
+    let hover = a.overview && a.seat.hover == id && !a.gesture.started
+    let muted = a.overview && finder.position(&a.results, id) < 0 && !ghost
+    let radius = layer.radius
+    if muted && !g.paint(w, r, radius as f32, p.tone(p.BASE, 0.67)) { return false }
+    if selected || hover || ghost {
+        let color = if ghost { p.PEACH } else if selected { p.MINT } else { p.LILAC }
+        if !g.stroke(w, r, radius, 2.0, color) { return false }
+    }
+    if a.inspector && r.width > 64 && r.height > 44 {
+        let label = g.rect(r.x+8, r.y+8, 56, 24)
+        if !g.rounded(w, label, 6, 0x0b1020) ||
+           !p.text(draw, format(draw.temp, f"#{id}"), label, 13, true, p.MINT, p.Center) { return false }
+    }
+    true
+}
+
+fn images(a: *App, f: *scene.Frame) -> bool {
+    let w = &a.win
+    var ids = zeroed([scene.MAX_LAYERS]i64)
+    var textures = zeroed([scene.MAX_LAYERS]g.Image)
+    for i in 0..f.count { ids[i] = f.layers[i].id }
+    if !vk.images(&a.server, w, &a.cache, ids[..f.count], textures[..f.count]) { return false }
+    for i in 0..f.count {
+        let layer = &f.layers[i]
+        if layer.clip.width <= 0 || layer.clip.height <= 0 { continue }
+        let root = layer.id == layer.root
+        let dst = box(layer.bounds)
+        if !g.clip(w, box(layer.clip)) { return false }
+        if root && !g.round_clip(w, dst, layer.radius) { return false }
+        if !g.image_region(w, textures[i], box(layer.src), box(layer.dst)) { return false }
+        if root && (!g.unclip(w) || !decorate(a, layer)) { return false }
+        if !g.unclip(w) { return false }
+    }
+    true
+}
+
+fn placeholder(a: *App, m: *desk.Model, view: *View) -> bool {
+    let draw = &a.paint
+    let w = draw.w
+    let i = desk.index(m, a.gesture.id)
+    let r = view.boxes[i].bounds
+    let valid = a.gesture.valid
+    let color = if valid { p.MINT } else { p.RULE }
+    let center = r.x + r.width/2
+    let y = r.y + r.height/2
+    let peer = desk.index(m, a.gesture.dest.anchor)
+    if valid && peer != 0 {
+        let rect = view.boxes[peer].bounds
+        if !g.rounded(w, rect, 10, p.BASE) || !g.stroke(w, rect, 10, 2.0, p.LILAC) { return false }
+    }
+    if !g.paint(w, r, 10.0, p.tone(color, 0.20)) || !g.stroke(w, r, 10, 2.0, color) { return false }
+    if !valid || r.width < 90 || r.height < 80 { return true }
+    let slot = desk.area(m, &m.nodes[i])
+    let size = format(draw.temp, f"{slot.width} × {slot.height}")
+    p.text(draw, size, g.rect(r.x+5, r.y+8, r.width-10, 24), 14, true, p.MINT, p.Center) &&
+    g.line(w, center-9, y, center+9, y, 2.0, p.MINT) &&
+    g.line(w, center, y-9, center, y+9, 2.0, p.MINT)
+}
+
+fn render(a: *App, now: i64) -> bool {
+    let w = &a.win
+    let s = &a.server
+    var draft = a.model
+    if a.overview {
+        for i in 0..desk.DESKS { draft.spaces[i].zoom = 0 }
+    }
+    if a.gesture.started { a.gesture.valid = apply_gesture(a, &draft) }
+    var view = zeroed(View)
+    arrangement(a, &draft, &view, now)
+    var next = zeroed(scene.Frame)
+    var dirty = zeroed(scene.Region)
+    if !place(a, &draft, &view, &next) || !scene.changes(s, &a.previous, &next, &dirty) { return false }
+    if !a.full && !a.overlay && dirty.count == 0 {
+        // A commit can ask only for a callback, or affect a hidden layer.
+        a.previous = next
+        return scene.finish(s, &a.previous, now)
+    }
+    if !p.begin(&a.paint, p.BASE) { return false }
+    if !a.full {
+        for i in 0..dirty.count {
+            if !g.damage(w, box(dirty.boxes[i])) { return false }
+        }
+        if a.inspector && !overlay_damage(a) { return false }
+    }
+    if !cards(a, &draft, &view) { return false }
+    if a.gesture.kind == Arrange && a.gesture.started && !placeholder(a, &draft, &view) { return false }
+    if !images(a, &next) || !header(a) || (a.overview && !a.inspector && !footer(a)) { return false }
+    if a.inspector && !inspector(a, &next, &dirty) { return false }
+    if !g.present(w) { return false }
+    a.previous = next
+    a.shown = view
+    let metrics = g.stats(w)
+    let focus = if s.focused == null { 0 } else { s.focused.id }
+    let target = if a.gesture.id != 0 { a.gesture.id } else if a.overview { a.results.selected }
+                 else if s.pointer != null { s.pointer.id } else { 0 }
+    let hit = if a.seat.inside { scene.pick(&next, a.seat.x, a.seat.y).id } else { 0 }
+    let placing = a.gesture.valid && a.gesture.kind == Arrange
+    let slot = if placing { bounds(view.boxes[desk.index(&draft, a.gesture.id)].bounds) }
+               else { zeroed(scene.Rect) }
+    let stats = tl.Stats {
+        action: a.action, desktop: a.model.current, overview: a.overview,
+        focus, target, x: a.seat.x, y: a.seat.y, upload: a.cache.upload_bytes,
+        repaint: metrics.render_pixels, pending: a.pending, draw_us: metrics.frame_ns/1000,
+        hit, destination: if placing { a.gesture.dest.desk+1 } else { 0 },
+        anchor: a.gesture.dest.anchor, slot,
+        pixels_w: w.pixels_w, pixels_h: w.pixels_h,
+        visible: g.visible_damage(w), repair: g.buffer_repair(w),
+    }
+    tl.record(a.history, time.millis(), &next, &dirty, stats)
+    scene.finish(s, &a.previous, time.millis())
+}

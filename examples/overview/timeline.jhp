@@ -1,0 +1,199 @@
+// Replay only what we actually presented. Numeric IDs, projected rectangles
+// and compositor actions are enough to diagnose a missed drop. Never keep a
+// client buffer, key, clipboard value, search string, title or process ID.
+import jway.scene as scene
+import gui as g
+import std.arena as mem
+import std.file { write_new }
+import std.string { append, to_c }
+
+pub const LIMIT = 180
+pub type Action = Draw | Select | Open | Close | Switch | Float | Tile | Zoom |
+                  Pick | Preview | Drop | Cancel | Resize | Focus | Inspect
+
+pub fn name(a: Action) -> str {
+    match a {
+        Draw => "draw", Select => "select", Open => "open", Close => "close",
+        Switch => "switch", Float => "float", Tile => "tile", Zoom => "zoom",
+        Pick => "pick", Preview => "preview", Drop => "drop", Cancel => "cancel",
+        Resize => "resize", Focus => "focus", Inspect => "inspect",
+    }
+}
+
+pub struct Stats {
+    action: Action, desktop: i64, overview: bool, focus: i64, target: i64
+    x: i64, y: i64, upload: i64, repaint: i64, pending: i64, draw_us: i64
+    hit: i64, destination: i64, anchor: i64, slot: scene.Rect
+    pixels_w: i64, pixels_h: i64, visible: g.Region, repair: g.Region
+}
+
+pub struct Layer { id: i64, root: i64, frame: i64, box: scene.Rect }
+pub struct Sample {
+    stats: Stats, number: i64, time: i64, width: i64, height: i64
+    damage: scene.Region, count: i64, layers: [scene.MAX_LAYERS]Layer
+}
+
+pub struct History {
+    frames: [LIMIT]Sample, total: i64, count: i64
+    frozen: bool, cursor: i64, playing: bool, due: i64
+}
+
+pub fn record(h: *History, now: i64, frame: *scene.Frame, damage: *scene.Region, stats: Stats) {
+    if h.frozen { return }
+    let r = &h.frames[h.total % LIMIT]
+    h.total += 1
+    if h.count < LIMIT { h.count += 1 }
+    r.number = h.total
+    r.time = now
+    r.width = frame.width
+    r.height = frame.height
+    r.damage = *damage
+    r.stats = stats
+    r.count = 0
+    for i in 0..frame.count {
+        let l = &frame.layers[i]
+        let box = scene.intersect(l.bounds, l.clip)
+        if box.width <= 0 || box.height <= 0 { continue }
+        r.layers[r.count] = Layer { id: l.id, root: l.root, frame: l.frame, box }
+        r.count += 1
+    }
+}
+
+pub fn at(h: *History, index: i64) -> *Sample {
+    if index < 0 || index >= h.count { return null }
+    &h.frames[(h.total - h.count + index) % LIMIT]
+}
+
+pub fn freeze(h: *History, frozen: bool) {
+    h.frozen = frozen && h.count != 0
+    h.playing = false
+    h.cursor = if h.count > 0 { h.count - 1 } else { 0 }
+}
+
+pub fn seek(h: *History, index: i64) {
+    if !h.frozen { return }
+    h.playing = false
+    h.cursor = if index < 0 { 0 } else if index >= h.count { h.count - 1 } else { index }
+}
+
+fn schedule(h: *History, now: i64) {
+    if h.cursor + 1 >= h.count { h.playing = false; return }
+    let delta = at(h, h.cursor + 1).time - at(h, h.cursor).time
+    // Compress idle time. Keep even back-to-back actions visible.
+    h.due = now + (if delta < 16 { 16 } else if delta > 500 { 500 } else { delta })
+}
+
+pub fn play(h: *History, now: i64) {
+    if !h.frozen || h.count < 2 { return }
+    h.playing = !h.playing
+    if !h.playing { return }
+    if h.cursor + 1 == h.count { h.cursor = 0 }
+    schedule(h, now)
+}
+
+pub fn advance(h: *History, now: i64) -> bool {
+    if !h.playing || now < h.due { return false }
+    h.cursor += 1
+    schedule(h, now)
+    true
+}
+
+fn box(b: *mem.Buffer, r: scene.Rect) {
+    mem.append_int(b, r.x); mem.push(b, ',')
+    mem.append_int(b, r.y); mem.push(b, ',')
+    mem.append_int(b, r.width); mem.push(b, ',')
+    mem.append_int(b, r.height)
+}
+
+fn region(b: *mem.Buffer, r: *g.Region) {
+    mem.push(b, '[')
+    for i in 0..r.count {
+        if i > 0 { mem.push(b, ',') }
+        let rect = r.boxes[i]
+        mem.push(b, '[')
+        box(b, scene.rect(rect.x, rect.y, rect.width, rect.height))
+        mem.push(b, ']')
+    }
+    mem.push(b, ']')
+}
+
+// One JSON object per line. Relative times keep exports independent of the
+// host's boot time, including after the ring has wrapped.
+pub fn encode(a: *mem.Arena, h: *History) -> *mem.Buffer {
+    let b = mem.buffer(a)
+    for i in 0..h.count {
+        let f = at(h, i)
+        let s = &f.stats
+        append(b, "{\"frame\":")
+        mem.append_int(b, f.number)
+        append(b, ",\"ms\":")
+        mem.append_int(b, f.time - at(h, 0).time)
+        append(b, ",\"action\":\"")
+        append(b, name(s.action))
+        append(b, "\",\"desk\":")
+        mem.append_int(b, s.desktop + 1)
+        append(b, ",\"overview\":")
+        append(b, if s.overview { "true" } else { "false" })
+        append(b, ",\"focus\":")
+        mem.append_int(b, s.focus)
+        append(b, ",\"target\":")
+        mem.append_int(b, s.target)
+        append(b, ",\"hit\":")
+        mem.append_int(b, s.hit)
+        if s.destination > 0 {
+            append(b, ",\"destination\":")
+            mem.append_int(b, s.destination)
+            append(b, ",\"anchor\":")
+            mem.append_int(b, s.anchor)
+            append(b, ",\"slot\":[")
+            box(b, s.slot)
+            mem.push(b, ']')
+        }
+        append(b, ",\"pointer\":[")
+        mem.append_int(b, s.x); mem.push(b, ','); mem.append_int(b, s.y)
+        append(b, "],\"size\":[")
+        mem.append_int(b, f.width); mem.push(b, ','); mem.append_int(b, f.height)
+        append(b, "],\"upload_bytes\":")
+        mem.append_int(b, s.upload)
+        append(b, ",\"render_pixels\":")
+        mem.append_int(b, s.repaint)
+        append(b, ",\"pending\":")
+        mem.append_int(b, s.pending)
+        append(b, ",\"draw_us\":")
+        mem.append_int(b, s.draw_us)
+        append(b, ",\"layers\":[")
+        for j in 0..f.count {
+            let l = &f.layers[j]
+            if j > 0 { mem.push(b, ',') }
+            mem.push(b, '[')
+            mem.append_int(b, l.id); mem.push(b, ',')
+            mem.append_int(b, l.root); mem.push(b, ',')
+            mem.append_int(b, l.frame); mem.push(b, ',')
+            box(b, l.box)
+            mem.push(b, ']')
+        }
+        append(b, "],\"damage\":[")
+        for j in 0..f.damage.count {
+            if j > 0 { mem.push(b, ',') }
+            mem.push(b, '[')
+            box(b, f.damage.boxes[j])
+            mem.push(b, ']')
+        }
+        append(b, "],\"pixels\":[")
+        mem.append_int(b, s.pixels_w); mem.push(b, ','); mem.append_int(b, s.pixels_h)
+        append(b, "],\"visible\":")
+        region(b, &s.visible)
+        append(b, ",\"repair\":")
+        region(b, &s.repair)
+        append(b, "}\n")
+    }
+    b
+}
+
+pub fn save(h: *History, path: str) -> bool {
+    let a = mem.arena()
+    let b = encode(a, h)
+    let ok = write_new(to_c(a, path), b.data, b.len)
+    mem.release(a)
+    ok
+}

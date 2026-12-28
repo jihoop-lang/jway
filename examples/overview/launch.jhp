@@ -1,0 +1,115 @@
+// Child processes see only this nested display. Arguments stay counted
+// until std.task builds the native argv. No shell parsing or word splitting.
+import std.task as task
+import std.arena as mem
+import std.process as proc
+import std.input { parse_int }
+import std.result { Ok, Err }
+import std.string { to_c }
+import std.time
+import jway.launch { environment }
+import libjihoop.linux { os_mkdir, os_rmdir, os_id }
+import "samples.jhp" as sample
+
+pub struct Options {
+    socket: str, trace: str, command: []str, demo: bool, width: i64, height: i64
+}
+
+fn dimension(arg: str) -> i64 {
+    match parse_int(arg) { Ok(n) => n, Err(_) => 0 }
+}
+
+pub fn parse(o: *Options, args: []str) -> bool {
+    var i = 0
+    while i < args.len {
+        let name = args[i]
+        i += 1
+        if name == "--demo" {
+            if o.demo { return false }
+            o.demo = true
+        } else if i >= args.len { return false }
+        else if name == "--socket" && o.socket.len == 0 {
+            if args[i].len < 2 || args[i][0] != '/' { return false }
+            o.socket = args[i]
+            i += 1
+        } else if name == "--trace" && o.trace.len == 0 {
+            if args[i].len == 0 { return false }
+            o.trace = args[i]
+            i += 1
+        } else if name == "--size" && o.width == 0 && i + 1 < args.len {
+            o.width = dimension(args[i])
+            o.height = dimension(args[i + 1])
+            if o.width < 560 || o.width > 8192 || o.height < 384 || o.height > 8192 { return false }
+            i += 2
+        } else if name == "--" && !o.demo && args[i].len != 0 {
+            o.command = args[i..]
+            break
+        } else { return false }
+    }
+    if o.width == 0 { o.width = 1152; o.height = 720 }
+    if o.socket.len == 0 && o.command.len == 0 { o.demo = true }
+    true
+}
+
+pub struct Session {
+    options: Options, dir: *u8, path: *u8
+    count: i64, children: [3]proc.Child, status: i64
+}
+
+pub fn prepare(s: *Session, a: *mem.Arena) -> bool {
+    let o = &s.options
+    if o.demo || o.command.len != 0 {
+        let name = format(a, f"/tmp/jway-overview-{os_id()}-{time.monotonic_ns()}")
+        let dir = to_c(a, name)
+        if os_mkdir(dir) != 0 { return false }
+        s.dir = dir
+    }
+    s.path = if o.socket.len == 0 { mem.join(a, s.dir, "/display") } else { to_c(a, o.socket) }
+    true
+}
+
+pub fn start(s: *Session, ctx: *task.Context) -> bool {
+    let o = &s.options
+    if s.dir == null { return true }
+    let count = if o.demo { 3 } else { 1 }
+    for i in 0..count {
+        var cmd = if o.demo { task.command(ctx, ["/proc/self/exe", "--sample", sample.name(i)]) }
+                  else { task.command(ctx, o.command) }
+        cmd.env = environment(ctx.mem, cmd.env, str(s.dir), str(s.path))
+        if cmd.env == null || proc.start(ctx.mem, &cmd, &s.children[i]) != 0 { return false }
+        s.count += 1
+    }
+    true
+}
+
+// A caller-supplied socket remains available even if the child exits.
+pub fn exited(s: *Session) -> bool {
+    for i in 0..s.children.len {
+        let c = &s.children[i]
+        if c.pid <= 0 { continue }
+        var result = zeroed(proc.Exit)
+        let ready = proc.wait(c, 0, &result)
+        if ready < 0 { s.status = 1; return true }
+        if ready == 0 { continue }
+        s.count -= 1
+        if result.signal != 0 { s.status = 128 + result.signal }
+        else if result.code != 0 { s.status = result.code }
+    }
+    s.count == 0 && s.options.socket.len == 0
+}
+
+pub fn stop(s: *Session) {
+    for i in 0..s.children.len {
+        let c = &s.children[i]
+        if c.pid <= 0 { continue }
+        var status = zeroed(proc.Exit)
+        if proc.wait(c, 200, &status) == 0 {
+            proc.terminate(c, false)
+            if proc.wait(c, 500, &status) == 0 {
+                proc.terminate(c, true)
+                proc.wait(c, 500, &status)
+            }
+        }
+    }
+    if s.dir != null { os_rmdir(s.dir) }
+}

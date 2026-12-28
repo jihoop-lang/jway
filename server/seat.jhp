@@ -44,7 +44,7 @@ fn pointer_frame(c: *Client) -> bool {
 }
 
 fn pointer_enter(c: *Client, w: *Window) -> bool {
-    event(c, c.pointer, 0, [next_serial(c.server), w.surface, 0, 0]) && pointer_frame(c)
+    event(c, c.pointer, 0, [next_serial(c.server), w.surface, c.pointer_x * 256, c.pointer_y * 256]) && pointer_frame(c)
 }
 
 fn seat_request(c: *Client, obj: *Object, r: *Request) -> bool {
@@ -57,7 +57,7 @@ fn seat_request(c: *Client, obj: *Object, r: *Request) -> bool {
         let id = argument(r, 0)
         if r.op == 0 && create(c, id, POINTER, obj.version) != null {
             c.pointer = id
-            return !active || pointer_enter(c, w)
+            return s.pointer == null || s.pointer.client != c || pointer_enter(c, s.pointer)
         }
         if r.op == 1 && create(c, id, KEYBOARD, obj.version) != null {
             c.keyboard = id
@@ -105,10 +105,19 @@ fn seat_request(c: *Client, obj: *Object, r: *Request) -> bool {
 }
 
 // set_selection can refer to the press even after we sent its release.
-fn remember(c: *Client) {
+fn remember(c: *Client, down: bool) {
     c.last_input = next_serial(c.server)
     c.serials[c.cursor] = c.last_input as u32
+    c.presses[c.cursor] = if down { c.last_input as u32 } else { 0u32 }
     c.cursor = (c.cursor + 1) % 32
+}
+
+fn grab_serial(c: *Client, serial: i64) -> bool {
+    if serial <= 0 { return false }
+    for i in 0..c.presses.len {
+        if c.presses[i] as i64 == serial { return true }
+    }
+    false
 }
 
 fn input_serial(c: *Client, serial: i64) -> bool {

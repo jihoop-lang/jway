@@ -1,0 +1,178 @@
+import "../automation.jhp" as way
+import "../examples/overview/project.jhp" as manifest
+import "../testing/fixture.jhp" { exists, reject }
+import "../testing/overview.jhp" as check
+import "../testing/overview_slow.jhp" as slow
+import libjihoop.linux { os_close }
+import std.build { Context, executable, capture, read, write }
+import std.testing { expect, expect_equal }
+import std.text { contains }
+
+// Stage the launcher, preserve empty and spaced arguments, and return the client's status.
+pub fn test_launch(ctx: *Context) {
+    let bin = check.stage(ctx)
+    expect_equal(capture(ctx, [bin, "--version"]), format(ctx.mem, f"jway-overview {manifest.project().version}\n"))
+    expect(contains(capture(ctx, [bin, "--help"]), "Super+Space"))
+    reject(ctx, [bin, "--socket", "relative"], 2, "--socket")
+    reject(ctx, [bin, "--size", "99999999", "400"], 2, "--size")
+    reject(ctx, [bin, "--demo", "--", "another"], 2, "--demo")
+    let probe = format(ctx.mem, f"{ctx.tmp}/probe")
+    let file = format(ctx.mem, f"{ctx.tmp}/runtime")
+    executable(ctx, "testing/overview_probe.jhp", probe)
+    let display = check.session(ctx)
+    let client = way.launch(display, [bin, "--", probe, file, "two words", "", "--trace"])
+    expect_equal(way.wait(client), 17)
+    expect(!exists(ctx, read(ctx, file)))
+    let socket = format(ctx.mem, f"{ctx.tmp}/display")
+    let original = format(ctx.mem, f"{ctx.tmp}/trace")
+    write(ctx, original, "keep")
+    let host = way.launch(display, [bin, "--socket", socket, "--trace", original])
+    let w = way.window(display, "jway Overview", host)
+    expect(exists(ctx, socket))
+    way.request_close(w)
+    expect_equal(way.wait(host), 1)
+    way.close(display)
+    expect_equal(read(ctx, original), "keep")
+    expect(!exists(ctx, socket))
+}
+
+// Drive a live split preview, cancel it, change workspaces and select a window by name.
+pub fn test_desktop(ctx: *Context) {
+    let bin = check.stage(ctx)
+    let file = format(ctx.mem, f"{ctx.tmp}/desktop.jsonl")
+    let d = check.session(ctx)
+    let app = way.launch(d, [bin, "--trace", file])
+    let w = way.window(d, "jway Overview", app)
+    way.wait_pixels(w, check.home)
+    check.partial(w)
+    way.motion(w, 930, 220)
+    way.button(w, "left", true)
+    way.motion(w, 380, 350)
+    way.wait_pixels(w, fn img => check.paper(img, 320, 330) && !check.paper(img, 850, 200))
+    way.key(w, "Escape")
+    way.button(w, "left", false)
+    way.wait_pixels(w, check.home)
+    way.drag(w, 930, 220, 942, 472, 4)
+    way.wait_pixels(w, fn img => check.paper(img, 850, 440) && !check.paper(img, 850, 200))
+    way.key(w, "Super+i")
+    way.wait_pixels(w, fn img => check.enabled(img, 865))
+    way.key(w, "Super+r")
+    way.wait_pixels(w, fn img => check.enabled(img, 952) && !check.paper(img, 850, 440))
+    let paused = way.info(w).frame
+    way.key(w, "Left")
+    expect(way.after(w, paused).frame > paused)
+    way.key(w, "Escape")
+    way.wait_pixels(w, fn img => !check.enabled(img, 952) && check.paper(img, 850, 440))
+    way.key(w, "Super+i")
+    way.type_text(w, "noTE")
+    way.wait_pixels(w, fn img => check.pixel(img, 280, 10)[0] > 40 && check.paper(img, 850, 440))
+    way.key(w, "Return")
+    way.wait_pixels(w, fn img => check.paper(img, 108, 145) && check.paper(img, 1100, 605))
+    way.key(w, "Super+Space")
+    way.wait_pixels(w, fn img => check.paper(img, 108, 145) && check.mint(img, 39, 240))
+    way.request_close(w)
+    expect_equal(way.wait(app), 0)
+    way.close(d)
+    check.trace(read(ctx, file))
+}
+
+// A client may acknowledge activation without drawing, then stall during a resize.
+pub fn test_delayed(ctx: *Context) {
+    let bin = check.stage(ctx)
+    let socket = format(ctx.mem, f"{ctx.tmp}/inner")
+    let d = check.session(ctx)
+    let app = way.launch(d, [bin, "--socket", socket])
+    let w = way.window(d, "jway Overview", app)
+    let green: str = "\x50\xc8\x28\xff"
+    let blue: str = "\xf0\x70\x40\xff"
+    let first = slow.open(ctx, socket, 1124, 0x28c850)
+    slow.ack(first, slow.next(first, 7, 0))
+    way.wait_pixels(w, fn img => check.pixel(img, 50, 90) == green)
+    let second = slow.open(ctx, socket, 557, 0x4070f0)
+    expect_equal(slow.next(first, 8, 0), 557)
+    let late = slow.next(first, 7, 0)
+    expect(late > 0)
+    // The first client has not acknowledged the split. Its large buffer
+    // remains usable, letterboxed in the left tile.
+    way.wait_pixels(w, fn img => check.pixel(img, 45, 350) == green &&
+                    check.pixel(img, 45, 100) != green && check.pixel(img, 1110, 100) == blue)
+    way.key(w, "Super+Shift+2")
+    way.wait_pixels(w, fn img => check.pixel(img, 580, 350) == blue && check.mint(img, 160, 20))
+    way.key(w, "Super+1")
+    way.wait_pixels(w, fn img => check.pixel(img, 55, 90) == green && check.pixel(img, 1110, 680) == green)
+    slow.ack(first, late)
+    // Coalescing must request the final width even though the old pixels
+    // happen to match it. Otherwise the late split would become permanent.
+    expect_equal(slow.next(first, 8, 0), 1124)
+    slow.ack(first, slow.next(first, 7, 0))
+    slow.recommit(first)
+    way.key(w, "Super+f")
+    way.wait_pixels(w, fn img => check.pixel(img, 100, 180) == green && check.pixel(img, 950, 300) != green)
+    way.key_down(w, "Super")
+    way.drag(w, 200, 180, 420, 230, 3)
+    way.key_up(w, "Super")
+    way.wait_pixels(w, fn img => check.pixel(img, 100, 180) != green && check.pixel(img, 1060, 300) == green)
+    way.key(w, "Super+f")
+    way.wait_pixels(w, fn img => check.pixel(img, 55, 90) == green && check.pixel(img, 1110, 680) == green)
+    // Request xdg_toplevel.close on both workspaces and keep dispatching
+    // so that an editor can display a save prompt before disconnecting.
+    way.request_close(w)
+    expect_equal(slow.next(first, 8, 1), 0)
+    expect_equal(slow.next(second, 8, 1), 0)
+    way.key(w, "Escape")
+    way.request_close(w)
+    expect_equal(slow.next(first, 8, 1), 0)
+    expect_equal(slow.next(second, 8, 1), 0)
+    way.request_close(w)
+    expect_equal(way.wait(app), 0)
+    os_close(first)
+    os_close(second)
+    way.close(d)
+    expect(!exists(ctx, socket))
+}
+
+// Copy a color between two clients and keep a retired search composition out of the note.
+pub fn test_input(ctx: *Context) {
+    let bin = check.stage(ctx)
+    let d = check.session(ctx)
+    let app = way.launch(d, [bin])
+    let w = way.window(d, "jway Overview", app)
+    way.wait_pixels(w, check.home)
+    way.motion(w, 590, 280)
+    way.click(w)
+    let palette = way.wait_pixels(w, fn img => check.mint(img, 581, 200))
+    // The outer corner is clipped. A leaked click here advances Palette
+    // to the next color, which the exact paste comparison below detects.
+    way.motion(w, 581, 56)
+    way.click(w)
+    way.key(w, "Return")
+    way.wait_pixels(w, fn img => check.copied(palette, img))
+    way.key(w, "Super+Space")
+    way.wait_pixels(w, fn img => check.mint(img, 413, 200) && check.paper(img, 850, 200))
+    way.motion(w, 930, 220)
+    way.click(w)
+    way.wait_pixels(w, check.note)
+    check.clear(w)
+    way.key(w, "Ctrl+v")
+    let pasted = way.wait_pixels(w, check.written)
+    check.clear(w)
+    way.text(w, "#C4AAFF", "", -1, -1)
+    let typed = way.wait_pixels(w, check.written)
+    expect(check.same_note(pasted, typed))
+    check.clear(w)
+    way.key(w, "Super+Space")
+    way.wait_pixels(w, fn img => check.mint(img, 39, 240) && check.paper(img, 108, 145))
+    way.text(w, "", "한", 3, 3)
+    way.wait_pixels(w, fn img => check.pixel(img, 280, 10)[0] > 40)
+    way.key(w, "Escape")
+    way.wait_pixels(w, check.note)
+    way.text(w, "늦게 온 입력", "", -1, -1)
+    way.text(w, "#C4AAFF", "", -1, -1)
+    let fresh = way.wait_pixels(w, check.written)
+    expect(check.same_note(fresh, typed))
+    way.key(w, "Super+q")
+    way.wait_pixels(w, fn img => !check.paper(img, 108, 145))
+    way.request_close(w)
+    expect_equal(way.wait(app), 0)
+    way.close(d)
+}

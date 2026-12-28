@@ -1,0 +1,120 @@
+// Exercise the actual example policy over private protocol connections.
+// The test owns no Vulkan object and forwards no host input.
+import "../mod.jhp" as way
+import "../scene.jhp" as scene
+import "../testing/surface.jhp" as fixture
+import "../testing/client.jhp" { bind, receive, send, commit }
+import std.testing { expect, expect_equal }
+
+include "../examples/vulkan/seat.jhp"
+
+fn connect_pointer(s: *way.Server, c: *fixture.Client) {
+    expect(bind(c.fd, "wl_seat", 5, 15) && send(c.fd, [15, 0, 16], -1))
+    expect_equal(way.poll(s, 100, -1), 1)
+}
+
+// Pick the last presented stacking order and ignore a closed client's reused slot.
+pub fn test_presented() {
+    var s = zeroed(way.Server)
+    var seat = zeroed(Seat)
+    expect(way.open(&s, null, 12, 10))
+    s.auto_focus = false
+    var a = fixture.create(&s, 4, 3, 0)
+    var b = fixture.create(&s, 4, 3, 0)
+    connect_pointer(&s, &a)
+    connect_pointer(&s, &b)
+    arrange(&s, &seat)
+    var frame = zeroed(scene.Frame)
+    expect(scene.desktop(&frame, &s, 1))
+    seat.view = &frame
+    let first = way.window(&s, a.id)
+    let second = way.window(&s, b.id)
+    expect(way.raise(first) && way.hit(&s, 1, 1) == first)
+    motion(&s, &seat, 1, 1)
+    expect(s.focused == null && s.pointer == second)
+    pointer(&s, &seat, 0x110, true, 1, 1)
+    expect(s.focused == second && s.pointer == second && seat.pressed == b.id)
+    expect(receive(b.fd, 16, 3) > 0)
+    fixture.finish(&b)
+    expect_equal(way.poll(&s, 100, -1), 1)
+    var reused = fixture.create(&s, 4, 3, 0)
+    connect_pointer(&s, &reused)
+    pointer(&s, &seat, 0x110, false, 1, 1)
+    pointer(&s, &seat, 0x110, true, 1, 1)
+    expect(s.focused == null && s.pointer == null && seat.pressed == 0)
+    expect(scene.desktop(&frame, &s, 1))
+    pointer(&s, &seat, 0x110, true, 1, 1)
+    expect(seat.pressed == reused.id && s.pointer.id == reused.id)
+    fixture.finish(&a)
+    fixture.finish(&reused)
+    way.close(&s)
+}
+
+// A child receives the button while the toplevel owns keyboard focus and the move.
+pub fn test_child() {
+    var s = zeroed(way.Server)
+    var seat = zeroed(Seat)
+    expect(way.open(&s, null, 12, 10))
+    var c = fixture.create(&s, 4, 3, 0)
+    let fd = c.fd
+    let root = way.window(&s, c.id)
+    let id = fixture.child(&s, &c)
+    expect(commit(&s, fd, 12, 14))
+    fixture.latch(&s, fd)
+    connect_pointer(&s, &c)
+    arrange(&s, &seat)
+    var frame = zeroed(scene.Frame)
+    expect(scene.desktop(&frame, &s, 1))
+    seat.view = &frame
+    pointer(&s, &seat, 0x110, true, 2, 1)
+    let serial = receive(fd, 16, 3)
+    expect(serial > 0 && seat.pressed == id && s.focused == root && s.pointer.id == id)
+    expect(send(fd, [8, 5, 15, serial], -1) && way.poll(&s, 100, -1) == 1)
+    seat_events(&s, &seat)
+    expect(way.moving(root))
+    pointer(&s, &seat, 0x111, true, 2, 1)
+    pointer(&s, &seat, 0x111, false, 2, 1)
+    motion(&s, &seat, 4, 4)
+    expect(way.moving(root) && root.x == 2 && root.y == 3)
+    pointer(&s, &seat, 0x110, false, 5, 5)
+    expect(!way.moving(root) && root.x == 3 && root.y == 4 && seat.pressed == 0)
+    fixture.finish(&c)
+    way.close(&s)
+}
+
+// Coalesce resize motion and move the anchored edges only after each client commit.
+pub fn test_resize() {
+    var s = zeroed(way.Server)
+    var seat = zeroed(Seat)
+    expect(way.open(&s, null, 20, 15))
+    var c = fixture.create(&s, 8, 6, 0)
+    connect_pointer(&s, &c)
+    let fd = c.fd
+    let root = way.window(&s, c.id)
+    arrange(&s, &seat)
+    expect(way.move(root, 8, 6))
+    pointer(&s, &seat, 0x110, true, 8, 6)
+    let press = receive(fd, 16, 3)
+    expect(press > 0 && send(fd, [8, 6, 15, press, 5], -1) && way.poll(&s, 100, -1) == 1)
+    motion(&s, &seat, 9, 7)
+    let first = receive(fd, 7, 0)
+    expect(first > 0 && first == root.requested_serial && root.requested_width == 7 && root.requested_height == 5)
+    motion(&s, &seat, 10, 8)
+    pointer(&s, &seat, 0x110, false, 10, 8)
+    expect(root.x == 8 && root.y == 6 && root.count == 1)
+    expect(send(fd, [9, 0, 17, 0, 7, 5, c.stride, 1], -1) && send(fd, [7, 4, first], -1))
+    expect_equal(way.poll(&s, 100, -1), 1)
+    seat_events(&s, &seat)
+    expect(root.x == 8 && root.y == 6 && root.count == 0)
+    expect(commit(&s, fd, 6, 17))
+    seat_events(&s, &seat)
+    expect(root.x == 9 && root.y == 7 && root.count == 1)
+    let last = receive(fd, 7, 0)
+    expect(last > first && root.requested_width == 6 && root.requested_height == 4)
+    expect(send(fd, [9, 0, 18, 0, 6, 4, c.stride, 1], -1) && send(fd, [7, 4, last], -1))
+    expect(commit(&s, fd, 6, 18))
+    seat_events(&s, &seat)
+    expect(root.x == 10 && root.y == 8 && root.count == 0 && seat.resize.id == 0)
+    fixture.finish(&c)
+    way.close(&s)
+}

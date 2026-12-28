@@ -1,0 +1,206 @@
+import "../mod.jhp" as way
+import "../scene.jhp" as scene
+import "../testing/client.jhp" { send, receive, bind, commit }
+import "../testing/surface.jhp" as fixture
+import libjihoop.linux { os_wait_fd, POLLIN }
+import std.testing { expect, expect_equal }
+
+// Pick the top occurrence through its clip and keep inverse coordinates during a drag.
+pub fn test_pick() {
+    var s = zeroed(way.Server)
+    expect(way.open(&s, null, 10, 8))
+    var c = fixture.create(&s, 4, 3, 0x117788)
+    var f = zeroed(scene.Frame)
+    let outer = scene.rect(0, 0, 10, 8)
+    expect(scene.begin(&f, &s, 10, 8))
+    expect(scene.place(&f, 10, c.id, scene.rect(-2, 0, 8, 6), outer))
+    expect(scene.place(&f, 20, c.id, scene.rect(1, 1, 8, 6), scene.rect(3, 2, 4, 4)))
+    expect(!scene.place(&f, 20, c.id, outer, outer))
+    expect(!scene.place(&f, 30, 0, outer, outer))
+    expect_equal(f.count, 2)
+    let top = scene.pick(&f, 4, 3)
+    expect(top.id == c.id && top.view == 20 && top.root == c.id && top.x == 1 && top.y == 1)
+    let back = scene.pick(&f, 2, 3)
+    expect(back.view == 10 && back.x == 2 && back.y == 1)
+    expect(scene.pick(&f, -1, 0).id == 0 && scene.pick(&f, 7, 3).id == 0)
+    let grab = scene.locate(&f, 20, c.id, 0, 8)
+    expect(grab.view == 20 && grab.x == -1 && grab.y == 3)
+    expect_equal(scene.locate(&f, 30, c.id, 0, 8).id, 0)
+    fixture.finish(&c)
+    expect_equal(way.poll(&s, 100, -1), 1)
+    var other = fixture.create(&s, 4, 3, 0)
+    expect(other.id != c.id && way.window(&s, top.id) == null && !scene.current(&s, &f))
+    expect_equal(scene.pick(&f, 4, 3).id, top.id)
+    fixture.finish(&other)
+    way.close(&s)
+}
+
+// Match rounded root corners in picking and CPU paint, preserving grabs outside the mask.
+pub fn test_rounded() {
+    var s = zeroed(way.Server)
+    expect(way.open(&s, null, 8, 8))
+    var a = fixture.create(&s, 8, 8, 0x1188aa)
+    var b = fixture.create(&s, 8, 8, 0xff2200)
+    fixture.pixel(&b, 3, 3, 0x556688)
+    fixture.submit(&s, &b)
+    var f = zeroed(scene.Frame)
+    expect(scene.desktop(&f, &s, 1) && scene.rounded(&f, b.id, 4))
+    expect(!scene.rounded(&f, 0, 1) && !scene.rounded(&f, b.id, -1))
+    expect(scene.pick(&f, 0, 0).id == a.id && scene.pick(&f, 3, 3).id == b.id)
+    expect(scene.locate(&f, b.id, b.id, 0, 0).id == b.id)
+    var pixels = zeroed([64]u32)
+    expect(scene.render(&s, &f, (&pixels) as *u8, 256))
+    expect(pixels[0] == 0xff1188aa && pixels[27] == 0xff556688)
+    for y in 0..8 {
+        for x in 0..8 {
+            if scene.pick(&f, x, y).id == b.id { expect(pixels[y * 8 + x] == (way.window(&s, b.id).pixels as *u32)[y * 8 + x]) }
+        }
+    }
+    expect(scene.begin_output(&f, &s, 1) && scene.place(&f, 4, b.id, way.rect(0, 0, 8, 8), way.rect(0, 0, 1, 1)))
+    expect(scene.rounded(&f, 4, 100) && !scene.visible(&f, 0))
+    fixture.finish(&a)
+    fixture.finish(&b)
+    way.close(&s)
+}
+
+// Crop a magnified subsurface at the source without losing its root or input coordinates.
+pub fn test_magnify() {
+    var s = zeroed(way.Server)
+    expect(way.open(&s, null, 32, 8))
+    var c = fixture.create(&s, 512, 1, 0x334455)
+    let fd = c.fd
+    expect(send(fd, [9, 0, 11, 0, 1, 1, c.stride, 1], -1) && commit(&s, fd, 6, 11))
+    expect(bind(fd, "wl_subcompositor", 9, 14) && send(fd, [3, 0, 12], -1))
+    expect(send(fd, [14, 1, 13, 12, 6], -1) && send(fd, [13, 1, -256, 0], -1))
+    fixture.pixel(&c, 256, 0, 0xbb4444)
+    expect(commit(&s, fd, 12, 10))
+    fixture.latch(&s, fd)
+    var f = zeroed(scene.Frame)
+    let box = way.rect(0, 0, 8192, 8)
+    expect(scene.begin_output(&f, &s, 1) && scene.place(&f, 5, c.id, box, box))
+    expect(f.count == 2 && f.layers[1].bounds.width == 4194304)
+    expect(f.layers[1].dst.width < 1048576 && f.layers[1].src.width == 3)
+    let hit = scene.pick(&f, 10, 2)
+    expect(hit.id == s.last_window && hit.root == c.id && hit.x == 256)
+    var pixels = zeroed([256]u32)
+    expect(scene.render(&s, &f, (&pixels) as *u8, 1024) && pixels[0] == 0xffbb4444)
+    expect(send(fd, [13, 1, 8192, 0], -1))
+    fixture.latch(&s, fd)
+    expect(scene.begin_output(&f, &s, 1) && scene.place(&f, 5, c.id, box, box))
+    expect(!scene.visible(&f, 1) && scene.pick(&f, 10, 2).id == c.id)
+    fixture.finish(&c)
+    way.close(&s)
+}
+
+// Redraw only visible damage, including two placements of one shared snapshot.
+pub fn test_exposure() {
+    var s = zeroed(way.Server)
+    expect(way.open(&s, null, 10, 8))
+    var a = fixture.create(&s, 4, 3, 0x117788)
+    var b = fixture.create(&s, 4, 3, 0x992211)
+    var before = zeroed(scene.Frame)
+    var after = zeroed(scene.Frame)
+    var d = zeroed(scene.Region)
+    let first = scene.rect(0, 0, 4, 3)
+    let second = scene.rect(4, 4, 4, 3)
+    expect(scene.begin(&before, &s, 10, 8))
+    expect(scene.place(&before, 1, a.id, first, first))
+    expect(scene.place(&before, 2, a.id, second, second))
+    expect(scene.place(&before, 3, b.id, first, first))
+    expect(!scene.visible(&before, 0) && scene.visible(&before, 1) && scene.visible(&before, 2))
+    fixture.pixel(&a, 1, 2, 0x993311)
+    expect(send(a.fd, [6, 9, 1, 2, 1, 1], -1))
+    fixture.submit(&s, &a)
+    expect(scene.begin(&after, &s, 10, 8))
+    expect(scene.place(&after, 1, a.id, first, first))
+    expect(scene.place(&after, 2, a.id, second, second))
+    expect(scene.place(&after, 3, b.id, first, first))
+    expect(scene.changes(&s, &before, &after, &d))
+    expect(scene.damage_pixels(&d) == 1 && scene.contains(d.boxes[0], 5, 6))
+    scene.translucent(&before, 3)
+    scene.translucent(&after, 3)
+    expect(scene.visible(&before, 0) && scene.changes(&s, &before, &after, &d))
+    expect_equal(scene.damage_pixels(&d), 2)
+    before = after
+    expect(scene.begin(&after, &s, 10, 8))
+    expect(scene.place(&after, 3, b.id, first, first))
+    expect(scene.place(&after, 2, a.id, second, second))
+    expect(scene.place(&after, 1, a.id, first, first))
+    scene.translucent(&after, 3)
+    expect(scene.changes(&s, &before, &after, &d))
+    expect_equal(scene.damage_pixels(&d), 12)
+    fixture.finish(&a)
+    fixture.finish(&b)
+    way.close(&s)
+}
+
+// Compare two rotating CPU targets with full renders as windows move, resize and disappear.
+pub fn test_repaint() {
+    var s = zeroed(way.Server)
+    expect(way.open(&s, null, 10, 8))
+    var a = fixture.create(&s, 4, 3, 0x117788)
+    var b = fixture.create(&s, 3, 3, 0xaa8844)
+    var previous = zeroed([2]scene.Frame)
+    var pixels = zeroed([2][80]u32)
+    var reference = zeroed([80]u32)
+    var next = zeroed(scene.Frame)
+    var d = zeroed(scene.Region)
+    var partial = 0
+    let outer = scene.rect(0, 0, 10, 8)
+    for i in 0..26 {
+        let x = i % 4
+        let y = i % 3
+        fixture.pixel(&a, x, y, 0x225500 + i)
+        expect(send(a.fd, [6, 9, x, y, 1, 1], -1))
+        fixture.submit(&s, &a)
+        expect(scene.begin(&next, &s, 10, 8))
+        let first = scene.rect(i % 5 - 1, i % 4, 4 + i % 3, 3 + i % 2)
+        let second = scene.rect(2 + i % 3, 2, 4, 4)
+        if i % 3 == 0 { expect(scene.place(&next, 2, b.id, second, outer)) }
+        expect(scene.place(&next, 1, a.id, first, outer))
+        if i % 3 == 1 { expect(scene.place(&next, 2, b.id, second, outer)) }
+        let index = i % 2
+        expect(scene.changes(&s, &previous[index], &next, &d))
+        if scene.damage_pixels(&d) < 80 { partial += 1 }
+        expect(scene.paint(&s, &next, &d, (&pixels[index]) as *u8, 320))
+        expect(scene.render(&s, &next, (&reference) as *u8, 320))
+        for j in 0..80 { expect_equal(pixels[index][j], reference[j]) }
+        previous[index] = next
+    }
+    expect(partial > 20)
+    expect(!scene.render(&s, &next, (&reference) as *u8, 319))
+    expect(way.move(way.window(&s, b.id), 1, 2) && scene.desktop(&next, &s, 1))
+    expect(way.render(&s, (&reference) as *u8, 320))
+    expect(scene.render(&s, &next, (&pixels[0]) as *u8, 320))
+    for i in 0..80 { expect_equal(pixels[0][i], reference[i]) }
+    fixture.finish(&a)
+    fixture.finish(&b)
+    way.close(&s)
+}
+
+// Present visible callbacks once at virtual time without completing a newer commit.
+pub fn test_callbacks() {
+    var s = zeroed(way.Server)
+    expect(way.open(&s, null, 8, 5))
+    s.schedule_frames = true
+    var a = fixture.create(&s, 4, 3, 0x117788)
+    var b = fixture.create(&s, 4, 3, 0xaa8844)
+    let first = way.window(&s, a.id)
+    let second = way.window(&s, b.id)
+    var f = zeroed(scene.Frame)
+    expect(send(a.fd, [6, 3, 11], -1) && send(a.fd, [6, 6], -1) && way.poll(&s, 100, -1) == 1)
+    expect(send(b.fd, [6, 3, 11], -1) && send(b.fd, [6, 6], -1) && way.poll(&s, 100, -1) == 1)
+    expect(scene.desktop(&f, &s, 1) && first.waiting == 1 && second.waiting == 1)
+    expect(send(b.fd, [6, 3, 12], -1) && send(b.fd, [6, 6], -1) && way.poll(&s, 100, -1) == 1)
+    expect(scene.finish(&s, &f, 1000))
+    expect(first.waiting == 1 && second.waiting == 1 && os_wait_fd(a.fd, POLLIN, 0) == 0)
+    expect(receive(b.fd, 11, 0) == 1000 && receive(b.fd, 1, 1) == 11)
+    expect(scene.finish(&s, &f, 1010) && os_wait_fd(b.fd, POLLIN, 0) == 0)
+    expect(way.move(second, 3, 0) && scene.desktop(&f, &s, 1))
+    expect(scene.finish(&s, &f, 1017))
+    expect(receive(a.fd, 11, 0) == 1017 && receive(b.fd, 12, 0) == 1017)
+    expect(first.waiting == 0 && second.waiting == 0)
+    fixture.finish(&a)
+    fixture.finish(&b)
+    way.close(&s)
+}

@@ -1,0 +1,23 @@
+// A literal-argv client that also checks its new socket and private runtime.
+import libjihoop.linux { os_close }
+import libjihoop.socket { connect_local }
+import std.task { context, getenv, write }
+import std.string { to_c }
+import std.testing { expect, expect_equal }
+import std.text { starts_with }
+
+fn main(argc: i64, argv: **u8) -> i64 {
+    let ctx = context(argc, argv)
+    let args = ctx.args
+    expect(args.len == 4 && args[1] == "two words" && args[2] == "" && args[3] == "--trace")
+    let dir = getenv(ctx, "XDG_RUNTIME_DIR")
+    let socket = getenv(ctx, "WAYLAND_DISPLAY")
+    expect(starts_with(dir, "/tmp/jway-overview-"))
+    expect_equal(socket, format(ctx.mem, f"{dir}/display"))
+    expect(getenv(ctx, "DISPLAY") == "" && getenv(ctx, "WAYLAND_SOCKET") == "")
+    let fd = connect_local(to_c(ctx.mem, socket), socket.len)
+    expect(fd >= 0)
+    os_close(fd)
+    write(ctx, args[0], dir)
+    17
+}

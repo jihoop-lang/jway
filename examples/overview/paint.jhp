@@ -1,0 +1,67 @@
+// Labels retain their own sources. Cache by paint order so the clock and
+// the desktop can repaint without loading the same heading on every tick.
+import gui as g
+import std.arena as mem
+import std.string { to_c }
+
+pub const BASE = 0x0d111b
+pub const SURFACE = 0x181f30
+pub const RULE = 0x33415b
+pub const INK = 0xf2f5ff
+pub const MUTED = 0x9eaec9
+pub const MINT = 0x83ebc3
+pub const LILAC = 0xbab0ff
+pub const PEACH = 0xffaf78
+pub const BLUE = 0x7ebaff
+
+pub struct Paint {
+    w: *g.Window, body: *g.Face, bold: *g.Face, temp: *mem.Arena
+    labels: [160]g.Label, count: i64
+}
+
+pub fn load(p: *Paint, w: *g.Window, env: **u8) -> bool {
+    p.w = w
+    p.body = g.bundled_font(w, env, false)
+    p.bold = g.bundled_font(w, env, true)
+    p.temp = mem.arena()
+    p.body != null && p.bold != null
+}
+
+pub fn release(p: *Paint) {
+    for i in 0..p.labels.len { g.release(&p.labels[i]) }
+    if p.temp != null { mem.release(p.temp); p.temp = null }
+}
+
+pub fn begin(p: *Paint, color: i64) -> bool {
+    p.count = 0
+    mem.reset_arena(p.temp)
+    g.clear(p.w, color)
+}
+
+pub type Align = Left | Center | Right
+
+pub fn text(p: *Paint, value: str, bounds: g.Rect, size: i64, strong: bool, rgb: i64, align: Align) -> bool {
+    if bounds.width <= 0 || bounds.height <= 0 || value.len == 0 { return true }
+    let w = p.w
+    if p.count >= p.labels.len { return false }
+    let label = &p.labels[p.count]
+    p.count += 1
+    let face = if strong { p.bold } else { p.body }
+    if label.owner == null || label.face != face || label.size != size || str(label.source) != value {
+        if !g.prepare(w, label, face, size, to_c(p.temp, value)) { return false }
+    }
+    if !g.measure(w, label) || !g.clip(w, bounds) { return false }
+    let space = if label.width > bounds.width { 0 } else { bounds.width - label.width }
+    let x = bounds.x + match align { Left => 0, Center => space / 2, Right => space }
+    let ok = g.text(w, label, x, bounds.y + (bounds.height - label.height) / 2, rgb)
+    g.unclip(w) && ok
+}
+
+pub fn tone(rgb: i64, alpha: f32) -> g.Paint {
+    let color = g.rgba(rgb, alpha)
+    g.Paint { top: color, bottom: color, stroke: 0.0, softness: 0.0 }
+}
+
+pub fn expand(r: g.Rect, gap: i64) -> g.Rect {
+    g.rect(r.x - gap, r.y - gap, r.width + gap*2, r.height + gap*2)
+}

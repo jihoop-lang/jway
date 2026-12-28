@@ -1,13 +1,20 @@
 import "../automation.jhp" as way
-import "../testing/fixture.jhp" { client, consumer, vulkan }
+import "../testing/fixture.jhp" { client, consumer, standalone, vulkan }
 import std.task { Context, read, set_env, unset_env }
 import std.testing { expect_equal, expect }
 
 // Compose alternating buffers and inspect shared attachments on a third device.
 pub fn test_scanout(ctx: *Context) {
     unset_env(ctx, "JIHOOP_GUI_SHM")
-    let canvas = format(ctx.mem, f"{ctx.root}/canvas")
+    let canvas = standalone(ctx)
     consumer(ctx, read(ctx, "tests/scanout.jhp"), canvas, ctx.opt, "")
+}
+
+// Check all pixels on a third device while both producer and output reuse old slots.
+pub fn test_repair(ctx: *Context) {
+    unset_env(ctx, "JIHOOP_GUI_SHM")
+    let canvas = standalone(ctx)
+    consumer(ctx, read(ctx, "tests/scanout.jhp"), canvas, ctx.opt, "--repair")
 }
 
 fn sample(ctx: *Context, direct: bool) {

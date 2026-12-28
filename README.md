@@ -1,23 +1,49 @@
-# jway 0.4.0
+# jway 1.0.0
 
 [Manual](https://jihoop-lang.github.io/jway/) · [한국어](README.ko.md) · [Jihoop API](mod.jhp) · [Automation API](automation.jhp) · [Apache-2.0](LICENSE)
 
-jway is a Wayland compositor library. Import `jway` for the server API and choose your own window management policy. The [headless example](examples/headless.jhp) and its [driver](examples/driver.jhp) implement the `jway` command used by gui and jterm tests. [Canvas](canvas/mod.jhp) provides optional Vulkan drawing and Wayland client support.
+Write a Wayland compositor in Jihoop. Keep focus, placement and input
+policy in your own event loop. Use the same server to run applications on
+a private Linux display, with or without a GPU.
 
-Build a small Wayland compositor in Jihoop or run a real Wayland client on a
-private, headless Linux output. The default server is a static executable
-for x86-64 and AArch64. It uses Unix sockets, shared memory and file
-descriptor passing through Jihoop. It needs no C compiler, libwayland,
-wlroots, GPU or desktop session.
+## Try the workspace overview
 
-The optional [Vulkan compositor](docs/vulkan.md) runs headless, inside
-a Wayland window or on a [DRM/KMS monitor](docs/kms.md).
-Use `import jway.canvas as ui` for graphics with the same jway dependency.
-You can use the same drawing code in a desktop built with the full gui.
+![Live windows in the three workspaces](site/overview.png)
 
-## Try it
+On a Wayland desktop with Vulkan, Git and Jihoop 0.21.0 or later,
+run these commands from the workspace root.
 
-Use Git and [Jihoop 0.20.1 or later](https://jihoop-lang.github.io/jihoop/#install).
+```sh
+jihoop -C jway/examples/overview fetch --locked
+jihoop -C jway build overview --offline
+jway/out/overview/bin/jway-overview --demo
+```
+
+Drag a preview to another workspace or over the edge of a window.
+**Esc** cancels the preview. Type a title, use the arrows and press
+**Enter** to focus a match. **Super+Space** toggles the overview.
+**Super+F** switches between tiled and floating windows. Inspect changed
+regions with **Super+I** and step through frame history with **Super+R**.
+The [overview guide](docs/overview.md) covers running your own programs.
+
+## What changed in 1.0
+
+- [Window policy](docs/policy.md) separates requests, keyboard focus,
+  pointer targets and stacking. Keep serving other clients during a resize.
+- [Scenes](docs/scene.md) place one surface tree in multiple views, pick
+  through clips and track changes and frame callbacks per output.
+- The [headless server](examples/headless.jhp) is a static x86-64 or
+  AArch64 binary. It uses Jihoop sockets, shared memory and descriptor
+  passing without a graphics dependency, libwayland or wlroots.
+- The optional [Vulkan compositor](docs/vulkan.md) runs headless, inside a
+  Wayland window or on a [DRM/KMS monitor](docs/kms.md). For projects
+  upgrading from 0.4, add [canvas 0.1.0](https://github.com/jihoop-lang/canvas/tree/v0.1.0)
+  and replace `import jway.canvas as ui` with `import canvas as ui`.
+  Instantiate `module output = scanout.Scanout(ui)` for KMS.
+
+## Try the headless server
+
+Use Git and [Jihoop 0.21.0 or later](https://jihoop-lang.github.io/jihoop/#install).
 Install the headless compositor and check its version with
 
 ```sh
@@ -37,14 +63,15 @@ The last three commands try the optional [Vulkan compositor](docs/vulkan.md).
 
 ```sh
 export PATH="$PWD/jihoop/out:$PATH"
-jihoop -C gui fetch
+jihoop -C gui fetch --locked
+jihoop -C jway/examples/vulkan fetch --locked
 jihoop -C jway build
 jihoop -C gui build
 export JWAY="$PWD/jway/out/jway"
 "$JWAY" --version
 export JIHOOP_GUI_ASSETS="$PWD/gui/assets"
 jihoop run --offline jway/examples/hello.jhp -- "$PWD/gui/out/hello" jway/out/hello.bmp
-jihoop -C jway build vulkan
+jihoop -C jway build vulkan --offline
 jway/out/jway-vulkan --device
 jihoop run --offline jway/examples/hello.jhp -- "$PWD/gui/out/hello" jway/out/vulkan.bmp --vulkan
 ```
@@ -138,6 +165,7 @@ can pass its own `*Context` directly to `way.session`.
 | `try_text(w,"","한",1,1)` | Return a `Result(str, str)` so a rejected preedit or a focus change can be checked without closing the display. |
 | `motion(w,x,y)`, `click(w)`, `button(w,"left",true)`, `drag(w,x1,y1,x2,y2,8)`, `scroll(w,-10,0)` | Coordinates are logical and relative to the window at gesture start. A client can request a move using the current press serial. |
 | `clipboard_set(d,value)`, `clipboard_get(d)`, `clipboard_clear(d)` | Exchange UTF-8 selections with the focused client, up to 256 KiB. |
+| `advance(d,ms)`, `frame_stats(d)` | Control presentation time and inspect rendered pixels, transfers and time in a [private session](docs/session.md). |
 | `pixels(w)`, `output(d)`, `screenshot(d,path)` | Read tightly packed top-down BGRA buffer pixels, the composed output, or a 32-bit BMP. |
 
 ## Embed the server
@@ -175,11 +203,12 @@ connected Unix socket. See [the external consumer](tests/consumer.jhp).
 
 ## Scope and checks
 
-This single-output server supports xdg-shell top-level windows, ARGB8888
-and XRGB8888 SHM, keyboard and pointer input, UTF-8 selections and
-text-input-v3. It accepts up to 16 clients and 32 surfaces, with dimensions
-up to 8192×8192. Popups, subsurfaces, drag-and-drop and multi-monitor
-layouts are outside its scope.
+The [server](docs/protocols.md) supports xdg-shell v1 top-level windows
+and popups, synchronized and desynchronized subsurfaces, input and opaque
+regions, XR24 and AR24 shared memory, one keyboard and pointer seat,
+UTF-8 selections and text-input-v3. It accepts up to 16 clients, 32 surfaces
+and four virtual outputs, each up to 8192×8192. The example drivers use
+one output. Cross-client drag and drop is unsupported.
 
 For a single linear XR24 or AR24 DMA-BUF plane, build `jihoop -C jway build egl`
 and request `options.dma = true`. This selects `JWAY_EGL` or
@@ -198,9 +227,11 @@ jihoop -C jway test cli/version control/launch package/linux
 jihoop -C jway test --show protocol/drag
 jihoop -C jway test protocol/pixels protocol/isolation protocol/scale
 jihoop -C jway test control/stream control/isolation package/library
+jihoop -C jway test control/clock control/difference scene/repaint outputs/hotplug
+jihoop -C jway test vulkan/damage vulkan/clock vulkan/replay overview/desktop
 jihoop -C jway test vulkan/scene vulkan/hello vulkan/nested
 jihoop -C jway test kms/layout evdev/keyboard direct/release vulkan/kms_cli
-jihoop -C jway test vulkan_dma/direct vulkan_dma/scanout
+jihoop -C jway test vulkan_dma/direct vulkan_dma/scanout vulkan_dma/repair
 jihoop -C gui test headless/shm
 jihoop -C jterm test headless/mouse wayland/composition wayland/resize
 ```

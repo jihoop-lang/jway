@@ -1,0 +1,43 @@
+const EVENT_CAPACITY = 256
+struct EventQueue { items: [EVENT_CAPACITY]Event, head: i64, count: i64, lost: bool }
+
+fn emit(s: *Server, e: Event) {
+    let q = s.events
+    if q.count == EVENT_CAPACITY {
+        q.head = (q.head + 1) % EVENT_CAPACITY
+        q.count -= 1
+        q.lost = true
+    }
+    q.items[(q.head + q.count) % EVENT_CAPACITY] = e
+    q.count += 1
+}
+
+fn append_tree(w: *Window, out: *Tree, x: i64, y: i64) -> bool {
+    // Each validated role has at most one parent in this client's tree.
+    let s = w.client.server
+    var children = zeroed([MAX_WINDOWS]*Window)
+    var n = 0
+    for i in 0..MAX_WINDOWS {
+        let child = s.windows + i
+        if child.parent_id == w.id && child.top == 0 && mapped(child) {
+            children[n] = child
+            n += 1
+        }
+    }
+    sort.by(children[..n], below)
+    var i = 0
+    while i < n && children[i].z < 0 {
+        let child = children[i]
+        if !append_tree(child, out, x + child.x, y + child.y) { return false }
+        i += 1
+    }
+    if out.count >= MAX_WINDOWS { return false }
+    out.children[out.count] = Child { id: w.id, bounds: rect(x, y, w.width, w.height) }
+    out.count += 1
+    while i < n {
+        let child = children[i]
+        if !append_tree(child, out, x + child.x, y + child.y) { return false }
+        i += 1
+    }
+    true
+}

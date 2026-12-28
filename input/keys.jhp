@@ -24,8 +24,10 @@ pub fn physical(ch: str, shift: bool) -> i64 {
 // Resolve an unshifted US key or a named evdev key. Unknown names return 0.
 pub fn code(name: str) -> i64 {
     let names = ["Escape", "BackSpace", "Tab", "Return", "Ctrl", "Shift", "Alt", "Space",
-        "Home", "Up", "PageUp", "Left", "Right", "End", "Down", "PageDown", "Insert", "Delete", "Super"]
-    let codes = [1, 14, 15, 28, 29, 42, 56, 57, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 125]
+        "Home", "Up", "PageUp", "Left", "Right", "End", "Down", "PageDown", "Insert", "Delete", "Super",
+        "F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12"]
+    let codes = [1, 14, 15, 28, 29, 42, 56, 57, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 125,
+                 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 87, 88]
     for i, key in names {
         if name == key { return codes[i] }
     }

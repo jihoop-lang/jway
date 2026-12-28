@@ -1,7 +1,5 @@
+import "../testing/clock.jhp" as clock
 import "../automation.jhp" as way
-import "../canvas/mod.jhp" as canvas_api
-import "../output/kms.jhp" as kms
-import "../output/scanout.jhp" as scanout
 import "../examples/vulkan/project.jhp" as manifest
 import "../testing/fixture.jhp" as fixture
 import "../testing/nested.jhp" { black, nested }
@@ -10,7 +8,7 @@ import std.result { Ok, Err }
 import std.string { to_c }
 import std.testing { expect, expect_equal, fail }
 import std.text { contains, replace, trim }
-import std.build { Context, capture, executable, jihoop, output, read, run, set_env, write }
+import std.build { Context, capture, executable, jihoop, output, read, set_env, write }
 
 fn rejected(ctx: *Context, options: way.Options, diagnostic: str) {
     match way.try_open(ctx, 48, 32, options) {
@@ -20,15 +18,8 @@ fn rejected(ctx: *Context, options: way.Options, diagnostic: str) {
 }
 
 // Reject an unopened output and preserve the in-progress canvas on a failed scanout selection.
-pub fn test_targets() {
-    var display = zeroed(kms.Display)
-    var window = zeroed(canvas_api.Window)
-    expect(canvas_api.offscreen(&window, 11, 9) && canvas_api.clear(&window, 0x234567))
-    expect(scanout.prepare(&display, &window, false) == scanout.Unavailable)
-    expect(!scanout.present(&display, &window, scanout.Mapped))
-    expect(!scanout.present(null, &window, scanout.Direct))
-    expect(canvas_api.present(&window))
-    canvas_api.close(&window)
+pub fn test_targets(ctx: *Context) {
+    fixture.consumer(ctx, read(ctx, "tests/targets.jhp"), fixture.standalone(ctx), ctx.opt, "")
 }
 
 // Select a Vulkan device, inspect an odd-sized output and reject CPU fallback.
@@ -88,8 +79,7 @@ pub fn test_linux(ctx: *Context) { fixture.linux(ctx, "examples/vulkan/main.jhp"
 
 // Build the standalone adapter and inspect scaled, translucent windows across slot reuse.
 pub fn test_scene(ctx: *Context) {
-    let canvas = format(ctx.mem, f"{ctx.tmp}/standalone")
-    run(ctx, ["cp", "-R", "canvas", canvas])
+    let canvas = fixture.standalone(ctx)
     fixture.consumer(ctx, read(ctx, "tests/vulkan.jhp"), canvas, ctx.opt, "")
 }
 
@@ -97,7 +87,7 @@ pub fn test_scene(ctx: *Context) {
 pub fn test_manual(ctx: *Context) {
     ctx.timeout_ms = 15000
     let source = fixture.manual(ctx, "docs/vulkan.md", "docs/ko/vulkan.md")
-    fixture.consumer(ctx, source, format(ctx.mem, f"{ctx.root}/canvas"), "-O3", "")
+    fixture.consumer(ctx, source, fixture.standalone(ctx), "-O3", "")
 }
 
 // Use the same compositor source with the full gui and its locked dependencies.
@@ -193,7 +183,111 @@ pub fn test_launch(ctx: *Context) {
 // Reuse staging in a detached canvas package without a font atlas.
 pub fn test_canvas(ctx: *Context) {
     ctx.timeout_ms = 15000
-    let canvas = format(ctx.mem, f"{ctx.tmp}/standalone")
-    run(ctx, ["cp", "-R", "canvas", canvas])
+    let canvas = fixture.standalone(ctx)
     fixture.consumer(ctx, read(ctx, "tests/canvas.jhp"), canvas, ctx.opt, "")
+}
+
+// Follow two 4x3 rectangles through the client, SHM snapshots, textures and both outputs.
+pub fn test_damage(ctx: *Context) {
+    fixture.server(ctx)
+    fixture.vulkan(ctx)
+    let bin = format(ctx.mem, f"{ctx.tmp}/patch")
+    executable(ctx, "examples/vulkan/tests/patch.jhp", bin)
+    set_env(ctx, "JIHOOP_GUI_SHM", "1")
+    for gpu in [false, true] {
+        var options = zeroed(way.Options)
+        options.vulkan = gpu
+        let d = way.open(ctx, 48, 40, options)
+        let app = way.launch(d, [bin])
+        let w = way.window(d, "Damage", app)
+        var info = way.info(w)
+        expect_equal(info.copied, 48 * 40 * 4)
+        var stats = way.frame_stats(d)
+        expect_equal(stats.render_pixels, 48 * 40)
+        expect(way.pixels(w) == way.output(d))
+        for n in 1..6 {
+            way.key(w, "Space")
+            info = way.after(w, info.frame)
+            expect_equal(info.damage_pixels, 24)
+            expect_equal(info.copied, 96)
+            let before = stats.revision
+            stats = way.frame_stats(d)
+            expect(stats.revision > before && stats.render_pixels == 24 && stats.damage_pixels == 24)
+            expect_equal(stats.upload_bytes, if gpu { 96 } else { 0 })
+            expect_equal(stats.copy_bytes, if gpu { 96 } else { 0 })
+            let image = way.output(d)
+            let pos = (13 * 48 + 4 + (n % 4) * 10) * 4
+            expect(image[pos..pos + 4] == "\x0c\x76\xea\xff")
+            expect(image == way.pixels(w))
+            expect_equal(way.frame_stats(d).revision, stats.revision)
+        }
+        way.move(w, 4, 0)
+        let shifted = way.output(d)
+        expect(shifted[..4] == "\0\0\0\xff" && shifted[16..20] == "\x48\x30\x18\xff")
+        expect_equal(way.frame_stats(d).upload_bytes, 0)
+        way.request_close(w)
+        expect_equal(way.wait(app), 0)
+        way.close(d)
+    }
+}
+
+// Keep manual presentation time fixed across Vulkan readbacks and frame counter queries.
+pub fn test_clock(ctx: *Context) {
+    fixture.vulkan(ctx)
+    clock.check(ctx, true)
+}
+
+// Replay a drag across another live client and the output edges on both
+// renderers. Compare every step with a fresh render of that exact revision.
+pub fn test_replay(ctx: *Context) {
+    fixture.server(ctx)
+    fixture.vulkan(ctx)
+    let bin = format(ctx.mem, f"{ctx.tmp}/patch")
+    executable(ctx, "examples/vulkan/tests/patch.jhp", bin)
+    set_env(ctx, "JIHOOP_GUI_SHM", "1")
+    let xs = [0, 6, 9, 12, 24, 31, 49, 70, 94, 95, 66, 24, -3, -24, -55, 0]
+    let ys = [0, 1, 2, 9, 11, 15, -5, -9, -12, 0, 12, 22, 32, 33, 23, 0]
+    var reference = zeroed([16]str)
+    for gpu in [false, true] {
+        var options = zeroed(way.Options)
+        options.vulkan = gpu
+        let d = way.open(ctx, 88, 60, options)
+        way.advance(d, 0)
+        let bottom = way.window(d, "Damage", way.launch(d, [bin]))
+        way.move(bottom, 24, 11)
+        let top = way.window(d, "Damage", way.launch(d, [bin]))
+        way.compare(d)
+        let before = way.info(top).frame
+        way.motion(top, 8, 4)
+        way.button(top, "left", true)
+        way.after(top, before)
+        for i in 0..xs.len {
+            let x = xs[i]
+            let y = ys[i]
+            way.motion(top, x + 8, y + 4)
+            if i % 3 == 1 {
+                let frame = way.info(top).frame
+                way.key(top, "Space")
+                way.after(top, frame)
+            }
+            let pos = way.info(top)
+            expect(pos.x == x && pos.y == y)
+            way.advance(d, 16 * (i + 1))
+            let stats = way.frame_stats(d)
+            way.compare(d)
+            expect_equal(way.frame_stats(d).revision, stats.revision)
+            if gpu { expect(way.output(d) == reference[i]) }
+            else { reference[i] = way.output(d) }
+        }
+        way.button(top, "left", false)
+        way.focus(bottom)
+        way.compare(d)
+        way.request_close(bottom)
+        expect_equal(way.wait(bottom.app), 0)
+        way.compare(d)
+        way.request_close(top)
+        expect_equal(way.wait(top.app), 0)
+        way.compare(d)
+        way.close(d)
+    }
 }

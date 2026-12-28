@@ -1,0 +1,200 @@
+// xdg-shell v1 copies a positioner when constructing the popup. Clients
+// may destroy it or change it for a second popup before the first commit.
+struct Positioner {
+    anchor_box: Rect, anchored: bool, width: i64, height: i64
+    anchor: i64, gravity: i64, adjustments: i64, dx: i64, dy: i64
+}
+
+fn positioner_request(c: *Client, obj: *Object, r: *Request) -> bool {
+    let p = &obj.extra.positioner
+    if r.op == 0 && r.n == 0 { return retire(c, r.id) }
+    if r.op == 1 && r.n == 2 {
+        p.width = signed(r, 0)
+        p.height = signed(r, 1)
+        return dimensions(p.width, p.height)
+    }
+    if r.op == 2 && r.n == 4 {
+        p.anchor_box = rect(signed(r, 0), signed(r, 1), signed(r, 2), signed(r, 3))
+        p.anchored = true
+        return p.anchor_box.width >= 0 && p.anchor_box.height >= 0
+    }
+    if r.op == 3 && r.n == 1 { p.anchor = argument(r, 0); return p.anchor <= 8 }
+    if r.op == 4 && r.n == 1 { p.gravity = argument(r, 0); return p.gravity <= 8 }
+    if r.op == 5 && r.n == 1 { p.adjustments = argument(r, 0); return p.adjustments <= 63 }
+    if r.op == 6 && r.n == 2 {
+        p.dx = signed(r, 0)
+        p.dy = signed(r, 1)
+        return true
+    }
+    false
+}
+
+fn direction(edge: i64, horizontal: bool) -> i64 {
+    if horizontal {
+        if edge == 3 || edge == 5 || edge == 6 { return -1 }
+        if edge == 4 || edge == 7 || edge == 8 { return 1 }
+    } else {
+        if edge == 1 || edge == 5 || edge == 7 { return -1 }
+        if edge == 2 || edge == 6 || edge == 8 { return 1 }
+    }
+    0
+}
+
+fn anchored_at(origin: i64, span: i64, size: i64, anchor: i64, gravity: i64) -> i64 {
+    origin + (anchor + 1) * span / 2 - (1 - gravity) * size / 2
+}
+
+struct Extent { start: i64, size: i64 }
+
+// The same constraint order applies to both axes. Right-shifting the flags
+// for Y leaves slide, flip and resize at bits 0, 2 and 4 respectively.
+fn place_axis(origin: i64, span: i64, size: i64, anchor: i64, gravity: i64,
+              lower: i64, upper: i64, flags: i64) -> Extent {
+    var pos = anchored_at(origin, span, size, anchor, gravity)
+    if (pos < lower || pos + size > upper) && (flags & 4) != 0 {
+        let flipped = anchored_at(origin, span, size, -anchor, -gravity)
+        if flipped >= lower && flipped + size <= upper { pos = flipped }
+    }
+    if (flags & 1) != 0 {
+        if pos + size > upper { pos = upper - size }
+        if pos < lower { pos = lower }
+    }
+    var length = size
+    if (flags & 16) != 0 {
+        if pos < lower { length -= lower - pos; pos = lower }
+        if pos + length > upper { length = upper - pos }
+        if length < 1 { pos = if pos >= upper { upper - 1 } else { lower }; length = 1 }
+    }
+    Extent { start: pos, size: length }
+}
+
+fn locate_popup(w: *Window, parent: *Window) -> bool {
+    let x = w.placement.x + parent.geometry.x - w.geometry.x
+    let y = w.placement.y + parent.geometry.y - w.geometry.y
+    if x < -LIMIT || x > LIMIT || y < -LIMIT || y > LIMIT { return false }
+    if w.x != x || w.y != y {
+        w.x = x
+        w.y = y
+        if mapped(w) { w.client.server.revision += 1; update_outputs(w.client.server) }
+    }
+    true
+}
+
+fn position_popups(w: *Window) -> bool {
+    let s = w.client.server
+    if w.popup != 0 && w.configured {
+        let parent = window(s, w.parent_id)
+        if !mapped(parent) || !locate_popup(w, parent) { return false }
+    }
+    for i in 0..MAX_WINDOWS {
+        let child = s.windows + i
+        if child.popup != 0 && child.parent_id == w.id && child.configured && !locate_popup(child, w) {
+            return false
+        }
+    }
+    true
+}
+
+fn configure_popup(w: *Window) -> bool {
+    let c = w.client
+    let s = c.server
+    let parent = window(s, w.parent_id)
+    if !mapped(parent) { return false }
+    let p = &w.positioner
+    let box = p.anchor_box
+    let container = bounds(parent)
+    let x = container.x + parent.geometry.x
+    let y = container.y + parent.geometry.y
+    var area = s.outputs[0].bounds
+    for i in 0..MAX_OUTPUTS {
+        let head = &s.outputs[i]
+        if head.id != 0 && contains(head.bounds, x + box.x + box.width / 2, y + box.y + box.height / 2) {
+            area = head.bounds
+            break
+        }
+    }
+    let horizontal = place_axis(box.x + p.dx, box.width, p.width, direction(p.anchor, true),
+                               direction(p.gravity, true), area.x - x, area.x + area.width - x, p.adjustments)
+    let vertical = place_axis(box.y + p.dy, box.height, p.height, direction(p.anchor, false),
+                             direction(p.gravity, false), area.y - y, area.y + area.height - y, p.adjustments >> 1)
+    w.placement = rect(horizontal.start, vertical.start, horizontal.size, vertical.size)
+    if !locate_popup(w, parent) { return false }
+    let serial = record_configure(w, horizontal.size, vertical.size)
+    serial != 0 && event(c, w.popup, 0, [horizontal.start, vertical.start, horizontal.size, vertical.size]) &&
+    event(c, w.shell, 0, [serial])
+}
+
+fn create_popup(c: *Client, w: *Window, r: *Request) -> bool {
+    if r.n != 3 || w.popup != 0 || (w.role != 0 && w.role != POPUP) ||
+       !is_object(c, argument(r, 1), SHELL) || !is_object(c, argument(r, 2), POSITIONER) { return false }
+    let parent = lookup(c, argument(r, 1)).window
+    let p = &lookup(c, argument(r, 2)).extra.positioner
+    if parent == w || (parent.top == 0 && parent.popup == 0) || !p.anchored ||
+       !dimensions(p.width, p.height) || has_ancestor(parent, w) { return false }
+    let role = create(c, argument(r, 0), POPUP, 1)
+    if role == null { return false }
+    role.window = w
+    w.role = POPUP
+    w.popup = argument(r, 0)
+    w.parent_id = parent.id
+    w.positioner = *p
+    w.dismissed = false
+    w.grab = false
+    w.z = MAX_WINDOWS + w.id
+    true
+}
+
+fn top_popup(parent: *Window) -> *Window {
+    let s = parent.client.server
+    var top: *Window = null
+    for i in 0..MAX_WINDOWS {
+        let w = s.windows + i
+        if w.parent_id == parent.id && w.popup != 0 && !w.dismissed && (top == null || top.z < w.z) {
+            top = w
+        }
+    }
+    top
+}
+
+// Dismiss descendants first. An explicit grab gives keyboard focus back to
+// the parent, including the previous level of a nested grab.
+fn end_popup(w: *Window, done: bool) -> bool {
+    if w.dismissed { return true }
+    let c = w.client
+    let s = c.server
+    var child = top_popup(w)
+    while child != null {
+        if !done || !end_popup(child, true) { return false }
+        child = top_popup(w)
+    }
+    w.dismissed = true
+    let restore = s.focused == w
+    let parent = window(s, w.parent_id)
+    if s.popup_grab == w.id {
+        s.popup_grab = if mapped(parent) && parent.grab { parent.id } else { 0 }
+    }
+    unmap(w)
+    if restore && mapped(parent) && !keyboard_focus(parent) { return false }
+    !done || empty(c, w.popup, 1)
+}
+
+fn popup_request(c: *Client, w: *Window, r: *Request) -> bool {
+    if r.op == 0 && r.n == 0 {
+        if !end_popup(w, false) { return false }
+        w.popup = 0
+        w.parent_id = 0
+        w.grab = false
+        return retire(c, r.id)
+    }
+    if r.op != 1 || r.n != 2 || !is_object(c, argument(r, 0), SEAT) ||
+       w.configured || w.grab || w.dismissed { return false }
+    let s = c.server
+    let parent = window(s, w.parent_id)
+    if parent == null || parent.dismissed { return end_popup(w, true) }
+    if parent.popup != 0 && !parent.grab { return false }
+    if !grab_serial(c, argument(r, 1)) || (s.popup_grab != 0 && s.popup_grab != parent.id) {
+        return end_popup(w, true)
+    }
+    w.grab = true
+    true
+}

@@ -2,11 +2,12 @@ import std.package *
 
 pub fn project() = Package {
     name: "jway-vulkan",
-    version: "0.4.0",
+    version: "1.0.0",
     entry: "main.jhp",
 }
 
 pub fn dependencies() = [
+    git("canvas", "https://github.com/jihoop-lang/canvas.git", tag("v0.1.0")),
     path("jway", "../.."),
 ]
 

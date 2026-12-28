@@ -3,8 +3,9 @@ pub import "automation/display.jhp" {
     App, Display, Info, Options, Window, close, environment, launch, open, poll,
     renderer, run_nested, session, start, try_open, try_run_nested, wait, wait_for,
 }
+pub import "automation/stats.jhp" { FrameStats }
 pub import "automation/window.jhp" {
-    after, blur, clipboard_clear, clipboard_get, clipboard_set, focus, fullscreen, info,
+    advance, try_advance, compare, try_compare, after, blur, clipboard_clear, clipboard_get, clipboard_set, focus, fullscreen, info, frame_stats,
     inspect, move, output, pixels, request_close, resize, screenshot, sync, sync_for,
     title, try_clipboard_get, try_window, wait_pixels, wait_pixels_after, window,
 }

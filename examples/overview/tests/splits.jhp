@@ -1,0 +1,144 @@
+import "../layout.jhp" as desk
+import gui as g
+import jway as way
+import std.testing { expect, expect_equal }
+
+fn valid(m: *desk.Model, slot: i64, parent: i64, space: i64) -> i64 {
+    if slot == 0 { return 0 }
+    expect(slot > 0 && slot < desk.SLOTS)
+    let n = &m.nodes[slot]
+    expect(n.parent == parent && n.desk == space)
+    let b = n.tile
+    expect(b.width > 0 && b.height > 0 && b.x >= 0 && b.y >= 0 &&
+           b.x + b.width <= m.width && b.y + b.height <= m.height)
+    if n.id > 0 {
+        expect(n.first == 0 && n.last == 0 && desk.index(m, n.id) == slot)
+        return 1
+    }
+    expect(n.first > 0 && n.last > 0 && n.last != n.first)
+    valid(m, n.first, slot, space) + valid(m, n.last, slot, space)
+}
+
+fn check(m: *desk.Model) {
+    var count = 0
+    for i in 0..desk.DESKS {
+        let space = &m.spaces[i]
+        let n = valid(m, space.root, 0, i)
+        count += n
+        expect_equal(n, desk.members(m, i))
+        if n == 0 { expect_equal(space.active, 0) }
+        else { expect(m.nodes[desk.index(m, space.active)].desk == i && space.active > 0) }
+    }
+    expect_equal(count, m.count)
+}
+
+// Preview a drop without resizing either real window and then split at the closest edge.
+pub fn test_preview() {
+    var m = zeroed(desk.Model)
+    desk.size(&m, 1013, 637)
+    expect(desk.add(&m, 0, 7, 800, 500) && desk.add(&m, 1, 9, 440, 330))
+    let previous = m.nodes[desk.index(&m, 7)].tile
+    var cards = desk.cards(1041, 707, 0, true)
+    let left = cards.bounds[0]
+    let drop = desk.destination(&m, &cards, 9, left.x + 1, left.y + left.height / 2)
+    expect(drop.anchor == 7 && drop.desk == 0 && drop.side == desk.West)
+    var copy = m
+    expect(desk.move(&copy, 9, drop))
+    check(&copy)
+    let r = copy.nodes[desk.index(&copy, 9)].tile
+    expect(r.x == 0 && r.width == 501 && r.height == previous.height)
+    expect_equal(copy.spaces[1].active, 0)
+    expect_equal(copy.spaces[0].active, 9)
+    expect(m.nodes[desk.index(&m, 7)].tile.width == previous.width && m.spaces[0].active == 7)
+    expect(!desk.move(&m, 7, drop))
+    expect(!desk.move(&m, 9, desk.destination(&m, &cards, 9, -1, -1)))
+    desk.remove(&m, 7)
+    expect(!desk.move(&m, 9, drop))
+    check(&m)
+}
+
+// Moving clients at capacity never disconnects siblings or reuses a stale id.
+pub fn test_capacity() {
+    var m = zeroed(desk.Model)
+    desk.size(&m, 907, 619)
+    for i in 1..=way.MAX_WINDOWS {
+        expect(desk.add(&m, 0, i, 700, 480))
+        check(&m)
+    }
+    expect(!desk.add(&m, 0, 1024, 700, 480))
+    for i in 1..=way.MAX_WINDOWS {
+        expect(desk.move(&m, i, desk.to_desk(1 + i % 2)))
+        check(&m)
+    }
+    desk.size(&m, 1, 1)
+    check(&m)
+    for i in 1..=way.MAX_WINDOWS {
+        desk.remove(&m, i)
+        expect(desk.index(&m, i) == 0 && !desk.move(&m, i, desk.to_desk(0)))
+        check(&m)
+    }
+    expect_equal(m.count, 0)
+    expect(desk.add(&m, 1, 97, 1, 1))
+    check(&m)
+}
+
+// Preserve the split tree while the user switches to floating mode and back.
+pub fn test_floating() {
+    var m = zeroed(desk.Model)
+    desk.size(&m, 880, 600)
+    expect(desk.add(&m, 1, 1, 500, 350) && desk.add(&m, 1, 2, 400, 300))
+    let n = &m.nodes[desk.index(&m, 1)]
+    let before = desk.area(&m, n)
+    m.spaces[1].floating = true
+    desk.drag(&m, 1, -40, 900)
+    let loose = desk.area(&m, n)
+    expect(loose.x == 0 && loose.y == 250 && loose.width == 500)
+    m.spaces[1].floating = false
+    expect_equal(desk.area(&m, n).width, before.width)
+    expect_equal(desk.area(&m, n).height, before.height)
+    let projected = desk.project(loose, 880, 600, g.rect(10, 20, 440, 300))
+    expect(projected.x == 10 && projected.y == 145 && projected.width == 250)
+    expect_equal(desk.interpolate(before, loose, 1000).y, loose.y)
+    check(&m)
+}
+
+// Scale the entire workspace proportionally and letterbox late buffers.
+pub fn test_aspect() {
+    for wh in [[1152, 720], [560, 384], [1440, 900], [780, 1024], [8192, 384]] {
+        let stage = desk.viewport(wh[0], wh[1])
+        let cards = desk.cards(wh[0], wh[1], 1, true)
+        for i in 0..desk.DESKS {
+            let box = cards.bounds[i]
+            let delta = box.width * stage.height - box.height * stage.width
+            expect(box.x >= 0 && box.y >= 50 && box.width > 0 && box.height > 0)
+            expect(box.x + box.width <= wh[0] && box.y + box.height <= wh[1])
+            expect(desk.max(delta, -delta) <= stage.height)
+        }
+    }
+    let r = desk.contain(640, 480, g.rect(15, 10, 160, 360))
+    expect(r.x == 15 && r.y == 130 && r.width == 160 && r.height == 120)
+    let b = desk.contain(640, 480, g.rect(0, 0, 510, 360))
+    expect(b.x == 15 && b.y == 0 && b.width == 480 && b.height == 360)
+}
+
+// Apply a split to the original tree, even after previewing a competing arrangement.
+pub fn test_order() {
+    var m = zeroed(desk.Model)
+    desk.size(&m, 1200, 720)
+    expect(desk.add(&m, 0, 14, 720, 500))
+    expect(desk.add(&m, 0, 15, 720, 500))
+    expect(desk.add(&m, 1, 16, 720, 500))
+    var dest = desk.to_desk(0)
+    dest.anchor = 15
+    dest.side = desk.North
+    var trial = m
+    expect(desk.move(&trial, 16, dest))
+    var ids = zeroed([3]i64)
+    expect_equal(desk.ordered(&trial, 0, ids[..]), 3)
+    expect(ids[0] == 14 && ids[1] == 16 && ids[2] == 15)
+    expect_equal(desk.ordered(&m, 0, ids[..]), 2)
+    expect(ids[0] == 14 && ids[1] == 15)
+    expect(desk.move(&m, 16, dest))
+    expect_equal(desk.ordered(&m, 0, ids[..2]), 2)
+    expect(ids[0] == 14 && ids[1] == 16)
+}

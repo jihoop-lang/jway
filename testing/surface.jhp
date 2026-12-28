@@ -1,0 +1,66 @@
+// Small independent private clients with arbitrary SHM sizes and padded
+// row strides. The client retains its file until finish() for update tests.
+import "../mod.jhp" as way
+import "client.jhp" { connect, send, bind, bind_version, receive }
+import libjihoop.linux { os_memfd, os_seek, os_write, os_resize_file, os_close }
+import std.testing { expect, expect_equal }
+
+pub struct Client { fd: i64, file: i64, id: i64, serial: i64, stride: i64 }
+
+pub fn pixel(c: *Client, x: i64, y: i64, rgba: i64) {
+    let offset = y * c.stride + x * 4
+    var value = rgba as u32
+    expect_equal(os_seek(c.file, offset, 0), offset)
+    expect_equal(os_write(c.file, (&value) as *u8, 4), 4)
+}
+
+pub fn submit(s: *way.Server, c: *Client) {
+    expect(send(c.fd, [6, 1, 10, 0, 0], -1) && send(c.fd, [6, 6], -1))
+    expect_equal(way.poll(s, 100, -1), 1)
+    expect_equal(receive(c.fd, 10, 0), 0)
+}
+
+pub fn create(s: *way.Server, width: i64, height: i64, color: i64) -> Client {
+    var c = zeroed(Client)
+    let fd = connect(s)
+    expect(fd >= 0)
+    c.fd = fd
+    expect(send(fd, [1, 1, 2], -1) && bind_version(fd, "wl_compositor", 1, 3, 4) &&
+           bind(fd, "wl_shm", 2, 4) && bind(fd, "xdg_wm_base", 3, 5) &&
+           send(fd, [3, 0, 6], -1) && send(fd, [5, 2, 7, 6], -1) &&
+           send(fd, [7, 1, 8], -1) && send(fd, [6, 6], -1))
+    expect_equal(way.poll(s, 100, -1), 1)
+    c.serial = receive(fd, 7, 0)
+    expect(c.serial > 0)
+    c.stride = width * 4 + 8
+    let bytes = c.stride * height
+    c.file = os_memfd("jway-scene")
+    expect(c.file >= 0 && os_resize_file(c.file, bytes) == 0)
+    pixel(&c, 0, 0, color)
+    expect(send(fd, [7, 4, c.serial], -1) && send(fd, [4, 0, 9, bytes], c.file) &&
+           send(fd, [9, 0, 10, 0, width, height, c.stride, 1], -1))
+    submit(s, &c)
+    c.id = s.last_window
+    expect(way.mapped(way.window(s, c.id)))
+    c
+}
+
+pub fn finish(c: *Client) {
+    os_close(c.fd)
+    os_close(c.file)
+}
+
+pub fn child(s: *way.Server, c: *Client) -> i64 {
+    let fd = c.fd
+    expect(bind(fd, "wl_subcompositor", 9, 11) && send(fd, [3, 0, 12], -1))
+    expect(send(fd, [11, 1, 13, 12, 6], -1) && send(fd, [13, 1, 2, 1], -1))
+    expect(send(fd, [9, 0, 14, 0, 2, 2, c.stride, 1], -1))
+    expect_equal(way.poll(s, 100, -1), 1)
+    let w = way.window(s, s.last_window)
+    expect(w.subsurface == 13 && w.parent_id == c.id && !way.mapped(w))
+    w.id
+}
+
+pub fn latch(s: *way.Server, fd: i64) {
+    expect(send(fd, [6, 6], -1) && way.poll(s, 100, -1) == 1)
+}

@@ -1,0 +1,80 @@
+fn valid_output(b: Rect, scale: i64, refresh: i64) -> bool {
+    scale >= 1 && scale <= 8 && refresh >= 1 && refresh <= 1000000 &&
+    b.x >= -LIMIT && b.x <= LIMIT && b.y >= -LIMIT && b.y <= LIMIT &&
+    b.width > 0 && b.width <= LIMIT / scale && b.height > 0 && b.height <= LIMIT / scale
+}
+
+fn output_global(s: *Server, id: i64, added: bool) {
+    for i in 0..CLIENTS {
+        let c = s.clients + i
+        if c.arena == null { continue }
+        for j in 2..OBJECTS {
+            if c.objects[j].kind != REGISTRY { continue }
+            if added { advertise(c, j, 32 + id, OUTPUT) }
+            else { event(c, j, 1, [32 + id]) }
+        }
+    }
+}
+
+fn announce_mode(s: *Server, h: *Output) {
+    for i in 0..CLIENTS {
+        let c = s.clients + i
+        if c.arena == null || c.outputs == 0 { continue }
+        for j in 2..OBJECTS {
+            let obj = c.objects + j
+            if obj.kind == OUTPUT && obj.generation == h.id { output_mode(c, j, obj.version, h) }
+        }
+    }
+}
+
+fn overlaps(area: Rect, output_bounds: Rect) -> bool {
+    let visible = intersect(area, output_bounds)
+    visible.width > 0 && visible.height > 0
+}
+
+fn notify_outputs(c: *Client, w: *Window, op: i64) {
+    let s = c.server
+    let area = bounds(w)
+    for i in 0..MAX_OUTPUTS {
+        let h = &s.outputs[i]
+        if h.id == 0 { continue }
+        let bit = 1 << i
+        let visible = op == 0 && overlaps(h.bounds, area)
+        if visible == ((w.entered & bit) != 0) { continue }
+        w.entered = w.entered ^ bit
+        if c.outputs == 0 { continue }
+        for j in 2..OBJECTS {
+            let obj = c.objects + j
+            if obj.kind == OUTPUT && obj.generation == h.id {
+                event(c, w.surface, if visible { 0 } else { 1 }, [j])
+            }
+        }
+    }
+}
+
+fn update_outputs(s: *Server) {
+    for i in 0..MAX_WINDOWS {
+        let w = s.windows + i
+        if w.client != null { notify_outputs(w.client, w, 0) }
+    }
+}
+
+fn update_branch(w: *Window) {
+    notify_outputs(w.client, w, 0)
+    let s = w.client.server
+    for i in 0..MAX_WINDOWS {
+        let child = s.windows + i
+        if child.parent_id == w.id { update_branch(child) }
+    }
+}
+
+fn target_output(w: *Window) -> i64 {
+    if w.fullscreen { w.fullscreen_output } else { w.maximized_output }
+}
+
+fn resize_to_output(w: *Window) -> bool {
+    if !w.configured || target_output(w) == 0 { return true }
+    if w.count == 32 { w.pending_size = true; return true }
+    let h = output(w.client.server, target_output(w))
+    h != null && configure(w, h.bounds.width, h.bounds.height)
+}

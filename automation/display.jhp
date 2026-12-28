@@ -4,7 +4,7 @@
 import libjihoop.linux as os
 import libjihoop.socket as sockets
 import std.arena as mem
-import std.env
+import "../launch.jhp" as client_launch
 import std.process
 import std.result { Result, Ok, Err }
 import std.string { to_c, append }
@@ -30,6 +30,7 @@ pub struct Window { display: *Display, app: *App, id: i64 }
 pub struct Info {
     width: i64, height: i64, x: i64, y: i64, frame: i64, pid: i64
     dma: bool, focused: bool, fullscreen: bool, scale: i64, direct: bool, snapshot: bool
+    damage_pixels: i64, copied: i64, commits: i64
 }
 
 pub const TIMEOUT = 4000
@@ -235,13 +236,7 @@ pub fn session(ctx: *Context, width: i64, height: i64) -> *Display {
 // The supplied environment and the caller's command remain unchanged.
 pub fn environment(d: *Display, entries: **u8) -> **u8 {
     if d.closed { return null }
-    var vars = entries
-    for key in ["DISPLAY", "XAUTHORITY", "WAYLAND_SOCKET", "SESSION_MANAGER", "XDG_SESSION_ID",
-        "XMODIFIERS", "GTK_IM_MODULE", "QT_IM_MODULE", "IBUS_ADDRESS", "DBUS_SESSION_BUS_ADDRESS"] {
-        vars = env.with_value(d.ctx.mem, vars, to_c(d.ctx.mem, key), null)
-    }
-    vars = env.with_value(d.ctx.mem, vars, "XDG_RUNTIME_DIR", to_c(d.ctx.mem, d.dir))
-    env.with_value(d.ctx.mem, vars, "WAYLAND_DISPLAY", "display")
+    client_launch.environment(d.ctx.mem, entries, d.dir, "display")
 }
 
 fn client(d: *Display, cmd: *process.Command) -> *App {

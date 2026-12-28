@@ -1,0 +1,111 @@
+// Coordinates describe half-open rectangles. A damage region keeps
+// disjoint boxes so every pixel can be copied and alpha-composited once.
+pub struct Rect { x: i64, y: i64, width: i64, height: i64 }
+pub const MAX_RECTS = 16
+pub struct Region { count: i64, boxes: [MAX_RECTS]Rect }
+
+pub fn rect(x: i64, y: i64, width: i64, height: i64) -> Rect {
+    Rect { x: x, y: y, width: width, height: height }
+}
+
+fn high(a: i64, b: i64) -> i64 { if a > b { a } else { b } }
+fn low(a: i64, b: i64) -> i64 { if a < b { a } else { b } }
+
+pub fn intersect(a: Rect, b: Rect) -> Rect {
+    let left = high(a.x, b.x)
+    let top = high(a.y, b.y)
+    let right = low(a.x + a.width, b.x + b.width)
+    let bottom = low(a.y + a.height, b.y + b.height)
+    rect(left, top, high(right - left, 0), high(bottom - top, 0))
+}
+
+pub fn contains(r: Rect, x: i64, y: i64) -> bool {
+    x >= r.x && y >= r.y && x < r.x + r.width && y < r.y + r.height
+}
+
+pub fn accepts(r: *Region, x: i64, y: i64) -> bool {
+    if r == null || r.count < 0 || r.count > MAX_RECTS { return false }
+    for i in 0..r.count {
+        if contains(r.boxes[i], x, y) { return true }
+    }
+    false
+}
+
+fn cover(a: Rect, b: Rect) -> Rect {
+    let left = low(a.x, b.x)
+    let top = low(a.y, b.y)
+    rect(left, top, high(a.x + a.width, b.x + b.width) - left, high(a.y + a.height, b.y + b.height) - top)
+}
+
+fn push(r: *Region, box: Rect) -> bool {
+    if box.width <= 0 || box.height <= 0 { return true }
+    // Join touching strips when doing so preserves the exact region.
+    for i in 0..r.count {
+        let b = r.boxes[i]
+        if (b.x == box.x && b.width == box.width && (b.y + b.height == box.y || box.y + box.height == b.y)) ||
+           (b.y == box.y && b.height == box.height && (b.x + b.width == box.x || box.x + box.width == b.x)) {
+            r.boxes[i] = cover(b, box)
+            return true
+        }
+    }
+    if r.count == MAX_RECTS { return false }
+    r.boxes[r.count] = box
+    r.count += 1
+    true
+}
+
+fn cut(r: *Region, box: Rect, removed: Rect) -> bool {
+    let b = intersect(box, removed)
+    if b.width == 0 || b.height == 0 { return push(r, box) }
+    let right = b.x + b.width
+    let bottom = b.y + b.height
+    push(r, rect(box.x, box.y, box.width, b.y - box.y)) &&
+    push(r, rect(box.x, bottom, box.width, box.y + box.height - bottom)) &&
+    push(r, rect(box.x, b.y, b.x - box.x, b.height)) &&
+    push(r, rect(right, b.y, box.x + box.width - right, b.height))
+}
+
+// Leave the previous region unchanged if the result would be too large.
+// During occlusion culling this simply repaints some covered pixels.
+pub fn subtract(r: *Region, box: Rect) -> bool {
+    if r == null || r.count < 0 || r.count > MAX_RECTS { return false }
+    var out = zeroed(Region)
+    for i in 0..r.count {
+        if !cut(&out, r.boxes[i], box) { return false }
+    }
+    *r = out
+    true
+}
+
+// Useful for input and opaque regions, which cannot be overestimated.
+pub fn include_rect(r: *Region, box: Rect) -> bool {
+    if r == null || r.count < 0 || r.count > MAX_RECTS { return false }
+    if box.width <= 0 || box.height <= 0 { return true }
+    var parts = zeroed(Region)
+    push(&parts, box)
+    for i in 0..r.count {
+        if !subtract(&parts, r.boxes[i]) { return false }
+        if parts.count == 0 { return true }
+    }
+    var out = *r
+    for i in 0..parts.count {
+        if !push(&out, parts.boxes[i]) { return false }
+    }
+    *r = out
+    true
+}
+
+pub fn add_damage(r: *Region, box: Rect) {
+    if r == null || r.count < 0 || r.count > MAX_RECTS || include_rect(r, box) { return }
+    var all = box
+    for i in 0..r.count { all = cover(all, r.boxes[i]) }
+    r.count = 1
+    r.boxes[0] = all
+}
+
+pub fn damage_pixels(r: *Region) -> i64 {
+    if r == null || r.count < 0 || r.count > MAX_RECTS { return 0 }
+    var n = 0
+    for i in 0..r.count { n += r.boxes[i].width * r.boxes[i].height }
+    n
+}

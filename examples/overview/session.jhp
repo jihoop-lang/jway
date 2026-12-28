@@ -1,0 +1,199 @@
+fn changed(a: *App, action: tl.Action) {
+    a.full = true
+    a.action = action
+}
+
+fn animate(a: *App, action: tl.Action) {
+    changed(a, action)
+    if a.previous.width == 0 { return }
+    a.from = a.shown
+    ui.start(&a.tween, 0, 1000, time.millis(), 220, ui.EaseOut)
+    a.moving = true
+}
+
+fn resized(a: *App) {
+    let r = desk.viewport(a.win.width, a.win.height)
+    if a.model.width != r.width || a.model.height != r.height {
+        desk.size(&a.model, r.width, r.height)
+        way.resize_output(&a.server, r.width, r.height)
+        a.moving = false
+        a.gesture = zeroed(Gesture)
+    }
+    changed(a, tl.Resize)
+}
+
+fn current(a: *App) -> *desk.Desk { &a.model.spaces[a.model.current] }
+
+fn refilter(a: *App) {
+    finder.update(a.temp, &a.results, &a.server, ui.value(a.search))
+}
+
+fn keyboard(a: *App) {
+    let s = &a.server
+    let id = current(a).active
+    if !a.seat.focused || a.overview || a.history.frozen || id == 0 { way.clear_keyboard(s); return }
+    if s.popup_grab != 0 { return }
+    let w = way.window(s, id)
+    if way.mapped(w) && s.focused != w {
+        way.raise(w)
+        way.keyboard_focus(w)
+    }
+}
+
+// Coalesce changes while an older configure is outstanding. Keep painting
+// and hit-testing the last committed buffer at the proposed destination.
+fn configure(a: *App) {
+    let m = &a.model
+    var pending = 0
+    for i in 1..desk.SLOTS {
+        let n = &m.nodes[i]
+        if n.id == 0 { continue }
+        let w = way.window(&a.server, n.id)
+        if !way.mapped(w) { continue }
+        let r = desk.area(m, n)
+        let width = limit(r.width, max(w.min_w, 1), if w.max_w > 0 { w.max_w } else { 8192 })
+        let height = limit(r.height, max(w.min_h, 1), if w.max_h > 0 { w.max_h } else { 8192 })
+        let old = &a.targets[i]
+        let active = a.server.focused == w
+        if w.fullscreen && m.spaces[n.desk].zoom != w.id {
+            way.fullscreen(w, false)
+            old.id = 0
+        }
+        if w.maximized && m.spaces[n.desk].zoom != w.id {
+            way.maximize(w, false)
+            old.id = 0
+        }
+        // An activation-only configure can be acknowledged without a new
+        // buffer. Wait for the ack, never for pixels that may not arrive.
+        if !w.fullscreen && (old.id != w.id || old.width != width || old.height != height) &&
+           w.requested_serial == w.acked_serial {
+            let initial = old.id != w.id && w.width == width && w.height == height &&
+                          (w.requested_width == 0 || w.requested_width == width) &&
+                          (w.requested_height == 0 || w.requested_height == height)
+            if initial || way.resize(w, width, height) {
+                old.id = w.id
+                old.width = width
+                old.height = height
+                if w.requested_serial != w.committed_serial { old.active = active }
+            }
+        }
+        if old.active != active && w.requested_serial == w.acked_serial && way.respond(w) {
+            old.active = active
+        }
+        let changed_size = w.requested_width > 0 && w.requested_height > 0 &&
+                           (w.requested_width != w.width || w.requested_height != w.height)
+        if w.requested_serial != w.acked_serial ||
+           (changed_size && w.requested_serial != w.committed_serial) { pending += 1 }
+    }
+    if pending != a.pending && a.inspector { a.full = true }
+    a.pending = pending
+}
+
+fn zoom(a: *App, id: i64, on: bool, fullscreen: bool) {
+    let m = &a.model
+    let i = desk.index(m, id)
+    let w = way.window(&a.server, id)
+    if w == null { return }
+    let before = w.requested_serial
+    let ok = if fullscreen { way.fullscreen(w, on) } else { way.maximize(w, on) }
+    if before == w.requested_serial { way.respond(w) }
+    if !ok || i == 0 { return }
+    let d = &m.spaces[m.nodes[i].desk]
+    a.targets[i].id = 0
+    if w.fullscreen || w.maximized { desk.focus(m, id); d.zoom = id }
+    else if d.zoom == id { d.zoom = 0 }
+    animate(a, tl.Zoom)
+}
+
+fn present_id(ids: []i64, id: i64) -> bool {
+    for key in ids { if key == id { return true } }
+    false
+}
+
+// Reconcile stable IDs, including after an event queue overflow. A server
+// slot may already hold a different client when the queue is drained.
+fn reconcile(a: *App) -> bool {
+    var ids = zeroed([way.MAX_WINDOWS]i64)
+    let count = way.toplevels(&a.server, ids[..])
+    let m = &a.model
+    var modified = false
+    for i in 1..desk.SLOTS {
+        let id = m.nodes[i].id
+        if id == 0 || present_id(ids[..count], id) { continue }
+        if a.gesture.id == id || a.gesture.dest.anchor == id { cancel(a) }
+        desk.remove(m, id)
+        a.targets[i].id = 0
+        modified = true
+    }
+    for id in ids[..count] {
+        if desk.index(m, id) != 0 { continue }
+        let w = way.window(&a.server, id)
+        var dest = m.current
+        if a.session.options.demo {
+            let clients = a.session.children[..]
+            if w.pid == clients[2].pid { dest = 1 }
+            else if w.pid == clients[0].pid || w.pid == clients[1].pid { dest = 0 }
+        }
+        let old = m.spaces[dest].active
+        if desk.add(m, dest, id, w.width, w.height) {
+            if a.overview && old != 0 { m.spaces[dest].active = old }
+            if w.fullscreen || w.maximized { m.spaces[dest].zoom = id }
+            modified = true
+        }
+    }
+    // Demo startup order is scheduler-dependent. Establish the intended
+    // opening composition once, before any user begins arranging windows.
+    if modified && a.session.options.demo && !a.arranged && m.count >= 3 {
+        a.arranged = true
+        let clock = way.find(&a.server, null, a.session.children[0].pid)
+        let palette = way.find(&a.server, null, a.session.children[1].pid)
+        if clock != null && palette != null && a.gesture.kind == None {
+            var dest = desk.to_desk(0)
+            dest.anchor = palette.id
+            dest.side = desk.West
+            if desk.move(m, clock.id, dest) {
+                way.raise(clock)
+                a.results.selected = clock.id
+            }
+        }
+    }
+    if modified { animate(a, tl.Draw) }
+    modified
+}
+
+fn sync(a: *App, revised: bool) {
+    let s = &a.server
+    var metadata = false
+    var rescan = revised
+    if revised { a.repaint = true }
+    while true {
+        match way.next_event(s) {
+            way.NoEvent => { break }
+            way.Committed(_, _, _) => { a.repaint = true }
+            way.Rescan => { rescan = true; metadata = true; a.repaint = true }
+            way.Metadata(_) => { metadata = true }
+            way.MoveRequested(id, serial) => {
+                if way.can_grab(way.window(s, id), serial) { client_grab(a, id, 0) }
+            }
+            way.ResizeRequested(id, serial, edge) => {
+                if way.can_grab(way.window(s, id), serial) { client_grab(a, id, edge) }
+            }
+            way.FullscreenRequested(id, on) => { zoom(a, id, on, true) }
+            way.MaximizeRequested(id, on) => { zoom(a, id, on, false) }
+            _ => {}
+        }
+    }
+    if rescan && reconcile(a) { metadata = true }
+    if metadata {
+        a.full = true
+        if a.overview { refilter(a) }
+    }
+    if a.closing && !a.overview && current(a).active == 0 && a.model.count > 0 {
+        for i in 0..desk.DESKS {
+            if a.model.spaces[i].active != 0 { switch_to(a, i, 0); break }
+        }
+    }
+    if a.seat.buttons != 0 && !way.mapped(way.window(s, a.seat.grab.id)) { release_grab(a) }
+    keyboard(a)
+    configure(a)
+}

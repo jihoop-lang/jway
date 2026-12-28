@@ -1,0 +1,343 @@
+// This is desktop policy. The server keeps the real client sizes while
+// we preview a different arrangement in a copy of this small split tree.
+import gui as g
+import jway as way
+
+pub const DESKS = 3
+pub const SLOTS = 64
+pub const GAP = 10
+
+// Zero names the empty child. A live branch always has two nonempty
+// children. Only a leaf has an id, which survives reordering and resizing.
+pub struct Node {
+    id: i64, parent: i64, first: i64, last: i64, rows: bool, desk: i64
+    tile: g.Rect, loose: g.Rect, order: i64
+}
+pub struct Desk { root: i64, active: i64, floating: bool, zoom: i64 }
+pub struct Model {
+    width: i64, height: i64, current: i64, order: i64, count: i64
+    spaces: [DESKS]Desk, nodes: [SLOTS]Node
+}
+
+pub fn min(a: i64, b: i64) -> i64 { if a < b { a } else { b } }
+pub fn max(a: i64, b: i64) -> i64 { if a > b { a } else { b } }
+pub fn limit(x: i64, lo: i64, hi: i64) -> i64 { max(lo, min(hi, x)) }
+
+pub fn index(m: *Model, id: i64) -> i64 {
+    if id > 0 {
+        for i in 1..SLOTS { if m.nodes[i].id == id { return i } }
+    }
+    0
+}
+
+fn unused(m: *Model) -> i64 {
+    for i in 1..SLOTS {
+        if m.nodes[i].id == 0 && m.nodes[i].first == 0 { return i }
+    }
+    0
+}
+
+pub fn members(m: *Model, desk: i64) -> i64 {
+    var n = 0
+    for i in 1..SLOTS {
+        if m.nodes[i].id != 0 && m.nodes[i].desk == desk { n += 1 }
+    }
+    n
+}
+
+fn fit(m: *Model, r: g.Rect) -> g.Rect {
+    let w = limit(r.width, 1, m.width)
+    let h = limit(r.height, 1, m.height)
+    g.rect(limit(r.x, 0, m.width - w), limit(r.y, 0, m.height - h), w, h)
+}
+
+fn divide(m: *Model, slot: i64, box: g.Rect) {
+    if slot == 0 { return }
+    let n = &m.nodes[slot]
+    n.tile = box
+    if n.id != 0 {
+        n.loose = fit(m, n.loose)
+        return
+    }
+    let size = if n.rows { box.height } else { box.width }
+    let gap = min(GAP, size / 5)
+    let a = max(1, (size - gap) / 2)
+    let b = max(1, size - gap - a)
+    var first = box
+    var last = box
+    if n.rows {
+        first.height = a
+        last.y += size - b
+        last.height = b
+    } else {
+        first.width = a
+        last.x += size - b
+        last.width = b
+    }
+    divide(m, n.first, first)
+    divide(m, n.last, last)
+}
+
+pub fn size(m: *Model, width: i64, height: i64) {
+    m.width = max(width, 1)
+    m.height = max(height, 1)
+    for desk in 0..DESKS {
+        divide(m, m.spaces[desk].root, g.rect(0, 0, m.width, m.height))
+    }
+}
+
+pub fn area(m: *Model, n: *Node) -> g.Rect {
+    let d = &m.spaces[n.desk]
+    if d.zoom == n.id { return g.rect(0, 0, m.width, m.height) }
+    if d.floating { n.loose } else { n.tile }
+}
+
+pub fn focus(m: *Model, id: i64) {
+    let slot = index(m, id)
+    if slot == 0 { return }
+    let n = &m.nodes[slot]
+    let desk = &m.spaces[n.desk]
+    desk.active = id
+    if desk.zoom != id { desk.zoom = 0 }
+    m.order += 1
+    n.order = m.order
+}
+
+fn replace(m: *Model, slot: i64, child: i64) {
+    let old = &m.nodes[slot]
+    let parent = old.parent
+    if parent == 0 { m.spaces[old.desk].root = child }
+    else if m.nodes[parent].first == slot { m.nodes[parent].first = child }
+    else { m.nodes[parent].last = child }
+    m.nodes[child].parent = parent
+}
+
+// Remove the leaf from the tree, promoting its sibling in place. The
+// caller may then insert that leaf elsewhere or release its slot.
+fn detach(m: *Model, slot: i64) {
+    let n = &m.nodes[slot]
+    let desk = &m.spaces[n.desk]
+    let parent = n.parent
+    if parent == 0 { desk.root = 0 }
+    else {
+        let p = &m.nodes[parent]
+        replace(m, parent, if p.first == slot { p.last } else { p.first })
+        *p = zeroed(Node)
+    }
+    n.parent = 0
+    if desk.zoom == n.id { desk.zoom = 0 }
+    if desk.active == n.id {
+        var rank = 0
+        desk.active = 0
+        for i in 1..SLOTS {
+            let peer = &m.nodes[i]
+            if i != slot && peer.desk == n.desk && peer.order > rank {
+                desk.active = peer.id
+                rank = peer.order
+            }
+        }
+    }
+}
+
+pub fn remove(m: *Model, id: i64) {
+    let slot = index(m, id)
+    if slot == 0 { return }
+    detach(m, slot)
+    m.nodes[slot] = zeroed(Node)
+    m.count -= 1
+    size(m, m.width, m.height)
+}
+
+pub type Side = Auto | West | East | North | South
+pub struct Drop { desk: i64, anchor: i64, side: Side, x: i64, y: i64 }
+
+fn largest(m: *Model, desk: i64, except: i64) -> i64 {
+    var best = 0
+    var pixels = 0
+    for i in 1..SLOTS {
+        let n = &m.nodes[i]
+        let area = n.tile.width * n.tile.height
+        if i != except && n.desk == desk && n.id != 0 && area >= pixels {
+            best = i
+            pixels = area
+        }
+    }
+    best
+}
+
+fn place(m: *Model, slot: i64, dest: Drop) {
+    let n = &m.nodes[slot]
+    n.desk = dest.desk
+    let desk = &m.spaces[n.desk]
+    if desk.root == 0 { desk.root = slot }
+    else {
+        let target = if dest.anchor == 0 { largest(m, n.desk, slot) } else { index(m, dest.anchor) }
+        let split = unused(m)
+        let branch = &m.nodes[split]
+        let peer = &m.nodes[target]
+        let before = dest.side == West || dest.side == North
+        replace(m, target, split)
+        branch.first = if before { slot } else { target }
+        branch.last = if before { target } else { slot }
+        branch.rows = dest.side == North || dest.side == South ||
+                      (dest.side == Auto && peer.tile.width < peer.tile.height)
+        branch.desk = n.desk
+        n.parent = split
+        peer.parent = split
+    }
+    if desk.floating && dest.x >= 0 {
+        n.loose.x = dest.x - n.loose.width / 2
+        n.loose.y = dest.y - n.loose.height / 2
+    }
+    focus(m, n.id)
+    size(m, m.width, m.height)
+}
+
+pub fn to_desk(desk: i64) -> Drop { Drop { desk, anchor: 0, side: Auto, x: -1, y: -1 } }
+
+pub fn add(m: *Model, desk: i64, id: i64, width: i64, height: i64) -> bool {
+    if desk < 0 || desk >= DESKS || m.count >= min(way.MAX_WINDOWS, SLOTS / 2) ||
+       id <= 0 || index(m, id) != 0 { return false }
+    let slot = unused(m)
+    let n = &m.nodes[slot]
+    let step = members(m, desk) % 5
+    n.id = id
+    let w = min(width, m.width * 3 / 4)
+    let h = min(height, m.height * 3 / 4)
+    n.loose = g.rect((m.width - w) * (step + 1) / 6, (m.height - h) * (step + 1) / 6, w, h)
+    m.count += 1
+    place(m, slot, to_desk(desk))
+    true
+}
+
+pub fn move(m: *Model, id: i64, dest: Drop) -> bool {
+    let slot = index(m, id)
+    if slot == 0 || dest.desk < 0 || dest.desk >= DESKS || dest.anchor == id { return false }
+    if dest.anchor != 0 {
+        let peer = index(m, dest.anchor)
+        if peer == 0 || m.nodes[peer].desk != dest.desk { return false }
+    }
+    detach(m, slot)
+    place(m, slot, dest)
+    true
+}
+
+pub fn drag(m: *Model, id: i64, x: i64, y: i64) {
+    let slot = index(m, id)
+    if slot == 0 { return }
+    let n = &m.nodes[slot]
+    n.loose = fit(m, g.rect(x, y, n.loose.width, n.loose.height))
+}
+
+// Project each workspace into one rectangle. Previews and normal mode
+// share the same full-size layout, including the inactive workspaces.
+pub struct Cards { bounds: [DESKS]g.Rect }
+
+pub fn viewport(width: i64, height: i64) -> g.Rect {
+    g.rect(14, 56, max(1, width - 28), max(1, height - 70))
+}
+
+pub fn cards(width: i64, height: i64, current: i64, overview: bool) -> Cards {
+    var result = zeroed(Cards)
+    let stage = viewport(width, height)
+    if !overview {
+        for i in 0..DESKS {
+            var r = stage
+            r.x += (i - current) * (width + 24)
+            result.bounds[i] = r
+        }
+        return result
+    }
+    let pad = if width >= 920 { 36 } else { 22 }
+    // Let the large preview span exactly two smaller previews and the
+    // vertical gutter. Solve their widths from the source aspect ratio so
+    // a circular dial remains circular at any output size.
+    let roomy = height >= 540 && width >= 730
+    let gap = if roomy { 88 } else { 36 }
+    let h = max(1, height - (if roomy { 210 } else { 142 }))
+    let w = max(1, width - 3 * pad)
+    let side = max(1, (w - gap * stage.width / stage.height) / 3)
+    let little = max(1, min(side * stage.height / stage.width, (h - gap) / 2))
+    let tall = little * 2 + gap
+    let small = max(1, little * stage.width / stage.height)
+    let large = max(1, tall * stage.width / stage.height)
+    let left = (width - large - pad - small) / 2
+    let top = (height - tall)/2 - (if roomy { 12 } else { 0 })
+    result.bounds[current] = g.rect(left, top, large, tall)
+    var y = top
+    for i in 0..DESKS {
+        if i != current {
+            result.bounds[i] = g.rect(left + pad + large, y, small, little)
+            y += gap + little
+        }
+    }
+    result
+}
+
+fn collect(m: *Model, slot: i64, out: [var]i64) -> i64 {
+    if slot == 0 || out.len == 0 { return 0 }
+    let n = &m.nodes[slot]
+    if n.id > 0 { out[0] = n.id; return 1 }
+    let first = collect(m, n.first, out)
+    first + collect(m, n.last, out[first..])
+}
+
+pub fn ordered(m: *Model, desk: i64, out: [var]i64) -> i64 {
+    if desk < 0 || desk >= DESKS { return 0 }
+    collect(m, m.spaces[desk].root, out)
+}
+
+pub fn project(box: g.Rect, width: i64, height: i64, canvas: g.Rect) -> g.Rect {
+    let x = box.x * canvas.width / width
+    let y = box.y * canvas.height / height
+    let right = (box.x + box.width) * canvas.width / width
+    let bottom = (box.y + box.height) * canvas.height / height
+    g.rect(canvas.x + x, canvas.y + y, max(1, right - x), max(1, bottom - y))
+}
+
+// Until a client commits at the new size, center the original pixels in
+// their new slot. Ignore a single pixel of rounding in a scaled preview.
+pub fn contain(width: i64, height: i64, dst: g.Rect) -> g.Rect {
+    let x = max(1, min(dst.width, dst.height*width/height))
+    let y = max(1, min(dst.height, dst.width*height/width))
+    if dst.width-x <= 1 && dst.height-y <= 1 { return dst }
+    g.rect(dst.x+(dst.width-x)/2, dst.y+(dst.height-y)/2, x, y)
+}
+
+pub fn desk_at(cards: *Cards, x: i64, y: i64) -> i64 {
+    for i in 0..DESKS { if g.contains(cards.bounds[i], x, y) { return i } }
+    -1
+}
+
+// Use the original tree, even when the previous frame displayed a preview.
+// Otherwise a newly created gap could invalidate its own drop on every tick.
+pub fn destination(m: *Model, cards: *Cards, dragging: i64, x: i64, y: i64) -> Drop {
+    let desk = desk_at(cards, x, y)
+    var dest = to_desk(desk)
+    if desk < 0 { return dest }
+    let r = cards.bounds[desk]
+    dest.x = (x - r.x) * m.width / r.width
+    dest.y = (y - r.y) * m.height / r.height
+    if m.spaces[desk].floating { return dest }
+    for i in 1..SLOTS {
+        let n = &m.nodes[i]
+        if n.desk != desk || n.id == 0 { continue }
+        let b = project(n.tile, m.width, m.height, r)
+        if !g.contains(b, x, y) { continue }
+        dest.anchor = n.id
+        if n.id == dragging { dest.desk = -1; return dest }
+        let dx = 2*(x - b.x) - b.width
+        let dy = 2*(y - b.y) - b.height
+        if max(dx, -dx) * b.height >= max(dy, -dy) * b.width {
+            dest.side = if dx < 0 { West } else { East }
+        } else { dest.side = if dy < 0 { North } else { South } }
+        return dest
+    }
+    dest
+}
+
+// One sampled gui tween drives both workspace and client positions.
+pub fn interpolate(a: g.Rect, b: g.Rect, q: i64) -> g.Rect {
+    g.rect(a.x + (b.x - a.x) * q / 1000, a.y + (b.y - a.y) * q / 1000,
+           a.width + (b.width - a.width) * q / 1000, a.height + (b.height - a.height) * q / 1000)
+}

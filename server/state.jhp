@@ -1,0 +1,131 @@
+// wl_surface requests accumulate independently of the displayed snapshot.
+// A synchronized subsurface owns one additional committed state until the
+// parent applies it. The next batch of wire requests stays separate.
+struct SurfaceState {
+    scale: i64, attached: bool, attachment: *Buffer
+    surface_damage: Region, buffer_damage: Region, damage_declared: bool
+    input: Region, opaque: Region, geometry: Rect
+    min_w: i64, min_h: i64, max_w: i64, max_h: i64
+}
+
+fn metadata(w: *Window) {
+    if mapped(w) { w.client.server.revision += 1 }
+    emit(w.client.server, Metadata(w.id))
+}
+
+fn apply_constraints(w: *Window, st: *SurfaceState) -> bool {
+    if (st.max_w != 0 && st.min_w > st.max_w) || (st.max_h != 0 && st.min_h > st.max_h) { return false }
+    if w.min_w != st.min_w || w.min_h != st.min_h || w.max_w != st.max_w || w.max_h != st.max_h {
+        w.min_w = st.min_w
+        w.min_h = st.min_h
+        w.max_w = st.max_w
+        w.max_h = st.max_h
+        metadata(w)
+    }
+    true
+}
+
+// Transient toplevels keep their own view, geometry and stacking policy.
+// The relationship is independent of the popup and subsurface tree.
+fn transient_parent(w: *Window, id: i64) -> bool {
+    let c = w.client
+    var parent_id = 0
+    if id != 0 {
+        if !is_object(c, id, TOP) { return false }
+        let parent = lookup(c, id).window
+        var ancestor = parent
+        while ancestor != null {
+            if ancestor == w { return false }
+            ancestor = window(c.server, ancestor.transient_for)
+        }
+        if mapped(parent) { parent_id = parent.id }
+    }
+    if w.transient_for != parent_id { w.transient_for = parent_id; metadata(w) }
+    true
+}
+
+fn reparent_transients(w: *Window) {
+    let s = w.client.server
+    for i in 0..MAX_WINDOWS {
+        let other = s.windows + i
+        if other.transient_for == w.id {
+            other.transient_for = w.transient_for
+            metadata(other)
+        }
+    }
+    w.transient_for = 0
+}
+
+// Reset the per-commit requests, preserving double-buffered properties.
+fn reset_requests(st: *SurfaceState) {
+    st.attached = false
+    st.attachment = null
+    st.damage_declared = false
+    st.buffer_damage.count = 0
+    st.surface_damage.count = 0
+}
+
+fn release_state(w: *Window, st: *SurfaceState) {
+    if st.attachment != null {
+        st.attachment.pending -= 1
+        recycle(w.client, st.attachment)
+        st.attachment = null
+    }
+    st.attached = false
+}
+
+// Complex wire objects share bounded storage across object-ID reuse.
+struct Extra { region: Region, positioner: Positioner, next: *Extra }
+
+fn extra_object(c: *Client, id: i64, kind: i64) -> *Object {
+    let obj = create(c, id, kind, 1)
+    if obj == null { return null }
+    var slot = c.free_extra
+    if slot == null { slot = mem.alloc_one(Extra, c.arena) }
+    else { c.free_extra = slot.next; *slot = zeroed(Extra) }
+    obj.extra = slot
+    obj
+}
+
+fn region_request(c: *Client, obj: *Object, r: *Request) -> bool {
+    if r.op == 0 && r.n == 0 { return retire(c, r.id) }
+    if r.n != 4 || signed(r, 2) <= 0 || signed(r, 3) <= 0 { return false }
+    let box = rect(signed(r, 0), signed(r, 1), signed(r, 2), signed(r, 3))
+    // Positions outside every possible surface cannot affect input or opacity.
+    let area = intersect(box, rect(0, 0, LIMIT, LIMIT))
+    if r.op == 1 { return include_rect(&obj.extra.region, area) }
+    if r.op == 2 { return subtract(&obj.extra.region, area) }
+    false
+}
+
+fn set_region(c: *Client, st: *SurfaceState, id: i64, input: bool) -> bool {
+    var region = zeroed(Region)
+    if id != 0 {
+        if !is_object(c, id, REGION) { return false }
+        region = lookup(c, id).extra.region
+    } else if input { include_rect(&region, rect(0, 0, LIMIT, LIMIT)) }
+    if input { st.input = region }
+    else { st.opaque = region }
+    true
+}
+
+fn covers(region: *Region, width: i64, height: i64) -> bool {
+    if width == 0 || height == 0 { return false }
+    let area = rect(0, 0, width, height)
+    var covered = 0
+    for i in 0..region.count {
+        let box = intersect(region.boxes[i], area)
+        covered += box.width * box.height
+    }
+    covered == width * height
+}
+
+fn same_region(a: *Region, b: *Region) -> bool {
+    if a.count != b.count { return false }
+    for i in 0..a.count {
+        let x = a.boxes[i]
+        let y = b.boxes[i]
+        if x.x != y.x || x.y != y.y || x.width != y.width || x.height != y.height { return false }
+    }
+    true
+}

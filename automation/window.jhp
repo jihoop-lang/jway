@@ -1,4 +1,5 @@
 import "display.jhp" { App, Display, Info, Window, TIMEOUT, abort_display, call, poll, request, required }
+import "stats.jhp" { FrameStats }
 import libjihoop.linux as os
 import std.arena as mem
 import std.result { Result, Ok, Err }
@@ -46,7 +47,27 @@ pub fn inspect(w: *Window, frame: i64, width: i64, height: i64, timeout: i64) ->
         width: f[0], height: f[1], x: f[2], y: f[3], frame: f[4], pid: f[5],
         dma: f[6] != 0, focused: f[7] != 0, fullscreen: f[8] != 0, scale: f[9],
         direct: packet.len >= 88 && f[10] != 0, snapshot: packet.len < 96 || f[11] != 0,
+        damage_pixels: if packet.len >= 104 { f[12] } else { -1 },
+        copied: if packet.len >= 112 { f[13] } else { -1 },
+        commits: if packet.len >= 120 { f[14] } else { -1 },
     }
+}
+
+// Start with advance(d, 0) before launching clients. Each subsequent
+// call presents one revision at the supplied elapsed millisecond count.
+// Connection and process deadlines continue to use the monotonic OS clock.
+pub fn try_advance(d: *Display, now_ms: i64) -> Result(str, str) {
+    request(d, "advance", 0, now_ms, 0, 0, "", TIMEOUT, d.ctx.mem)
+}
+
+pub fn advance(d: *Display, now_ms: i64) { required(d, try_advance(d, now_ms)); }
+
+// Compose the latest revision if necessary. A repeated query does no work
+// and returns the same counters as the matching output() readback.
+pub fn frame_stats(d: *Display) -> FrameStats {
+    let bytes = call(d, "frame-stats", 0, 0, 0, "")
+    if bytes.len != size_of(FrameStats) { abort_display(d, "invalid frame counters") }
+    *(clone(u8, d.ctx.mem, bytes).data as *FrameStats)
 }
 
 pub fn info(w: *Window) -> Info { inspect(w, 0, 0, 0, TIMEOUT) }
@@ -97,6 +118,14 @@ pub fn wait_pixels_after(w: *Window, frame: i64, timeout: i64, comptime matches:
 pub fn wait_pixels(w: *Window, comptime matches: fn(str) -> bool) -> str {
     wait_pixels_after(w, 0, TIMEOUT, matches)
 }
+
+// Compare this exact revision to a full CPU reference without copying
+// either frame over the control socket. Direct planes are read on demand.
+pub fn try_compare(d: *Display) -> Result(str, str) {
+    request(d, "compare", 0, 0, 0, 0, "", TIMEOUT, d.ctx.mem)
+}
+
+pub fn compare(d: *Display) { required(d, try_compare(d)); }
 
 pub fn screenshot(d: *Display, path: str) {
     let frame = output(d)

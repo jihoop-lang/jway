@@ -24,12 +24,16 @@ pub fn test_held() {
 pub fn test_names() {
     expect_equal(keys.code("Return"), 28)
     expect_equal(keys.code("Ctrl"), 29)
+    expect_equal(keys.code("F1"), 59)
+    expect_equal(keys.code("F10"), 68)
+    expect_equal(keys.code("F11"), 87)
+    expect_equal(keys.code("F12"), 88)
     expect_equal(keys.code("Left"), 105)
     expect_equal(keys.code("Space"), keys.physical(" ", false))
     expect_equal(keys.code("/"), 53)
     expect_equal(keys.physical("?", true), keys.code("/"))
     expect_equal(keys.physical("A", true), keys.code("a"))
-    for name in ["", "Alt+j", "?", "한", "Nonexistent"] { expect_equal(keys.code(name), 0) }
+    for name in ["", "Alt+j", "?", "F0", "F13", "한", "Nonexistent"] { expect_equal(keys.code(name), 0) }
 }
 
 fn setup(f: *Fixture) -> bool {

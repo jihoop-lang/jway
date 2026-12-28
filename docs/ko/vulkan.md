@@ -8,7 +8,7 @@ jway는 클라이언트 소켓, 창 상태, 커밋한 픽셀을 관리합니다.
 ## 릴리스에서 받아 실행하기
 
 실행 환경에는 Linux, glibc 2.34 이상, `libvulkan.so.1`, Vulkan 1.1 드라이버가
-필요합니다. [v0.4.0](https://github.com/jihoop-lang/jway/releases/tag/v0.4.0)에서
+필요합니다. [v1.0.0](https://github.com/jihoop-lang/jway/releases/tag/v1.0.0)에서
 CPU에 맞는 `jway-vulkan` 압축 파일(`x86_64` 또는 `aarch64`)과
 짝이 맞는 `.sha256` 파일을 받으세요. 빈 디렉터리에 두 파일만 놓고 다음 명령을 실행하세요.
 
@@ -21,12 +21,13 @@ export JWAY_VULKAN="$PWD/bin/jway-vulkan"
 
 ## 소스에서 빌드하기
 
-Jihoop 0.20.1 이상으로 작업 공간 루트에서 빌드하세요. 컴포지터는 jway에 포함된
-[canvas](../../canvas/mod.jhp)를 사용하므로 gui 저장소가 필요 없습니다.
+Jihoop 0.21.0 이상으로 작업 공간 루트에서 빌드하세요. 컴포지터는 별도 패키지인
+[canvas 0.1.0](https://github.com/jihoop-lang/canvas/tree/v0.1.0)을 사용하므로 gui 저장소가 필요 없습니다.
 
 ```sh
 export PATH="$PWD/jihoop/out:$PATH"
-jihoop -C jway build vulkan
+jihoop -C jway/examples/vulkan fetch --locked
+jihoop -C jway build vulkan --offline
 export JWAY_VULKAN="$PWD/jway/out/jway-vulkan"
 "$JWAY_VULKAN" --device
 ```
@@ -123,13 +124,14 @@ DMA-BUF 창과 공유 메모리 창을 함께 표시할 수 있습니다.
 
 ## 직접 컴포지터 작성하기
 
-jway만 쓰려면 Vulkan 예제처럼 `import jway.canvas as ui`로 불러오세요. import를 유지하면서 canvas와 gui를 바꾸려면 별칭을 따로 쓰세요.
+canvas를 직접 의존성으로 추가하세요. 기존 `import jway.canvas as ui`는
+`import canvas as ui`로 바꿉니다. 헤드리스 서버는 canvas와 gui 없이도 동작합니다.
 
 jway와 나란히 만든 프로젝트의 `project.jhp`에 다음 의존성을
 추가하세요. 경로는 매니페스트가 있는 디렉터리를 기준으로 합니다.
 
 ```text
-pub fn dependencies() = [path("jway", "../jway"), path("canvas", "../jway/canvas")]
+pub fn dependencies() = [path("jway", "../jway"), path("canvas", "../canvas")]
 ```
 
 다음 예제는 화면 없이 한 프레임을 그립니다. 클라이언트를 받으려면
@@ -191,6 +193,22 @@ DMA-BUF를 포함한 모든 이미지는 캐시와 서버가 관리합니다. �
 `path("canvas", "../gui")`로 바꾸고 gui의 의존성을 받으세요. import와
 그리기 루프는 그대로 쓸 수 있습니다. 다른 렌더러를 쓰려면 빌려온
 [장면](server.md)을 순회하거나 `gpu.Canvas`에 맞는 모듈을 넘기세요.
+
+## 바뀐 픽셀만 업로드하기
+
+`module partial = gpu.Partial(ui)`를 선언하고 주소가 고정된 0으로 초기화한
+캐시에 `partial.enable(&cache)`를 한 번 호출합니다. `vk.frame(&s, &w, &cache, &frame)`으로
+[장면](scene.md) 전체를 그립니다. 마지막으로 표시한 장면과 비교해
+`scene.changes`로 변경 영역을 계산하세요. 프레임을 초기화한 뒤 이전 위치와
+새 위치, 덧그린 요소의 변경 범위를 `ui.damage`에 전달합니다. 부모 창에
+배율이 적용되면 필터링할 가장자리까지 범위를 넓힙니다. 크기가 0인 사각형은
+변경 없음, 호출 생략은 전체 갱신을 뜻합니다.
+
+다음 제출이 성공할 때까지 마지막으로 표시한 장면을 입력 처리에 씁니다.
+제출 뒤에 `ui.stats(&w)`를 읽으세요. `vulkan/damage`는 4×3 영역 두 개를
+SHM에서 Vulkan으로 전달해 업로드가 96바이트인지 확인합니다.
+`vulkan_dma/repair`는 DMA-BUF 두 개를 번갈아 쓰면서 타일을 옮기고
+세 번째 장치에서 모든 출력 픽셀을 검사합니다.
 
 ## 컴포지터 검증하기
 

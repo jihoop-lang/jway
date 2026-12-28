@@ -1,23 +1,51 @@
-# jway 0.4.0
+# jway 1.0.0
 
 [사용 설명서](https://jihoop-lang.github.io/jway/ko/) · [English](README.md) · [Jihoop API](mod.jhp) · [Automation API](automation.jhp) · [Apache-2.0](LICENSE)
 
-jway는 Wayland 컴포지터를 만드는 라이브러리입니다. `import jway`로 서버 API를 불러오고 창 관리 정책은 직접 정하세요. gui와 jterm 테스트에서 쓰는 `jway` 명령은 [헤드리스 예제](examples/headless.jhp)와 [드라이버](examples/driver.jhp)로 구현했습니다. [Canvas](canvas/mod.jhp)는 Vulkan 그리기와 Wayland 클라이언트 기능을 제공합니다.
+Jihoop으로 Wayland 컴포지터를 만듭니다. 창 배치와 포커스, 입력 정책은
+앱의 이벤트 루프에서 결정합니다. 같은 서버로 GPU 없이도 Linux 전용
+화면에서 앱을 실행하고 검사할 수 있습니다.
 
-Jihoop으로 작은 Wayland 컴포지터를 만들거나 Linux에서 데스크톱을 띄우지
-않고 전용 화면에 실제 Wayland 클라이언트를 실행할 수 있습니다. 기본 서버는
-x86-64와 AArch64용 정적 실행 파일입니다. Jihoop의 유닉스 소켓, 공유 메모리,
-파일 디스크립터 전달 기능을 사용합니다. C 컴파일러, libwayland, wlroots,
-GPU, 데스크톱 세션은 필요하지 않습니다.
+## 작업 공간 한눈에 보기
 
-선택 기능인 [Vulkan 컴포지터](docs/ko/vulkan.md)는 헤드리스, 다른 Wayland
-화면 안의 창, [DRM/KMS 모니터](docs/ko/kms.md)에서 실행할 수 있습니다. 그래픽은
-`import jway.canvas as ui`로 불러옵니다. 전체 gui로 데스크톱을 만들 때도 같은
-합성 코드를 쓸 수 있습니다.
+![작업 공간 세 곳에 열린 창을 실시간으로 보여 주는 화면](site/overview.png)
 
-## 실행해 보기
+Vulkan을 사용할 수 있는 Wayland 데스크톱에서 Git과 Jihoop 0.21.0 이상을
+준비하고 작업 공간 루트에서 다음 명령을 실행하세요.
 
-Git과 [Jihoop 0.20.1 이상](https://jihoop-lang.github.io/jihoop/#install)을 준비하세요.
+```sh
+jihoop -C jway/examples/overview fetch --locked
+jihoop -C jway build overview --offline
+jway/out/overview/bin/jway-overview --demo
+```
+
+미리보기를 다른 작업 공간이나 창 가장자리로 드래그하세요. **Esc**로
+취소할 수 있습니다. 제목을 입력하고 방향키로 고른 뒤 **Enter**로
+해당 창에 포커스를 줍니다. **Super+Space**로 전체 보기를 열고 닫습니다.
+**Super+F**로 타일과 자유 배치를 전환합니다. **Super+I**로 변경 영역을
+확인하고 **Super+R**로 프레임을 한 장씩 살펴보세요. 직접 만든 앱을
+실행하는 방법은 [전체 보기 안내서](docs/ko/overview.md)에 있습니다.
+
+## 1.0에서 달라진 점
+
+- [창 관리 정책](docs/ko/policy.md)에서 클라이언트 요청, 키보드 포커스,
+  포인터 대상, 창의 쌓임 순서를 따로 다룹니다. 창 하나의 크기 변경
+  응답을 기다리는 동안 다른 앱을 조작할 수 있습니다.
+- [장면](docs/ko/scene.md) 하나에 같은 표면 트리를 여러 번 배치하고
+  잘라 낸 영역을 반영해 대상을 찾습니다. 출력별로 변경 영역과 프레임
+  콜백을 추적합니다.
+- [헤드리스 서버](examples/headless.jhp)는 x86-64와 AArch64용 정적 실행
+  파일입니다. Jihoop 소켓과 공유 메모리, 파일 디스크립터 전달 기능을
+  사용합니다. 그래픽 패키지, libwayland, wlroots가 필요 없습니다.
+- [Vulkan 컴포지터](docs/ko/vulkan.md)는 헤드리스, 다른 Wayland 창 안,
+  [DRM/KMS 모니터](docs/ko/kms.md)에서 실행됩니다. 0.4에서 올릴 때는
+  [canvas 0.1.0](https://github.com/jihoop-lang/canvas/tree/v0.1.0)을 추가하고
+  `import jway.canvas as ui`를 `import canvas as ui`로 바꾸세요.
+  KMS에는 `module output = scanout.Scanout(ui)`를 선언합니다.
+
+## 헤드리스 서버 실행
+
+Git과 [Jihoop 0.21.0 이상](https://jihoop-lang.github.io/jihoop/#install)을 준비하세요.
 다음 명령으로 헤드리스 컴포지터를 설치하고 버전을 확인하세요.
 
 ```sh
@@ -35,14 +63,15 @@ jterm 같은 프로그램은 화면 테스트에서만 jway를 사용합니다.
 
 ```sh
 export PATH="$PWD/jihoop/out:$PATH"
-jihoop -C gui fetch
+jihoop -C gui fetch --locked
+jihoop -C jway/examples/vulkan fetch --locked
 jihoop -C jway build
 jihoop -C gui build
 export JWAY="$PWD/jway/out/jway"
 "$JWAY" --version
 export JIHOOP_GUI_ASSETS="$PWD/gui/assets"
 jihoop run --offline jway/examples/hello.jhp -- "$PWD/gui/out/hello" jway/out/hello.bmp
-jihoop -C jway build vulkan
+jihoop -C jway build vulkan --offline
 jway/out/jway-vulkan --device
 jihoop run --offline jway/examples/hello.jhp -- "$PWD/gui/out/hello" jway/out/vulkan.bmp --vulkan
 ```
@@ -136,6 +165,7 @@ fn main(argc: i64, argv: **u8) {
 | `try_text(w,"","한",1,1)` | `Result(str, str)`을 반환하므로 디스플레이를 닫지 않고 조합 거부나 포커스 변경을 확인할 수 있습니다. |
 | `motion(w,x,y)`, `click(w)`, `button(w,"left",true)`, `drag(w,x1,y1,x2,y2,8)`, `scroll(w,-10,0)` | 동작을 시작한 시점의 창을 기준으로 한 논리 좌표를 씁니다. 클라이언트는 현재 누른 버튼의 일련번호로 창 이동을 요청할 수 있습니다. |
 | `clipboard_set(d,value)`, `clipboard_get(d)`, `clipboard_clear(d)` | 포커스가 있는 클라이언트와 최대 256 KiB의 UTF-8 선택 내용을 교환합니다. |
+| `advance(d,ms)`, `frame_stats(d)` | [전용 세션](docs/ko/session.md)에서 가상 시각을 정하고 합성한 픽셀 수, 전송량, 경과 시간을 읽습니다. |
 | `pixels(w)`, `output(d)`, `screenshot(d,path)` | 위에서 아래 순서로 행 사이 빈칸 없이 저장한 BGRA 버퍼, 합성한 화면 또는 32비트 BMP를 얻습니다. |
 
 ## Jihoop에 서버 내장하기
@@ -175,10 +205,12 @@ fn main(argc: i64, argv: **u8) {
 
 ## 지원 범위와 검사
 
-화면 하나에 xdg-shell 최상위 창, ARGB8888·XRGB8888 공유 메모리, 키보드와
-포인터, UTF-8 선택 내용, text-input-v3를 지원합니다. 최대 클라이언트 16개,
-표면 32개, 해상도 8192×8192까지 받습니다. 팝업, 하위 표면, 드래그 앤 드롭,
-다중 모니터 배치는 지원 범위 밖입니다.
+[서버](docs/ko/protocols.md)는 xdg-shell v1 최상위 창과 팝업, 동기·비동기
+하위 표면, 입력 영역과 불투명 영역, XR24·AR24 공유 메모리, 키보드와
+포인터 한 세트, UTF-8 선택 내용과 text-input-v3를 지원합니다.
+클라이언트 16개, 표면 32개, 가상 출력 4개까지 받습니다. 각 출력은 최대
+8192×8192이며 예제 드라이버는 한 화면을 사용합니다. 앱 사이의 드래그
+앤 드롭은 지원하지 않습니다.
 
 선형 XR24 또는 AR24 DMA-BUF 단일 평면을 받으려면 `jihoop -C jway build egl`로 빌드하고
 `options.dma = true`를 쓰세요. `JWAY_EGL` 또는 `$JWAY-egl`을
@@ -197,9 +229,11 @@ jihoop -C jway test cli/version control/launch package/linux
 jihoop -C jway test --show protocol/drag
 jihoop -C jway test protocol/pixels protocol/isolation protocol/scale
 jihoop -C jway test control/stream control/isolation package/library
+jihoop -C jway test control/clock control/difference scene/repaint outputs/hotplug
+jihoop -C jway test vulkan/damage vulkan/clock vulkan/replay overview/desktop
 jihoop -C jway test vulkan/scene vulkan/hello vulkan/nested
 jihoop -C jway test kms/layout evdev/keyboard direct/release vulkan/kms_cli
-jihoop -C jway test vulkan_dma/direct vulkan_dma/scanout
+jihoop -C jway test vulkan_dma/direct vulkan_dma/scanout vulkan_dma/repair
 jihoop -C gui test headless/shm
 jihoop -C jterm test headless/mouse wayland/composition wayland/resize
 ```

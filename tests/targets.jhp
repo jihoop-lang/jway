@@ -1,0 +1,17 @@
+import canvas as ui
+import jway.output.kms as kms
+import jway.output.scanout as scanout
+import std.testing { expect }
+
+module display = scanout.Scanout(ui)
+
+fn main() {
+    var d = zeroed(kms.Display)
+    var window = zeroed(ui.Window)
+    expect(ui.offscreen(&window, 11, 9) && ui.clear(&window, 0x234567))
+    expect(display.prepare(&d, &window, false) == scanout.Unavailable)
+    expect(!display.present(&d, &window, scanout.Mapped))
+    expect(!display.present(null, &window, scanout.Direct))
+    expect(ui.present(&window))
+    ui.close(&window)
+}

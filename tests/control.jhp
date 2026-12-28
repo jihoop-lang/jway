@@ -1,4 +1,7 @@
+import "../automation/stats.jhp" { difference }
 import "../automation.jhp" as way
+import "../testing/clock.jhp" as clock
+import "../launch.jhp" as client_launch
 import "../testing/fixture.jhp" { server, exists }
 import std.build { executable }
 import std.env { get }
@@ -49,6 +52,23 @@ fn launch_probe(ctx: *Context) -> str {
     let probe = format(ctx.mem, f"{ctx.tmp}/probe")
     executable(ctx, "testing/launch.jhp", probe)
     probe
+}
+
+// Redirect an absolute display without modifying the parent or dropping client settings.
+pub fn test_environment(ctx: *Context) {
+    set_env(ctx, "WAYLAND_SOCKET", "9")
+    set_env(ctx, "WAYLAND_DISPLAY", "parent")
+    set_env(ctx, "JIHOOP_GUI_BACKEND", "custom")
+    let vars = command(ctx, ["probe"]).env
+    let child = client_launch.environment(ctx.mem, vars, "/tmp/private", "/tmp/other/socket")
+    expect(child != null && get(child, "WAYLAND_SOCKET") == null)
+    expect_equal(str(get(child, "WAYLAND_DISPLAY")), "/tmp/other/socket")
+    expect_equal(str(get(child, "XDG_RUNTIME_DIR")), "/tmp/private")
+    expect_equal(str(get(child, "JIHOOP_GUI_BACKEND")), "custom")
+    expect_equal(str(get(vars, "WAYLAND_DISPLAY")), "parent")
+    expect(client_launch.environment(ctx.mem, vars, "relative", "display") == null)
+    expect(client_launch.environment(ctx.mem, vars, "/tmp", "") == null)
+    expect(client_launch.environment(ctx.mem, vars, "/tmp", "bad\0name") == null)
 }
 
 // Connect a real client and preserve its own choice of rendering backend.
@@ -119,4 +139,23 @@ pub fn test_stream(ctx: *Context) {
     expect_equal(str(reply), "\x02\0\0\0\0\0\x0c\0")
     os_close(fd)
     way.close(d)
+}
+
+// Complete only the visible client's pending callback at explicit virtual time.
+pub fn test_clock(ctx: *Context) {
+    server(ctx)
+    clock.check(ctx, false)
+}
+
+// Report the first unequal channel with its revision, presentation time and coordinates.
+pub fn test_difference(ctx: *Context) {
+    var image = zeroed([24]u8)
+    var reference = zeroed([24]u8)
+    expect_equal(difference(ctx.mem, 3, 2, 7, 16, &reference[0], &image[0]), "")
+    image[18] = 71
+    image[23] = 99
+    reference[18] = 212
+    expect_equal(difference(ctx.mem, 3, 2, 7, 16, &reference[0], &image[0]),
+                 "revision 7 at 16 ms, pixel (1, 1) R expected 212, got 71")
+    expect(difference(ctx.mem, 0, 2, 7, 16, &reference[0], &image[0]) != "")
 }

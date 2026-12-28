@@ -64,7 +64,7 @@ parent closes first. Only the parent delivers input in this mode.
 | `info(w)`, `after(w, frame)`, `inspect(w, after, width, height, timeout)` | Wait for a newer frame, optionally with matching logical dimensions. Inspect position, size, frame number, PID, focus, scale, fullscreen and DMA-BUF state. |
 | `sync(w)`, `wait_pixels(w, predicate)` | A pong confirms dispatch. Use a pixel predicate for asynchronous drawing. Deadlines are in milliseconds. |
 | `focus(w)`, `blur(w)`, `move(w,x,y)`, `resize(w,width,height)`, `fullscreen(w,true)` | Raise, unfocus or configure a window. Use `inspect` to wait for fullscreen dimensions. |
-| `key(w,"Ctrl+Shift+c")`, `key_down`, `key_up`, `raw_key` | Send a shortcut or individual Linux key events to the focused window. The US keymap uses the client's XKB data. |
+| `key(w,"Ctrl+Shift+c")`, `key_down`, `key_up`, `raw_key` | Send a shortcut or individual Linux key events to the focused window. Names include `F1` to `F12`. The US keymap uses the client's XKB data. |
 | `type_text(w,"hello 한글")`, `text(w,"한","글",3,3)` | ASCII uses keys. Other characters require text-input-v3. Preedit cursor positions are UTF-8 byte offsets or both −1. |
 | `try_text(w,"","한",1,1)` | Return a `Result(str, str)` so a rejected preedit or a focus change can be checked without closing the display. |
 | `motion(w,x,y)`, `click(w)`, `button(w,"left",true)`, `drag(w,x1,y1,x2,y2,8)`, `scroll(w,-10,0)` | Coordinates are logical and relative to the window at gesture start. A client can request a move using the current press serial. |
@@ -83,3 +83,39 @@ let first = way.info(w)
 way.key(w, "Space")
 way.after(w, first.frame)
 ```
+
+## Measure a frame
+
+`way.info(w).damage_pixels` counts changed buffer pixels in the latest
+frame. `.copied` counts bytes the server copied into the snapshot and
+`.commits` includes commits without a new buffer. Older servers report
+−1 for unavailable counters. `way.frame_stats(d)` composes the current
+output once. Repeated reads and `way.output(d)` reuse that revision.
+Compare `damage_pixels` with `render_pixels`, then inspect `upload_bytes`,
+`copy_bytes` and `frame_ns`. The output counters exclude the socket reply
+and per-window snapshot copies. Elapsed nanoseconds depend on the driver.
+
+For deterministic frame callbacks, call `way.advance(d, 0)` before
+launching clients. Wait for a commit, then call `way.advance(d, 16)`
+to present the visible layers at 16 ms. Times are absolute, nondecreasing
+milliseconds up to 2147483647. `try_advance` returns an error for a
+backward step. Inspecting pixels or statistics alone never makes a
+callback due in this mode. Process deadlines and client clocks still use
+real time. See `control/clock`, `vulkan/clock` and `vulkan/damage`.
+
+## Compare a replay with a full render
+
+Call `way.compare(d)` after each step. The driver freezes dispatch while
+comparing the current output with a fresh full CPU render. It reads direct
+planes on demand and leaves frame counters and the presentation clock
+alone. `way.try_compare(d)` returns the first difference as an error with
+the revision, virtual time, coordinates, BGRA channel and both values.
+The comparison is exact. Use opaque clients at scale 1 to isolate damage
+bugs from differences in texture filtering or alpha rounding.
+
+The [replay test](../tests/compositor.jhp) moves one real client across
+another and outside the output at 16 fixed instants. It waits for the
+client's response before moving on. Run `jihoop test vulkan/replay` with
+the [Vulkan example](vulkan.md) dependencies available. The test compares
+the two renderers at every instant as well as checking each against the
+full render.

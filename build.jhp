@@ -1,4 +1,4 @@
-import std.build { Context, executable, jihoop, project }
+import std.build { Context, executable, jihoop, project, publish }
 
 // Build the static headless compositor.
 pub fn build(ctx: *Context) { project(ctx) }
@@ -14,3 +14,9 @@ pub fn egl(ctx: *Context) { executable(ctx, "examples/egl.jhp", "out/jway-egl") 
 
 // Build the Vulkan compositor with the standalone canvas.
 pub fn vulkan(ctx: *Context) { executable(ctx, "examples/vulkan/main.jhp", "out/jway-vulkan") }
+
+// Stage the optional nested desktop and fonts in out/overview.
+pub fn overview(ctx: *Context) {
+    let policy = if ctx.offline { "offline" } else { "fetch" }
+    publish(ctx, "out", ["overview"], [ctx.compiler, "examples/overview/stage.jhp", ctx.target, policy])
+}

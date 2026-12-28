@@ -1,0 +1,166 @@
+import "../mod.jhp" as way
+import "../output/vulkan.jhp" as gpu
+import "../scene.jhp" as scene
+import "../testing/client.jhp" { send }
+import "../testing/surface.jhp" as fixture
+import std.testing { expect, expect_equal }
+
+// Resolve overlaps and holes exactly with bounded fallback for complex damage.
+pub fn test_union() {
+    var r = zeroed(way.Region)
+    way.add_damage(&r, way.rect(1, 1, 4, 3))
+    way.add_damage(&r, way.rect(3, 2, 4, 3))
+    expect_equal(way.damage_pixels(&r), 20)
+    expect(way.subtract(&r, way.rect(3, 2, 2, 2)))
+    expect_equal(way.damage_pixels(&r), 16)
+    for i in 0..r.count {
+        expect(!way.contains(r.boxes[i], 4, 2))
+        for j in 0..i {
+            let box = way.intersect(r.boxes[i], r.boxes[j])
+            expect(box.width == 0 || box.height == 0)
+        }
+    }
+    r.count = 0
+    for i in 0..way.MAX_RECTS { way.add_damage(&r, way.rect(i * 2, 0, 1, 1)) }
+    expect(!way.include_rect(&r, way.rect(50, 2, 1, 1)))
+    expect_equal(r.count, way.MAX_RECTS)
+    way.add_damage(&r, way.rect(50, 2, 1, 1))
+    expect_equal(r.count, 1)
+    expect_equal(way.damage_pixels(&r), 51 * 3)
+}
+
+// Clip mixed damage on padded rows and restore a full update after history expires.
+pub fn test_shm() {
+    var s = zeroed(way.Server)
+    expect(way.open(&s, null, 8, 8))
+    var c = fixture.create(&s, 6, 4, 0x445566)
+    let w = way.window(&s, c.id)
+    expect_equal(w.copied, 96)
+    // Changing scale forces a new complete description of the source.
+    expect(send(c.fd, [6, 2, 1, 1, 1, 1], -1) && send(c.fd, [6, 8, 2], -1))
+    fixture.submit(&s, &c)
+    expect(w.copied == 96 && w.scale == 2)
+    let last = w.frame
+    fixture.pixel(&c, 0, 0, 0xabcdef)
+    fixture.pixel(&c, 3, 3, 0x102030)
+    fixture.pixel(&c, 5, 3, 0x365448)
+    expect(send(c.fd, [6, 2, 1, 1, 1, 1], -1) && send(c.fd, [6, 9, 5, 3, 200, 100], -1))
+    fixture.submit(&s, &c)
+    let pixels = w.pixels as *u32
+    expect_equal(w.copied, 20)
+    expect(pixels[0] == 0xff445566 && pixels[21] == 0xff102030 && pixels[23] == 0xff365448)
+    expect(send(c.fd, [6, 9, -3, -3, 4, 4], -1))
+    fixture.submit(&s, &c)
+    expect(w.copied == 4 && pixels[0] == 0xffabcdef)
+    var d = zeroed(way.Region)
+    expect(way.damage_since(w, last, &d))
+    expect_equal(way.damage_pixels(&d), 6)
+    expect(way.damage_since(w, w.frame, &d) && d.count == 0)
+    expect(!way.damage_since(w, w.frame + 1, &d) && !way.damage_since(null, 0, &d))
+    for i in 0..8 {
+        expect(send(c.fd, [6, 9, 0, 0, 1, 1], -1))
+        fixture.submit(&s, &c)
+    }
+    expect(way.damage_since(w, last, &d))
+    expect_equal(way.damage_pixels(&d), 24)
+    // Older clients may not send any hints.
+    fixture.submit(&s, &c)
+    expect_equal(w.copied, 96)
+    fixture.finish(&c)
+    way.close(&s)
+}
+
+module Canvas {
+    pub struct Window { bytes: i64, clips: i64, draws: i64, reject: bool }
+    pub struct Rect { x: i64, y: i64, width: i64, height: i64 }
+    pub struct Image { id: i64 }
+    pub fn rect(x: i64, y: i64, w: i64, h: i64) -> Rect {
+        Rect { x: x, y: y, width: w, height: h }
+    }
+    pub fn clip(w: *Window, bounds: Rect) -> bool {
+        if bounds.width <= 0 || bounds.height <= 0 { return false }
+        w.clips += 1
+        true
+    }
+    pub fn unclip(w: *Window) -> bool { w.clips -= 1; w.clips >= 0 }
+    pub fn round_clip(w: *Window, bounds: Rect, radius: i64) -> bool {
+        radius == 4 && bounds.width == 8 && clip(w, bounds)
+    }
+    pub fn image_region(w: *Window, image: Image, src: Rect, dst: Rect) -> bool {
+        w.draws += 1
+        !w.reject && w.clips == 2 && image.id == 1 && src.width == 8 && dst.height == 8
+    }
+    pub fn blit(w: *Window, image: Image, dst: Rect) -> bool {
+        w.draws += 1
+        w.clips == 1 && image.id == 1 && dst.width > 0
+    }
+    pub fn free_image(w: *Window, image: Image) -> bool { w.clips == 0 && image.id == 1 }
+    pub fn upload_bgra(w: *Window, image: *Image, width: i64, height: i64, data: *u8, bytes: i64) -> bool {
+        w.bytes += bytes
+        image.id = 1
+        bytes == width * height * 4 && data != null
+    }
+    pub fn upload_bgra_region(w: *Window, image: *Image, width: i64, height: i64,
+                              data: *u8, bytes: i64, src: Rect) -> bool {
+        w.bytes += src.width * src.height * 4
+        !w.reject && image.id == 1 && data != null && bytes == width * height * 4 &&
+        src.x == 2 && src.y == 3 && src.width == 2 && src.height == 1
+    }
+}
+
+module vk = gpu.Vulkan(Canvas)
+module partial = gpu.Partial(Canvas)
+module shaped = gpu.Shaped(Canvas)
+
+// Balance optional rounded clips even when the canvas rejects a draw.
+pub fn test_mask() {
+    var s = zeroed(way.Server)
+    expect(way.open(&s, null, 8, 8))
+    var c = fixture.create(&s, 8, 8, 1)
+    var cache = zeroed(gpu.Cache(Canvas.Window, Canvas.Image))
+    var canvas = zeroed(Canvas.Window)
+    var frame = zeroed(scene.Frame)
+    expect(scene.desktop(&frame, &s, 1) && scene.rounded(&frame, c.id, 4))
+    expect(!vk.frame(&s, &canvas, &cache, &frame) && canvas.clips == 0)
+    shaped.enable(&cache)
+    canvas.reject = true
+    expect(!vk.frame(&s, &canvas, &cache, &frame) && canvas.clips == 0)
+    canvas.reject = false
+    expect(vk.frame(&s, &canvas, &cache, &frame) && canvas.clips == 0 && canvas.draws == 2)
+    vk.release(&canvas, &cache)
+    fixture.finish(&c)
+    way.close(&s)
+}
+
+// Upload a damaged rectangle once for two views and repair a failed upload on retry.
+pub fn test_texture() {
+    var s = zeroed(way.Server)
+    expect(way.open(&s, null, 16, 8))
+    var c = fixture.create(&s, 8, 8, 1)
+    var cache = zeroed(gpu.Cache(Canvas.Window, Canvas.Image))
+    var canvas = zeroed(Canvas.Window)
+    var frame = zeroed(scene.Frame)
+    let clip = way.rect(0, 0, 16, 8)
+    partial.enable(&cache)
+    for i in 0..4 {
+        if i == 1 || i == 2 {
+            expect(send(c.fd, [6, 9, 2, 3, 2, 1], -1))
+            fixture.submit(&s, &c)
+            expect(!vk.frame(&s, &canvas, &cache, &frame))
+        }
+        expect(scene.begin(&frame, &s, 16, 8))
+        expect(scene.place(&frame, 10, c.id, way.rect(0, 0, 8, 8), clip))
+        expect(scene.place(&frame, 11, c.id, way.rect(8, 0, 8, 8), clip))
+        if i == 2 {
+            canvas.reject = true
+            expect(!vk.frame(&s, &canvas, &cache, &frame))
+            canvas.reject = false
+        }
+        expect(vk.frame(&s, &canvas, &cache, &frame))
+        expect_equal(cache.upload_bytes, if i == 0 || i == 2 { 256 } else if i == 1 { 8 } else { 0 })
+    }
+    expect(canvas.draws == 8 && canvas.clips == 0 && canvas.bytes == 528)
+    vk.release(&canvas, &cache)
+    fixture.finish(&c)
+    way.close(&s)
+}

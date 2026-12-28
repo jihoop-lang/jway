@@ -1,10 +1,14 @@
 // A headless compositor. The optional control socket is inherited on
 // stdin. No display client can access it or inject automation requests.
 import "../mod.jhp" as way
+import "../scene.jhp" as scene
+import "../automation/stats.jhp" { FrameStats, difference }
+import std.string { to_c }
 import std.arena as mem
 import std.bytes { equal, length, ascii_digit }
 import std.io { put, println }
 import std.env
+import std.time { monotonic_ns }
 import libjihoop.linux { os_read, os_millis }
 import libjihoop.socket
 
@@ -13,7 +17,7 @@ struct Command { size: i32, window: i32, a: i32, b: i32, c: i32, timeout: i32 }
 // An optional output owns its device and its readback memory. The server
 // keeps accepting the same client buffers regardless of the renderer.
 struct Renderer {
-    context: *u8, name: *u8
+    context: *u8, name: *u8, metrics: *FrameStats
     open: fn(*u8, *way.Server) -> *u8
     direct: fn(*u8, *way.Server) -> bool
     render: fn(*u8, *way.Server) -> *u8
@@ -84,8 +88,9 @@ fn inspect(s: *way.Server, w: *way.Window, after: i64, width: i64, height: i64, 
             (height == 0 || w.height == height) {
             var fields = [w.width, w.height, w.x, w.y, w.frame, w.pid, w.dma as i64,
                 (s.focused == w) as i64, w.fullscreen as i64, w.scale,
-                (w.plane != null) as i64, (w.pixels != null) as i64]
-            return send((&fields) as *u8, 96)
+                (w.plane != null) as i64, (w.pixels != null) as i64,
+                way.damage_pixels(&w.damage), w.copied, w.commits]
+            return send((&fields) as *u8, fields.len * 8)
         }
         let left = until - os_millis()
         if left <= 0 || way.poll(s, left, -1) <= 0 { return failure("frame deadline expired") }
@@ -93,7 +98,29 @@ fn inspect(s: *way.Server, w: *way.Window, after: i64, width: i64, height: i64, 
     failure("window closed while waiting for a frame")
 }
 
-fn request(s: *way.Server, arena: *mem.Arena, renderer: *Renderer) -> bool {
+// Private outputs have fixed dimensions. Retain the previous CPU buffer
+// and its placements between requests, just as the GPU cache does.
+struct Readback {
+    pixels: *u8, frames: [2]scene.Frame, displayed: i64, metrics: FrameStats, now: i64
+}
+
+fn compose(s: *way.Server, cpu: *Readback) -> bool {
+    let bytes = s.width * s.height * 4
+    if cpu.pixels != null && cpu.metrics.revision == s.revision { return true }
+    let start = monotonic_ns()
+    if cpu.pixels == null { cpu.pixels = mem.alloc(s.arena, bytes) }
+    let next = &cpu.frames[1 - cpu.displayed]
+    var area = zeroed(way.Region)
+    if !scene.desktop(next, s, 1) || !scene.changes(s, &cpu.frames[cpu.displayed], next, &area) ||
+       !scene.paint(s, next, &area, cpu.pixels, bytes) { return false }
+    let n = way.damage_pixels(&area)
+    cpu.metrics = FrameStats { revision: s.revision, damage_pixels: n, render_pixels: n,
+                               upload_bytes: 0, copy_bytes: 0, frame_ns: monotonic_ns() - start }
+    cpu.displayed = 1 - cpu.displayed
+    true
+}
+
+fn request(s: *way.Server, arena: *mem.Arena, renderer: *Renderer, cpu: *Readback) -> bool {
     var h = zeroed(Command)
     if !read_exact((&h) as *u8, size_of(Command)) { return false }
     let size = h.size as i64
@@ -125,15 +152,43 @@ fn request(s: *way.Server, arena: *mem.Arena, renderer: *Renderer) -> bool {
         if count < 0 { return failure("could not receive selection") }
         return send(bytes, count)
     }
-    if equal(cmd, "output") {
-        let count = s.width * s.height * 4
-        if renderer != null {
-            let data = renderer.render(renderer.context, s)
-            if data == null { return failure("Vulkan composition failed") }
-            return send(data, count)
+    // Only the private controller can opt into a manual presentation
+    // clock. Ordinary clients and all connection timeouts use wall time.
+    if equal(cmd, "advance") {
+        if a < cpu.now { return failure("virtual time must not go backwards") }
+        if renderer == null {
+            if !compose(s, cpu) { return failure("composition failed") }
+        } else if renderer.render(renderer.context, s) == null { return failure("Vulkan composition failed") }
+        var frame = zeroed(scene.Frame)
+        if !scene.desktop(&frame, s, 1) || !scene.finish(s, &frame, a) {
+            return failure("could not finish visible frame callbacks")
         }
-        let pixels = mem.alloc(arena, count)
-        if !way.render(s, pixels, count) { return failure("composition failed") }
+        s.schedule_frames = true
+        cpu.now = a
+        return done(true)
+    }
+    if equal(cmd, "output") || equal(cmd, "frame-stats") || equal(cmd, "compare") {
+        let count = s.width * s.height * 4
+        let measure = equal(cmd, "frame-stats")
+        var pixels: *u8 = null
+        if renderer != null {
+            pixels = renderer.render(renderer.context, s)
+            if pixels == null { return failure("Vulkan composition failed") }
+            if measure { return send(renderer.metrics as *u8, size_of(FrameStats)) }
+        } else {
+            if !compose(s, cpu) { return failure("composition failed") }
+            if measure { return send(&cpu.metrics as *u8, size_of(FrameStats)) }
+            pixels = cpu.pixels
+        }
+        if equal(cmd, "compare") {
+            // No dispatch between the two renders. A fast client cannot
+            // advance just one side of the comparison.
+            let full = mem.alloc(arena, count)
+            if !way.render(s, full, count) { return failure("reference composition failed") }
+            let why = difference(arena, s.width, s.height, s.revision, cpu.now, full, pixels)
+            if why.len > 0 { return failure(to_c(arena, why)) }
+            return done(true)
+        }
         return send(pixels, count)
     }
     let w = way.window(s, h.window as i64)
@@ -183,7 +238,7 @@ fn number(value: *u8) -> i64 {
 }
 
 fn drive(argc: i64, argv: **u8, imports: *Imports, renderer: *Renderer) -> i64 {
-    if argc == 2 && equal(argv[1], "--version") { println("jway 0.4.0"); return 0 }
+    if argc == 2 && equal(argv[1], "--version") { println("jway 1.0.0"); return 0 }
     let control = argc > 1 && equal(argv[1], "--control")
     let i = if control { 2 } else { 1 }
     let dma = argc == i + 4 && equal(argv[i + 3], "--dma")
@@ -221,6 +276,7 @@ fn drive(argc: i64, argv: **u8, imports: *Imports, renderer: *Renderer) -> i64 {
         if s.trace { put(2, "jway Vulkan device: "); put(2, renderer.name); put(2, "\n") }
     }
     let arena = mem.arena()
+    var cpu = zeroed(Readback)
     var status = 0
     if !control || done(true) {
         var drawn = 0
@@ -233,7 +289,7 @@ fn drive(argc: i64, argv: **u8, imports: *Imports, renderer: *Renderer) -> i64 {
             if rc < 0 { status = 1; break }
             if rc == 2 {
                 mem.reset_arena(arena)
-                if !request(&s, arena, renderer) { break }
+                if !request(&s, arena, renderer, &cpu) { break }
             }
         }
     }

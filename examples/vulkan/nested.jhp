@@ -7,11 +7,18 @@ fn run_nested(out: *Output, s: *way.Server, supervised: bool) -> i64 {
     var seat = zeroed(Seat)
     var set = zeroed(way.Watches)
     var ready = false
+    s.schedule_frames = true
     while true {
+        var delay = -1
         if s.revision != out.drawn {
+            delay = scene.wait(&out.clock, s, 1, os_millis())
+            if delay < 0 { return 1 }
+        }
+        if delay == 0 {
             arrange(s, &seat)
-            if seat.pressed != 0 && (s.focused == null || s.focused.id != seat.pressed) { cancel_grab(&seat) }
             if !draw(out, s) { return 1 }
+            seat.view = &out.frames[out.displayed]
+            delay = -1
         }
         if !way.watches(s, &set) { return 1 }
         if supervised {
@@ -21,7 +28,7 @@ fn run_nested(out: *Output, s: *way.Server, supervised: bool) -> i64 {
             set.fds[set.count] = poll_fd(0, POLLIN)
         }
         let n = set.count + (supervised as i64)
-        let event = ui.poll_with_fds(w, if set.pending { 0 } else { -1 }, &set.fds[0], n)
+        let event = ui.poll_with_fds(w, if set.pending { 0 } else { delay }, &set.fds[0], n)
         match event {
             ui.Wake(index, _) => { if supervised && index == set.count { return 0 } }
             ui.Quit => { return 0 }
@@ -33,6 +40,7 @@ fn run_nested(out: *Output, s: *way.Server, supervised: bool) -> i64 {
             ui.Focus(active) => {
                 s.auto_focus = active
                 if !active {
+                    way.dismiss_grab(s)
                     seat.restore = if s.focused == null { 0 } else { s.focused.id }
                     way.blur(s)
                     cancel_grab(&seat)
@@ -42,9 +50,14 @@ fn run_nested(out: *Output, s: *way.Server, supervised: bool) -> i64 {
                     arrange(s, &seat)
                 }
             }
-            ui.Scan(code, down) => { way.key(s, code, down); }
+            ui.Scan(code, down) => { seat_key(s, code, down) }
             ui.Motion(x, y) => { motion(s, &seat, x, y) }
-            ui.Leave => { seat.inside = false; seat.dx = 0; seat.dy = 0 }
+            ui.Leave => {
+                seat.inside = false
+                seat.dx = 0
+                seat.dy = 0
+                if seat.pressed == 0 { way.clear_pointer(s) }
+            }
             ui.Click(x, y) => { pointer(s, &seat, 0x110, true, x, y) }
             ui.Release(x, y) => { pointer(s, &seat, 0x110, false, x, y) }
             ui.MouseButton(button, down, x, y) => {
@@ -63,6 +76,7 @@ fn run_nested(out: *Output, s: *way.Server, supervised: bool) -> i64 {
         }
         // Also drain buffered client requests during bursts of host events.
         if way.poll(s, 0, -1) < 0 { return 1 }
+        seat_events(s, &seat)
     }
     1
 }

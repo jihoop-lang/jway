@@ -1,0 +1,13 @@
+// Build the next tree in a fresh sibling, keeping the previous launcher
+// and its fonts together if compilation or resource staging fails.
+import std.build { context, fresh_directory, jihoop }
+import std.testing { expect }
+
+fn main(argc: i64, argv: **u8) {
+    let ctx = context(argc, argv)
+    expect(ctx.args.len == 3 && fresh_directory(ctx, "out", ctx.args[2]))
+    let dest = format(ctx.mem, f"../../{ctx.args[2]}/overview")
+    let args = ["-C", "examples/overview", "stage", "--target", ctx.args[0], "--dest", dest, "--offline"]
+    if ctx.args[1] == "offline" { jihoop(ctx, args) }
+    else { jihoop(ctx, args[..7]) }
+}

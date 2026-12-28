@@ -1,0 +1,40 @@
+import "../automation.jhp" as way
+import "client.jhp" as client
+import std.result { Ok, Err }
+import std.string { to_c }
+import std.task { Context }
+import std.testing { expect, expect_equal, fail }
+import std.text { contains }
+import libjihoop.linux { os_close, os_wait_fd, POLLIN }
+import libjihoop.socket { connect_local }
+
+// Reading pixels or counters can render an output. It must never advance time.
+pub fn check(ctx: *Context, vulkan: bool) {
+    var options = zeroed(way.Options)
+    options.vulkan = vulkan
+    let d = way.open(ctx, 7, 3, options)
+    way.advance(d, 0)
+    let fd = connect_local(to_c(ctx.mem, d.socket), d.socket.len)
+    let file = client.backing(0x010203)
+    expect(fd >= 0 && file >= 0)
+    expect(client.prepare(null, fd, file, 12) && client.submit(null, fd))
+    os_close(file)
+    let w = way.window(d, "", null)
+    expect_equal(way.info(w).damage_pixels, 4)
+    expect_equal(client.receive(fd, 10, 0), 0)
+    let sample = way.frame_stats(d)
+    expect_equal(sample.render_pixels, 4)
+    expect(sample.frame_ns >= 0 && way.output(d)[..4] == "\x03\x02\x01\xff")
+    expect_equal(os_wait_fd(fd, POLLIN, 0), 0)
+    way.advance(d, 73)
+    expect_equal(client.receive(fd, 11, 0), 73)
+    expect_equal(client.receive(fd, 1, 1), 11)
+    match way.try_advance(d, 72) {
+        Ok(_) => fail("clock moved backwards")
+        Err(message) => expect(contains(message, "backwards"))
+    }
+    way.advance(d, 90)
+    expect_equal(way.frame_stats(d).revision, sample.revision)
+    os_close(fd)
+    way.close(d)
+}

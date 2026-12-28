@@ -1,0 +1,27 @@
+import std.arena as mem
+import std.bytes { equal_bytes }
+
+// Counters for the most recently composed output. All sizes refer to the
+// output device. Per-window SHM reads are reported separately by Info.
+pub struct FrameStats {
+    revision: i64, damage_pixels: i64, render_pixels: i64, upload_bytes: i64, copy_bytes: i64
+    frame_ns: i64
+}
+
+// Empty means the outputs match. Report the first divergent pixel in
+// row-major order, so a replay does not need to dump entire frames.
+pub fn difference(a: *mem.Arena, width: i64, height: i64, revision: i64, now: i64,
+                  expected: *u8, actual: *u8) -> str {
+    if expected == null || actual == null || width <= 0 || height <= 0 ||
+       width > 8192 || height > 8192 { return "invalid output dimensions or pixels" }
+    if equal_bytes(expected, actual, width * height * 4) { return "" }
+    for i in 0..width * height * 4 {
+        if expected[i] != actual[i] {
+            let x = (i / 4) % width
+            let y = (i / 4) / width
+            let channel = ["B", "G", "R", "A"][i % 4]
+            return format(a, f"revision {revision} at {now} ms, pixel ({x}, {y}) {channel} expected {expected[i] as i64}, got {actual[i] as i64}")
+        }
+    }
+    ""
+}

@@ -1,9 +1,9 @@
 import std.vec
 import std.build { Context, executable, jihoop }
 import std.string { to_c }
-import std.task { set_env, unset_env, read, write }
+import std.task { capture, set_env, unset_env, read, write }
 import std.testing { expect_equal, expect, expect_image, expect_dynamic_image, expect_command, AnyOutput, includes }
-import std.text { split, starts_with }
+import std.text { trim, split, starts_with }
 import libjihoop.linux { os_file_info, os_symlink }
 
 pub fn exists(ctx: *Context, path: str) -> bool {
@@ -19,6 +19,10 @@ pub fn server(ctx: *Context) -> str {
     executable(ctx, "examples/headless.jhp", bin)
     set_env(ctx, "JWAY", bin)
     bin
+}
+
+pub fn standalone(ctx: *Context) -> str {
+    trim(capture(ctx, [ctx.compiler, "-C", "examples/vulkan", "path", "canvas"]))
 }
 
 pub fn vulkan(ctx: *Context) -> str {

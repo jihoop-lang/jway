@@ -7,3 +7,4 @@ pub import "dma.jhp" as vulkan_dma
 pub import "virtual.jhp" as kms_virtual
 pub import "display.jhp" as kms_display
 pub import "dmabuf.jhp" as kms_dmabuf
+pub import "overview.jhp" as overview

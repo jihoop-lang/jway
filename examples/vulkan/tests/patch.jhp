@@ -1,0 +1,41 @@
+// A small producer with disjoint changes and byte-exact SHM expectations.
+import canvas as c
+
+fn tile(n: i64) -> c.Rect { c.rect(4 + (n % 4) * 10, 13, 4, 3) }
+
+fn draw(w: *c.Window, n: i64) -> bool {
+    if !c.clear(w, 0x183048) || !c.fill(w, tile(n), 0xea760c) { return false }
+    if n > 0 && (!c.damage(w, tile(n - 1)) || !c.damage(w, tile(n))) { return false }
+    if !c.present(w) { return false }
+    let m = c.stats(w)
+    if n == 0 { return m.full && m.damage_pixels == 48 * 40 }
+    if m.damage_pixels != 24 || m.shm_bytes != m.render_pixels * 4 { return false }
+    n < 2 || (m.render_pixels >= 24 && m.render_pixels <= 48 && !m.full)
+}
+
+fn main(argc: i64, argv: **u8) -> i64 {
+    var w = zeroed(c.Window)
+    if !c.open(&w, "Damage", 48, 40, argv + argc + 1) || !draw(&w, 0) { return 1 }
+    var n = 0
+    while true {
+        match c.wait(&w) {
+            c.Quit => { break }
+            c.Failed => { return 2 }
+            c.Click(_, _) => {
+                // Present a marker after requesting the grab. A replay waits
+                // for this exact commit before moving the pointer.
+                n += 1
+                if !c.begin_move(&w) || !draw(&w, n) { return 4 }
+            }
+            c.Key(code) => {
+                if code == 32 {
+                    n += 1
+                    if !draw(&w, n) { return 3 }
+                }
+            }
+            _ => {}
+        }
+    }
+    c.close(&w)
+    0
+}

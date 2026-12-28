@@ -1,0 +1,183 @@
+// A nested Wayland desktop. All policy lives here, including shortcuts,
+// workspace layout, animation timing and when to configure clients.
+import gui as g
+import gui.widgets as ui
+import jway as way
+import jway.scene as scene
+import jway.output.vulkan as gpu
+import "project.jhp" { project }
+import "launch.jhp" as launch
+import "samples.jhp" as sample
+import "layout.jhp" as desk
+import "layout.jhp" { min, max, limit }
+import "paint.jhp" as p
+import "finder.jhp" as finder
+import "timeline.jhp" as tl
+import std.arena as mem
+import std.io { print, put, println }
+import std.string { to_c }
+import std.task as task
+import std.time
+
+module vk = gpu.Vulkan(g)
+module partial = gpu.Partial(g)
+
+struct Target { id: i64, width: i64, height: i64, active: bool }
+struct Position { id: i64, bounds: g.Rect }
+struct View { cards: desk.Cards, boxes: [desk.SLOTS]Position }
+struct Seat {
+    focused: bool, inside: bool, x: i64, y: i64, dx: i64, dy: i64
+    raw: [256]bool, buttons: i64, grab: scene.Hit, field: bool, hover: i64, scrub: bool
+}
+type Kind = None | Arrange | Move | Resize
+struct Gesture {
+    kind: Kind, id: i64, x: i64, y: i64, button: i64, edge: i64, loose: g.Rect
+    started: bool, valid: bool, dest: desk.Drop
+}
+
+struct App {
+    win: g.Window, paint: p.Paint, temp: *mem.Arena
+    server: way.Server, cache: gpu.Cache(g.Window, g.Image), session: launch.Session
+    model: desk.Model, targets: [desk.SLOTS]Target, pending: i64
+    seat: Seat, gesture: Gesture, search: *ui.Field, results: finder.Results
+    overview: bool, searching: bool, inspector: bool, closing: bool, quitting: bool
+    arranged: bool, previous: scene.Frame
+    shown: View, from: View, tween: ui.Tween, moving: bool, tick: i64
+    history: *tl.History, action: tl.Action, full: bool, repaint: bool, overlay: bool
+}
+
+include "session.jhp"
+include "input.jhp"
+include "render.jhp"
+include "inspect.jhp"
+
+fn failure(message: *u8) -> i64 {
+    put(2, "jway-overview: ")
+    put(2, message)
+    put(2, "\n")
+    1
+}
+
+fn wait_time(a: *App, now: i64) -> i64 {
+    let children = a.session.count > 0
+    if a.history.frozen {
+        if a.history.playing { return limit(a.history.due - now, 0, 100) }
+    } else if a.moving { return limit(a.tick - now, 0, 16) }
+    if children { 100 } else { -1 }
+}
+
+fn loop(a: *App, ctx: *task.Context) -> i64 {
+    let w = &a.win
+    let s = &a.server
+    if !g.minimum(w, 560, 384) || !g.enable_dual_keyboard(w) { return failure("cannot initialize keyboard") }
+    g.enable_text_input(w, g.PlainText)
+    a.history = mem.alloc_one(tl.History, ctx.mem)
+    a.search = ui.field(ctx.mem, 512)
+    a.temp = mem.arena()
+    a.overview = a.session.options.demo
+    a.seat.focused = true
+    a.seat.x = -1
+    a.seat.y = -1
+    s.auto_focus = false
+    s.manage_requests = true
+    s.schedule_frames = true
+    partial.enable(&a.cache)
+    resized(a)
+    if !launch.start(&a.session, ctx) { return failure("cannot launch client") }
+    while true {
+        if a.session.count != 0 && launch.exited(&a.session) { return a.session.status }
+        let now = time.millis()
+        if a.history.frozen {
+            if tl.advance(a.history, now) { a.full = true }
+            if a.full && !replay(a) { return failure("cannot draw replay") }
+        } else if a.full || a.repaint || (a.moving && now >= a.tick) {
+            if !render(a, now) { return failure("cannot compose frame") }
+        }
+        a.full = false
+        a.repaint = false
+        a.overlay = false
+        a.action = tl.Draw
+        mem.reset_arena(a.temp)
+        var set = zeroed(way.Watches)
+        if !way.watches(s, &set) { return failure("cannot monitor clients") }
+        let wait = if set.pending { 0 } else { wait_time(a, time.millis()) }
+        let e = g.poll_with_fds(w, wait, &set.fds[0], set.count)
+        match e {
+            g.Quit => { ask_close(a) }
+            g.Failed => { return failure("parent display closed") }
+            _ => { event(a, e) }
+        }
+        if a.quitting { return 0 }
+        // Keep servicing the nested display during host pointer bursts.
+        let before = s.revision
+        if way.poll(s, 0, -1) < 0 { return failure("client dispatch failed") }
+        sync(a, s.revision != before)
+        if a.closing && a.model.count == 0 { return 0 }
+    }
+    1
+}
+
+fn start(a: *App, ctx: *task.Context) -> i64 {
+    let o = &a.session.options
+    let view = desk.viewport(o.width, o.height)
+    if !launch.prepare(&a.session, ctx.mem) { return failure("cannot create private runtime directory") }
+    if !way.open(&a.server, a.session.path, view.width, view.height) {
+        return failure("cannot bind Wayland socket")
+    }
+    let env = task.environment(ctx)
+    if !g.open(&a.win, "jway Overview", o.width, o.height, env) {
+        return failure("cannot open parent Wayland display and Vulkan renderer")
+    }
+    if !p.load(&a.paint, &a.win, env) { return failure("cannot load bundled GUI fonts") }
+    if o.socket.len != 0 {
+        put(2, "jway-overview listening on ")
+        put(2, a.session.path)
+        put(2, "\n")
+    }
+    loop(a, ctx)
+}
+
+fn usage(fd: i64) {
+    put(fd, "jway-overview [--size WIDTH HEIGHT] [--socket /absolute/path] [--trace FILE]\n")
+    put(fd, "              [--demo | -- COMMAND [ARG...]]\n")
+    put(fd, "jway-overview --sample clock|palette|note\n\n")
+    put(fd, "Start with three live demos, or pass --socket to wait for your own clients.\n")
+    put(fd, "Super+Space opens the overview. Type a title or app ID, then press Enter.\n")
+    put(fd, "Drag a preview to split or move it. Escape cancels. Super+1/2/3 switches\n")
+    put(fd, "workspaces, Super+F toggles floating, Super+I inspects damage and Super+R\n")
+    put(fd, "replays recent frame geometry. --trace saves new JSON Lines on exit.\n")
+}
+
+fn run(ctx: *task.Context) -> i64 {
+    let args = ctx.args
+    if args.len == 1 && args[0] == "--help" { usage(1); return 0 }
+    if args.len == 1 && args[0] == "--version" {
+        print("jway-overview ")
+        println(to_c(ctx.mem, project().version))
+        return 0
+    }
+    if args.len == 2 && args[0] == "--sample" {
+        return sample.client(ctx.mem, task.environment(ctx), args[1])
+    }
+    let a = mem.alloc_one(App, ctx.mem)
+    if !launch.parse(&a.session.options, args) { usage(2); return 2 }
+    let status = start(a, ctx)
+    if a.server.arena != null { way.close(&a.server) }
+    launch.stop(&a.session)
+    vk.release(&a.win, &a.cache)
+    p.release(&a.paint)
+    g.close(&a.win)
+    if a.temp != null { mem.release(a.temp) }
+    let path = a.session.options.trace
+    if path.len != 0 && a.history != null && a.history.total > 0 && !tl.save(a.history, path) {
+        return failure("trace file must be new and writable")
+    }
+    status
+}
+
+fn main(argc: i64, argv: **u8) -> i64 {
+    let ctx = task.context(argc, argv)
+    let result = run(ctx)
+    mem.release(ctx.mem)
+    result
+}

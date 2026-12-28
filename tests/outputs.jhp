@@ -1,0 +1,175 @@
+import "../mod.jhp" as way
+import "../scene.jhp" as scene
+import "../testing/client.jhp" { bind_version, send, receive, read }
+import "../testing/surface.jhp" as fixture
+import libjihoop.linux { os_wait_fd, POLLIN }
+import std.testing { expect, expect_equal }
+
+fn expect_mode(fd: i64, name: i64, x: i64, width: i64, height: i64, refresh: i64, scale: i64) {
+    expect_equal(receive(fd, name, 0), x as u32 as i64)
+    var mode = zeroed([6]u32)
+    expect(read(fd, (&mode) as *u8, 24))
+    expect(mode[0] as i64 == name && mode[1] == 0x180001 && mode[2] == 3)
+    expect(mode[3] as i64 == width && mode[4] as i64 == height && mode[5] as i64 == refresh)
+    expect_equal(receive(fd, name, 3), scale)
+    expect_equal(receive(fd, name, 2), 0)
+}
+
+// Hotplug a scaled output, cross its edges and release the removed binding.
+pub fn test_membership() {
+    var s = zeroed(way.Server)
+    expect(way.open(&s, null, 6, 6))
+    var c = fixture.create(&s, 3, 3, 0x55ccbb)
+    let fd = c.fd
+    let w = way.window(&s, c.id)
+    expect(bind_version(fd, "wl_output", 4, 11, 3) && way.poll(&s, 100, -1) == 1)
+    expect_mode(fd, 11, 0, 6, 6, 60000, 1)
+    expect_equal(receive(fd, 6, 0), 11)
+    let other = way.add_output(&s, way.rect(-4, 2, 4, 4), 2, 75000)
+    expect(other > 1)
+    let name = receive(fd, 2, 0)
+    expect(name > 9 && bind_version(fd, "wl_output", name, 12, 3))
+    expect_equal(way.poll(&s, 100, -1), 1)
+    expect_mode(fd, 12, -4, 8, 8, 75000, 2)
+    expect(way.move(w, -2, -1) && os_wait_fd(fd, POLLIN, 0) == 0)
+    expect(way.move(w, -2, 0) && receive(fd, 6, 0) == 12)
+    expect(way.move(w, -3, 2) && receive(fd, 6, 1) == 11)
+    expect(way.change_output(&s, other, way.rect(-5, 2, 5, 4), 1, 90000))
+    expect_mode(fd, 12, -5, 5, 4, 90000, 1)
+    expect(send(fd, [8, 11, 12], -1) && way.poll(&s, 100, -1) == 1)
+    expect_equal(receive(fd, 8, 0), 5)
+    expect(w.fullscreen_output == other && w.requested_output == other && way.bounds(w).x == -5)
+    expect(way.remove_output(&s, other) && way.output(&s, other) == null)
+    expect_equal(receive(fd, 6, 1), 12)
+    expect_equal(receive(fd, 2, 1), name)
+    expect(w.fullscreen_output == 1 && w.requested_output == 0)
+    expect_equal(receive(fd, 8, 0), 6)
+    expect_equal(receive(fd, 6, 0), 11)
+    let fresh = way.add_output(&s, way.rect(-4, 2, 4, 4), 1, 60000)
+    expect(fresh > other && receive(fd, 2, 0) != name)
+    expect(bind_version(fd, "wl_output", name, 13, 3) && send(fd, [13, 0], -1))
+    expect(send(fd, [12, 0], -1) && way.poll(&s, 100, -1) == 1)
+    expect_equal(receive(fd, 1, 1), 13)
+    expect_equal(receive(fd, 1, 1), 12)
+    fixture.finish(&c)
+    way.close(&s)
+}
+
+// Track each visible half of a window on its own output across damage and mode changes.
+pub fn test_split() {
+    var s = zeroed(way.Server)
+    expect(way.open(&s, null, 8, 5))
+    let other = way.add_output(&s, way.rect(8, 0, 5, 4), 1, 60000)
+    var c = fixture.create(&s, 4, 2, 0xaa1122)
+    let w = way.window(&s, c.id)
+    expect(way.move(w, 6, 2))
+    var left = zeroed(scene.Frame)
+    var right = zeroed(scene.Frame)
+    var next = zeroed(scene.Frame)
+    var d = zeroed(way.Region)
+    expect(scene.desktop(&left, &s, 1) && scene.desktop(&right, &s, other))
+    expect(scene.pick(&left, 7, 2).x == 1 && scene.pick(&right, 0, 2).x == 2)
+    expect(scene.pick(&left, 8, 2).id == 0 && scene.pick(&right, 2, 2).id == 0)
+    fixture.pixel(&c, 3, 0, 0xaa2233)
+    expect(send(c.fd, [6, 9, 3, 0, 1, 1], -1))
+    fixture.submit(&s, &c)
+    expect(scene.desktop(&next, &s, 1) && scene.changes(&s, &left, &next, &d))
+    expect_equal(d.count, 0)
+    expect(scene.desktop(&next, &s, other) && scene.changes(&s, &right, &next, &d))
+    expect(way.damage_pixels(&d) == 1 && way.contains(d.boxes[0], 1, 2))
+    right = next
+    expect(way.change_output(&s, other, way.rect(8, 0, 5, 4), 2, 60000))
+    expect(!scene.current(&s, &right))
+    expect(scene.desktop(&next, &s, other) && scene.changes(&s, &right, &next, &d))
+    expect_equal(way.damage_pixels(&d), 20)
+    expect(way.remove_output(&s, other) && !scene.current(&s, &next) && !scene.desktop(&next, &s, other))
+    fixture.finish(&c)
+    way.close(&s)
+}
+
+// Reject late presents on removed outputs and reset clocks when a server reopens.
+pub fn test_hotplug() {
+    var s = zeroed(way.Server)
+    expect(way.open(&s, null, 8, 5))
+    s.schedule_frames = true
+    var c = fixture.create(&s, 4, 3, 1)
+    expect(send(c.fd, [6, 3, 14], -1) && send(c.fd, [6, 3, 11], -1))
+    fixture.latch(&s, c.fd)
+    var f = zeroed(scene.Frame)
+    var next = zeroed(scene.Frame)
+    var d = zeroed(way.Region)
+    var clock = zeroed(scene.Clock)
+    let box = way.rect(0, 0, 8, 5)
+    let id = way.add_output(&s, box, 1, 120000)
+    let name = receive(c.fd, 2, 0)
+    expect(scene.begin_output(&f, &s, id) && scene.place(&f, 10, c.id, box, box))
+    expect(scene.tick(&clock, &s, id, 1000))
+    expect(way.remove_output(&s, id) && !scene.finish(&s, &f, 1001))
+    expect(name > 0 && receive(c.fd, 2, 1) == name)
+    expect_equal(os_wait_fd(c.fd, POLLIN, 0), 0)
+    let fresh = way.add_output(&s, box, 1, 90000)
+    expect(scene.wait(&clock, &s, fresh, 1001) == 0 && scene.desktop(&next, &s, fresh))
+    expect(scene.changes(&s, &f, &next, &d) && way.damage_pixels(&d) == 40)
+    expect(scene.finish(&s, &next, 1010))
+    // Callbacks retain creation order even when a newer wire ID is smaller.
+    expect(receive(c.fd, 14, 0) == 1010 && receive(c.fd, 11, 0) == 1010)
+    expect_equal(receive(c.fd, 1, 1), 11)
+    expect(scene.desktop(&f, &s, 1) && scene.finish(&s, &f, 1020))
+    expect_equal(os_wait_fd(c.fd, POLLIN, 0), 0)
+    fixture.finish(&c)
+    expect_equal(way.poll(&s, 100, -1), 1)
+    expect(scene.desktop(&f, &s, 1) && f.count == 0 && scene.tick(&clock, &s, 1, 1030))
+    way.close(&s)
+    expect(way.open(&s, null, 8, 5))
+    expect(!scene.current(&s, &f) && scene.wait(&clock, &s, 1, 0) == 0)
+    expect(scene.desktop(&next, &s, 1) && scene.changes(&s, &f, &next, &d))
+    expect_equal(way.damage_pixels(&d), 40)
+    way.close(&s)
+}
+
+// Reject invalid modes and leave a short enumeration buffer untouched.
+pub fn test_limits() {
+    var s = zeroed(way.Server)
+    expect(way.open(&s, null, 100, 100))
+    let b = way.rect(100, 0, 50, 100)
+    expect(!way.remove_output(&s, 1) && !way.change_output(&s, 1, b, 1, 60000))
+    expect(way.add_output(&s, b, 0, 60000) == 0 && way.add_output(&s, b, 1, 0) == 0)
+    expect_equal(way.add_output(&s, way.rect(0, 0, 5000, 100), 2, 60000), 0)
+    var ids = zeroed([way.MAX_OUTPUTS]i64)
+    for i in 1..way.MAX_OUTPUTS { expect(way.add_output(&s, b, 1, 60000) > 1) }
+    expect_equal(way.add_output(&s, b, 1, 60000), 0)
+    expect_equal(way.outputs(&s, ids[..1]), -1)
+    expect_equal(ids[0], 0)
+    expect_equal(way.outputs(&s, ids[..]), way.MAX_OUTPUTS)
+    for i in 0..way.MAX_OUTPUTS { expect_equal(ids[i], i + 1) }
+    way.close(&s)
+    expect(way.open(&s, null, 100, 100))
+    expect(way.add_output(&s, b, 1, 60000) > way.MAX_OUTPUTS)
+    way.close(&s)
+}
+
+// Drive independent virtual clocks at 60 and 75 Hz without integer drift or catch-up bursts.
+pub fn test_clock() {
+    var s = zeroed(way.Server)
+    expect(way.open(&s, null, 8, 5))
+    let other = way.add_output(&s, way.rect(8, 0, 5, 4), 1, 75000)
+    var a = zeroed(scene.Clock)
+    var b = zeroed(scene.Clock)
+    expect(scene.wait(&a, &s, 1, 100) == 0 && scene.tick(&a, &s, 1, 100))
+    expect(scene.tick(&b, &s, other, 100))
+    expect(scene.wait(&a, &s, 1, 100) == 17 && scene.wait(&b, &s, other, 100) == 14)
+    for i in 1..61 {
+        let deadline = 100 + (i * 1000 + 59) / 60
+        expect_equal(a.next, deadline)
+        expect_equal(scene.wait(&a, &s, 1, deadline), 0)
+        expect(scene.tick(&a, &s, 1, deadline))
+    }
+    expect(!scene.tick(&a, &s, 1, 99))
+    expect(scene.tick(&a, &s, 1, 3000200))
+    expect_equal(a.next, 3000217)
+    expect(way.change_output(&s, 1, way.rect(0, 0, 8, 5), 1, 50000))
+    expect(scene.wait(&a, &s, 1, 3000200) == 0 && scene.tick(&a, &s, 1, 3000200))
+    expect_equal(scene.wait(&a, &s, 1, 3000200), 20)
+    expect(way.remove_output(&s, other) && scene.wait(&b, &s, other, 200) == -1)
+    way.close(&s)
+}

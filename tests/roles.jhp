@@ -1,0 +1,259 @@
+import "../mod.jhp" as way
+import "../scene.jhp" as scene
+import "../testing/client.jhp" { bind, send, receive, read, commit }
+import "../testing/diagnostics.jhp" { expect_diagnostic }
+import "../testing/surface.jhp" as fixture
+import "../testing/surface.jhp" { child, latch }
+import libjihoop.linux { os_wait_fd, POLLIN }
+import std.testing { expect, expect_equal }
+
+fn popup(fd: i64, parent: i64, base: i64, anchor: i64, flags: i64, serial: i64) {
+    expect(send(fd, [5, 1, base], -1))
+    expect(send(fd, [base, 1, 2, 2], -1) && send(fd, [base, 2, anchor, 0, 1, 1], -1))
+    expect(send(fd, [base, 3, 8], -1) && send(fd, [base, 4, 8], -1) && send(fd, [base, 5, flags], -1))
+    expect(send(fd, [3, 0, base + 1], -1) && send(fd, [5, 2, base + 2, base + 1], -1))
+    expect(send(fd, [base + 2, 2, base + 3, parent, base], -1))
+    if serial != 0 { expect(send(fd, [base + 3, 1, 11, serial], -1)) }
+    expect(send(fd, [base, 6, 4, 0], -1) && send(fd, [base, 0], -1))
+    expect(send(fd, [base + 1, 6], -1))
+}
+
+fn map_popup(s: *way.Server, fd: i64, base: i64, expected_x: i64) -> *way.Window {
+    expect_equal(way.poll(s, 100, -1), 1)
+    expect_equal(receive(fd, 1, 1), base)
+    var message = zeroed([6]u32)
+    expect(read(fd, (&message) as *u8, 24))
+    expect(message[0] as i64 == base + 3 && message[1] == 0x180000)
+    expect(message[2] as i32 as i64 == expected_x && message[3] == 1 && message[4] == 2 && message[5] == 2)
+    let serial = receive(fd, base + 2, 0)
+    let w = way.window(s, s.last_window)
+    expect(serial > 0 && w.requested_serial == serial && w.acked_serial == 0 && !way.mapped(w))
+    expect(send(fd, [base + 2, 4, serial], -1) && commit(s, fd, base + 1, 14))
+    expect_equal(receive(fd, 14, 0), 0)
+    expect(way.mapped(w) && w.committed_serial == serial)
+    w
+}
+
+// Copy xdg_positioner state, flip a constrained menu and clip its transformed descendants.
+pub fn test_popup() {
+    var s = zeroed(way.Server)
+    expect(way.open(&s, null, 8, 6))
+    var c = fixture.create(&s, 4, 4, 0x447788)
+    let fd = c.fd
+    let root = way.window(&s, c.id)
+    expect(way.move(root, 4, 0))
+    expect(send(fd, [9, 0, 14, 0, 2, 2, c.stride, 1], -1))
+    popup(fd, 7, 20, 3, 4, 0)
+    let menu = map_popup(&s, fd, 20, 1)
+    expect(menu.parent_id == root.id && menu.popup == 23 && way.bounds(menu).x == 5)
+    expect(way.hit(&s, 5, 1) == menu && way.hit(&s, 7, 1) == root)
+    expect(way.move(root, 0, 0) && way.bounds(menu).x == 1)
+    popup(fd, 22, 24, 1, 0, 0)
+    let nested = map_popup(&s, fd, 24, 2)
+    expect(nested.parent_id == menu.id && way.bounds(nested).x == 3 && way.bounds(nested).y == 2)
+    expect(way.hit(&s, 4, 2) == nested)
+    var f = zeroed(scene.Frame)
+    expect(scene.begin(&f, &s, 12, 12))
+    expect(scene.place(&f, 5, c.id, way.rect(0, 0, 8, 8), way.rect(0, 0, 9, 10)))
+    let hit = scene.pick(&f, 8, 5)
+    expect(f.count == 3 && hit.id == nested.id && hit.root == c.id && hit.x == 1 && hit.y == 0)
+    expect(scene.pick(&f, 9, 5).id == 0)
+    expect(way.dismiss_popup(menu) && receive(fd, 27, 1) == 0 && receive(fd, 23, 1) == 0)
+    expect(!way.mapped(menu) && !way.mapped(nested) && way.mapped(root))
+    expect(send(fd, [27, 0], -1) && send(fd, [26, 0], -1) && send(fd, [25, 0], -1))
+    expect(send(fd, [23, 0], -1) && send(fd, [22, 0], -1) && send(fd, [21, 0], -1))
+    expect(way.poll(&s, 100, -1) == 1 && way.mapped(root))
+    fixture.finish(&c)
+    way.close(&s)
+}
+
+fn press(s: *way.Server, fd: i64) -> i64 {
+    expect(way.button(s, 0x110, true) && way.button(s, 0x110, false))
+    let serial = receive(fd, 12, 3)
+    expect(serial > 0 && receive(fd, 12, 3) > serial)
+    serial
+}
+
+// Deny an unknown serial and restore each owner as explicit popup grabs unwind.
+pub fn test_grab() {
+    var s = zeroed(way.Server)
+    expect(way.open(&s, null, 8, 6))
+    var a = fixture.create(&s, 4, 4, 0)
+    var c = fixture.create(&s, 4, 4, 0)
+    let fd = c.fd
+    let root = way.window(&s, c.id)
+    expect(bind(fd, "wl_seat", 5, 11) && send(fd, [11, 0, 12], -1))
+    expect(send(fd, [9, 0, 14, 0, 2, 2, c.stride, 1], -1))
+    expect(way.poll(&s, 100, -1) == 1 && receive(fd, 12, 0) > 0)
+    popup(fd, 7, 16, 1, 0, 999)
+    expect(way.poll(&s, 100, -1) == 1 && receive(fd, 19, 1) == 0 && s.popup_grab == 0)
+    expect(send(fd, [19, 0], -1) && send(fd, [18, 0], -1) && send(fd, [17, 0], -1))
+    expect_equal(way.poll(&s, 100, -1), 1)
+    popup(fd, 7, 20, 2, 0, press(&s, fd))
+    let menu = map_popup(&s, fd, 20, 3)
+    expect(s.popup_grab == menu.id && s.focused == menu && way.pointer_focus(menu))
+    expect(!way.keyboard_focus(root) && !way.pointer_focus(way.window(&s, a.id)))
+    popup(fd, 22, 24, 1, 0, press(&s, fd))
+    let nested = map_popup(&s, fd, 24, 2)
+    expect(s.popup_grab == nested.id && s.focused == nested)
+    expect(send(fd, [27, 0], -1) && way.poll(&s, 100, -1) == 1)
+    expect(s.popup_grab == menu.id && s.focused == menu)
+    expect(way.dismiss_grab(&s) && s.popup_grab == 0 && s.focused == root && s.pointer == null)
+    expect_equal(receive(fd, 23, 1), 0)
+    expect(way.pointer_focus(way.window(&s, a.id)))
+    fixture.finish(&a)
+    fixture.finish(&c)
+    way.close(&s)
+}
+
+// Commit a synchronized child and restack it below and above its parent.
+pub fn test_subsurface() {
+    var s = zeroed(way.Server)
+    expect(way.open(&s, null, 12, 8))
+    var c = fixture.create(&s, 4, 3, 0x006666)
+    let fd = c.fd
+    let root = way.window(&s, c.id)
+    let id = child(&s, &c)
+    let w = way.window(&s, id)
+    fixture.pixel(&c, 0, 0, 0x992211)
+    expect(commit(&s, fd, 12, 14))
+    expect(!way.mapped(w) && os_wait_fd(fd, POLLIN, 0) == 0)
+    latch(&s, fd)
+    expect_equal(receive(fd, 14, 0), 0)
+    expect(way.mapped(w) && w.x == 2 && w.y == 1 && way.hit(&s, 2, 1) == w)
+    expect(way.pointer_focus(w) && !way.keyboard_focus(w) && !way.raise(w))
+    expect(s.focused == root && s.pointer == w)
+    var ids = zeroed([1]i64)
+    expect(way.toplevels(&s, ids[..]) == 1 && ids[0] == c.id)
+    var f = zeroed(scene.Frame)
+    let clip = way.rect(0, 0, 12, 8)
+    expect(scene.begin(&f, &s, 12, 8) && scene.place(&f, 7, c.id, way.rect(0, 0, 8, 6), clip))
+    let picked = scene.pick(&f, 6, 2)
+    expect(f.count == 2 && picked.id == id && picked.root == c.id && picked.x == 1 && picked.y == 0)
+    var pixels = zeroed([96]u32)
+    expect(scene.render(&s, &f, (&pixels) as *u8, 384) && pixels[28] == 0xff992211)
+    expect(send(fd, [13, 3, 6], -1) && send(fd, [13, 1, 3, 1], -1))
+    expect_equal(way.poll(&s, 100, -1), 1)
+    expect(w.x == 2 && way.hit(&s, 2, 1) == w)
+    latch(&s, fd)
+    expect(w.x == 3 && way.hit(&s, 3, 1) == root && way.hit(&s, 4, 1) == w)
+    expect(send(fd, [13, 2, 6], -1))
+    latch(&s, fd)
+    expect(way.hit(&s, 3, 1) == w && way.move(root, 1, 1))
+    expect(way.bounds(w).x == 4 && way.bounds(w).y == 2 && way.hit(&s, 4, 2) == w)
+    expect(send(fd, [13, 0], -1) && way.poll(&s, 100, -1) == 1)
+    expect(way.window(&s, id) == null && s.pointer == null && s.focused == root)
+    fixture.finish(&c)
+    way.close(&s)
+}
+
+// Hold synchronized buffers and callbacks across wire ID reuse and pending requests.
+pub fn test_cached() {
+    var s = zeroed(way.Server)
+    expect(way.open(&s, null, 8, 8))
+    s.schedule_frames = true
+    var c = fixture.create(&s, 4, 3, 0x112233)
+    let fd = c.fd
+    let id = child(&s, &c)
+    let w = way.window(&s, id)
+    expect(send(fd, [12, 3, 15], -1) && commit(&s, fd, 12, 14))
+    expect(send(fd, [14, 0], -1) && way.poll(&s, 100, -1) == 1)
+    expect_equal(receive(fd, 1, 1), 14)
+    expect(send(fd, [9, 0, 14, 0, 3, 3, c.stride, 1], -1))
+    expect(send(fd, [12, 1, 14, 0, 0], -1) && send(fd, [12, 3, 16], -1))
+    latch(&s, fd)
+    expect(w.width == 2 && w.waiting == 1 && os_wait_fd(fd, POLLIN, 0) == 0)
+    expect(way.frame_done(w, w.commits, 100))
+    expect(receive(fd, 15, 0) == 100 && receive(fd, 1, 1) == 15 && os_wait_fd(fd, POLLIN, 0) == 0)
+    expect(send(fd, [12, 6], -1) && send(fd, [12, 6], -1))
+    expect(way.poll(&s, 100, -1) == 1 && w.width == 2 && w.waiting == 0)
+    expect(send(fd, [13, 5], -1) && way.poll(&s, 100, -1) == 1)
+    expect(w.width == 3 && w.waiting == 1 && receive(fd, 14, 0) == 0)
+    expect(way.frame_done(w, w.commits, 200) && receive(fd, 16, 0) == 200)
+    expect(commit(&s, fd, 12, 0) && !way.mapped(w))
+    expect(commit(&s, fd, 12, 14) && way.mapped(w))
+    expect(send(fd, [12, 0], -1) && send(fd, [3, 0, 17], -1) && send(fd, [13, 0], -1))
+    expect(way.poll(&s, 100, -1) == 1 && way.window(&s, id) == null && way.mapped(way.window(&s, c.id)))
+    fixture.finish(&c)
+    way.close(&s)
+}
+
+// Inherit synchronization through a desynchronized grandchild and hide it on parent unmap.
+pub fn test_ancestors() {
+    var s = zeroed(way.Server)
+    expect(way.open(&s, null, 8, 8))
+    var c = fixture.create(&s, 4, 3, 0x112233)
+    let fd = c.fd
+    let sub = child(&s, &c)
+    expect(send(fd, [3, 0, 15], -1) && send(fd, [11, 1, 16, 15, 12], -1))
+    expect(send(fd, [16, 5], -1) && send(fd, [16, 1, 1, 0], -1))
+    expect(commit(&s, fd, 15, 14))
+    let grandchild = way.window(&s, s.last_window)
+    expect(!way.mapped(grandchild) && commit(&s, fd, 12, 14))
+    expect(send(fd, [16, 1, -1, 0], -1))
+    latch(&s, fd)
+    expect(grandchild.parent_id == sub && way.mapped(grandchild) && way.bounds(grandchild).x == 3)
+    expect_equal(receive(fd, 14, 0), 0)
+    expect(send(fd, [12, 6], -1))
+    latch(&s, fd)
+    expect_equal(way.bounds(grandchild).x, 1)
+    expect(commit(&s, fd, 6, 0) && !way.mapped(grandchild))
+    expect(send(fd, [6, 6], -1) && way.poll(&s, 100, -1) == 1)
+    let serial = receive(fd, 7, 0)
+    expect(serial > 0 && send(fd, [7, 4, serial], -1))
+    fixture.submit(&s, &c)
+    expect(way.mapped(grandchild) && way.hit(&s, 1, 1) == grandchild)
+    fixture.finish(&c)
+    way.close(&s)
+}
+
+// Reject a cyclic subsurface tree and keep the other connection usable.
+pub fn test_cycle() { expect_diagnostic("kind 9 opcode 1", cycle) }
+
+fn cycle() -> i64 {
+    var s = zeroed(way.Server)
+    expect(way.open(&s, null, 8, 8))
+    var good = fixture.create(&s, 4, 3, 0)
+    var bad = fixture.create(&s, 4, 3, 0)
+    let fd = bad.fd
+    expect(bind(fd, "wl_subcompositor", 9, 11) && send(fd, [3, 0, 12], -1) && send(fd, [3, 0, 13], -1))
+    expect(send(fd, [11, 1, 14, 12, 13], -1) && send(fd, [11, 1, 15, 13, 12], -1))
+    expect(way.poll(&s, 100, -1) == 1 && way.window(&s, bad.id) == null)
+    fixture.submit(&s, &good)
+    fixture.finish(&bad)
+    fixture.finish(&good)
+    way.close(&s)
+    0
+}
+
+// Copy a pending region before its destruction and use its hole in transformed picking.
+pub fn test_input() {
+    var s = zeroed(way.Server)
+    expect(way.open(&s, null, 8, 8))
+    var a = fixture.create(&s, 4, 4, 0)
+    var b = fixture.create(&s, 4, 4, 0)
+    let fd = b.fd
+    expect(send(fd, [3, 1, 11], -1) && send(fd, [11, 1, 0, 0, 4, 4], -1))
+    expect(send(fd, [11, 2, 1, 1, 2, 2], -1) && send(fd, [6, 5, 11], -1))
+    expect(send(fd, [11, 1, 0, 0, 4, 4], -1) && send(fd, [11, 0], -1))
+    expect(way.poll(&s, 100, -1) == 1 && way.hit(&s, 1, 1).id == b.id)
+    latch(&s, fd)
+    expect(way.hit(&s, 1, 1).id == a.id && way.hit(&s, 3, 2).id == b.id)
+    var f = zeroed(scene.Frame)
+    let box = way.rect(0, 0, 8, 8)
+    expect(scene.begin(&f, &s, 8, 8) && scene.place(&f, 1, a.id, box, box) && scene.place(&f, 2, b.id, box, box))
+    expect(scene.pick(&f, 2, 2).id == a.id && scene.pick(&f, 6, 5).id == b.id)
+    expect(scene.locate(&f, 2, b.id, 2, 2).id == b.id)
+    let revision = s.revision
+    expect(send(fd, [6, 5, 0], -1))
+    latch(&s, fd)
+    expect(s.revision != revision && way.hit(&s, 1, 1).id == b.id && scene.pick(&f, 2, 2).id == a.id)
+    var next = zeroed(scene.Frame)
+    var damage = zeroed(scene.Region)
+    expect(scene.begin(&next, &s, 8, 8) && scene.place(&next, 1, a.id, box, box) &&
+           scene.place(&next, 2, b.id, box, box))
+    expect(scene.changes(&s, &f, &next, &damage) && damage.count == 0 && scene.pick(&next, 2, 2).id == b.id)
+    fixture.finish(&a)
+    fixture.finish(&b)
+    way.close(&s)
+}

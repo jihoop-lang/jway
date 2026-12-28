@@ -1,11 +1,15 @@
 # jway
 
-Run Wayland apps on a private Linux display, send input and capture the result.
+Arrange Wayland windows, compose scenes and test applications on a private Linux display.
 
 - [Capture a frame](start.md)
 - [Examples](#examples)
 
 ## Guides
+
+- [Workspace overview](overview.md) ![](@/jihoop/computer.svg) Search and move live windows, then inspect recent frames.
+- [Window policy](policy.md) ![](@/jihoop/chip.svg) Choose input targets and stacking order and handle resize requests.
+- [Scenes and outputs](scene.md) ![](@/jihoop/board.svg) Map input through the displayed layout and redraw changed areas.
 
 - [Private sessions](session.md) ![](@/jihoop/computer.svg) Start a client on an isolated socket and wait for its first frame.
 - [Embed the server](server.md) ![](@/jihoop/chip.svg) Own the event loop, track live windows and compose an output in Jihoop.
@@ -14,6 +18,12 @@ Run Wayland apps on a private Linux display, send input and capture the result.
 ## Examples
 
 Follow the gui example through a resize and a drag. All input stays on the private display.
+
+### Switch workspaces
+
+![A nested desktop with three live windows](@/overview.png)
+
+Use Super+Space to search your windows. [Run the desktop →](overview.md)
 
 ### Capture the output
 

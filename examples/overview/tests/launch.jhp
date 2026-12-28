@@ -1,0 +1,35 @@
+import "../launch.jhp" as launch
+import std.testing { expect, expect_equal }
+
+// Keep literal client arguments and launch demos only when requested or implicit.
+pub fn test_arguments() {
+    var defaults = zeroed(launch.Options)
+    expect(launch.parse(&defaults, zeroed([]str)) && defaults.demo)
+    var socket = zeroed(launch.Options)
+    expect(launch.parse(&socket, ["--socket", "/tmp/a b"]) && !socket.demo)
+    var command = zeroed(launch.Options)
+    expect(launch.parse(&command, ["--size", "640", "400", "--", "app", "a b", "", "--trace"]))
+    expect(!command.demo && command.width == 640 && command.height == 400)
+    expect_equal(command.command.len, 4)
+    expect_equal(command.command[1], "a b")
+    expect_equal(command.command[2], "")
+    expect_equal(command.command[3], "--trace")
+}
+
+fn invalid(args: []str) -> bool {
+    var options = zeroed(launch.Options)
+    !launch.parse(&options, args)
+}
+
+// Reject ambiguous launches and out-of-range dimensions before opening a socket.
+pub fn test_invalid() {
+    expect(invalid(["--demo", "--", "app"]))
+    expect(invalid(["--demo", "--demo"]))
+    expect(invalid(["--socket", "relative"]))
+    expect(invalid(["--", ""]))
+    expect(invalid(["--"]))
+    expect(invalid(["--size", "800", "383"]))
+    expect(invalid(["--size", "8193", "500"]))
+    expect(invalid(["--size", "0x10", "500"]))
+    expect(invalid(["--trace", ""]))
+}
