@@ -166,6 +166,20 @@ the changed textures. Moving and restacking reuse them. A new draw retires
 textures that left the scene. Release the cache before reusing either owner.
 Closing the window frees all remaining images.
 
+For a tiling layout, call `vk.images(&s, &w, &cache, ids, images)` once
+after `ui.clear`. Supply a slice of mapped window IDs and a writable
+`[var]ui.Image` slice of the same length, up to `way.MAX_WINDOWS` entries.
+Only include the workspace you intend to draw. An empty selection retires
+all uploaded textures. The call returns false for an unmapped ID or an
+upload failure. Use the results only on success.
+
+Each image matches the ID at the same index, even if the window is
+offscreen. Reorder or repeat an ID without uploading unchanged pixels.
+Use `ui.round_clip`, `ui.blit` and `ui.unclip` to draw each tile. The cache
+and the server own the images, including directly imported DMA-BUFs.
+Finish presenting the frame before polling, preparing another frame or
+closing either endpoint. See the [two-window example](../tests/vulkan.jhp).
+
 For native import, add `module direct = gpu.Direct(ui)` beside `vk`.
 Call `direct.install(&s, &w, &cache)` after opening both endpoints and
 before polling. Check the result. Keep the cache at a stable address,

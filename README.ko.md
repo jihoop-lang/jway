@@ -162,6 +162,12 @@ fn main(argc: i64, argv: **u8) {
   `server.revision`으로 변경을 감지하고 `way.hit`으로 창을 찾을 수 있습니다.
   다른 이벤트 루프와 함께 쓰려면 [서버 안내서](docs/ko/server.md)의
   `way.watches`를 참고하세요.
+- 타일링 컴포지터에서는 [`vk.images`](docs/ko/vulkan.md)로 현재 작업 공간의
+  창 이미지만 원하는 순서로 빌립니다. 각 이미지의 위치와 크기, 클리핑은
+  캔버스에서 직접 정합니다.
+- `import jway.input.keys as keys`로 자동화와 같은 물리 키 이름을 씁니다.
+  `keys.code("Return")`은 28을, `keys.physical("?", true)`와 `keys.code("/")`는
+  모두 53을 반환합니다. 모르는 키는 0입니다.
 - [헤드리스 드라이버](examples/driver.jhp)는 창 관리와 제어 루프의 예입니다.
   `out/jway /absolute/private/socket WIDTH HEIGHT`로 입력 제어기 없이
   서버를 실행할 수 있습니다. `--control`을 쓰려면 표준 입력으로 로컬 소켓을

@@ -1,5 +1,6 @@
 import "display.jhp" { Window, TIMEOUT, abort_display, call, request, required }
 import "window.jhp" { change, sync }
+import "../input/keys.jhp" as keyboard
 import std.arena as mem
 import std.result { Result, Err }
 import std.string { append, view }
@@ -22,37 +23,8 @@ pub fn text(w: *Window, commit: str, preedit: str, first: i64, last: i64) {
 
 pub fn raw_key(w: *Window, code: i64, down: bool) { change(w, "key", code, down as i64) }
 
-// US keyboard rows. Non-ASCII characters go through text-input-v3.
-struct Row { first: i64, keys: str, shifted: str }
-
-fn physical(ch: str, shift: bool) -> i64 {
-    if ch.len != 1 { return 0 }
-    let rows = [
-        Row { first: 2, keys: "1234567890-=", shifted: "!@#$%^&*()_+" },
-        Row { first: 16, keys: "qwertyuiop[]", shifted: "QWERTYUIOP{}" },
-        Row { first: 30, keys: "asdfghjkl;'", shifted: "ASDFGHJKL:\"" },
-        Row { first: 41, keys: "\x60", shifted: "~" },
-        Row { first: 43, keys: "\\", shifted: "|" },
-        Row { first: 44, keys: "zxcvbnm,./", shifted: "ZXCVBNM<>?" },
-        Row { first: 57, keys: " ", shifted: " " },
-    ]
-    for row in rows {
-        let keys = if shift { row.shifted } else { row.keys }
-        for i in 0..keys.len {
-            if ch[0] == keys[i] { return row.first + i }
-        }
-    }
-    0
-}
-
 fn code(w: *Window, name: str) -> i64 {
-    let names = ["Escape", "BackSpace", "Tab", "Return", "Ctrl", "Shift", "Alt", "Space",
-        "Home", "Up", "PageUp", "Left", "Right", "End", "Down", "PageDown", "Insert", "Delete", "Super"]
-    let codes = [1, 14, 15, 28, 29, 42, 56, 57, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 125]
-    for i, key in names {
-        if name == key { return codes[i] }
-    }
-    let n = physical(name, false)
+    let n = keyboard.code(name)
     if n == 0 { abort_display(w.display, format(w.display.ctx.mem, f"unknown key {name}")) }
     n
 }
@@ -72,8 +44,8 @@ pub fn key(w: *Window, shortcut: str) {
 
 pub fn type_text(w: *Window, value: str) {
     for ch in chars(value) {
-        let plain = physical(ch, false)
-        let shifted = physical(ch, true)
+        let plain = keyboard.physical(ch, false)
+        let shifted = keyboard.physical(ch, true)
         if plain != 0 { call(w.display, "chord", w.id, 0, 0, str([plain as u8])); }
         else if shifted != 0 { call(w.display, "chord", w.id, 0, 0, str([42u8, shifted as u8])); }
         else if ch == "\n" { key(w, "Return") }

@@ -1,9 +1,23 @@
 // Use a nonblocking pipe for the wire records. No host input node is opened.
 import "../input/evdev.jhp" *
+import "../input/keys.jhp" as keys
+import std.testing { expect_equal }
 import libjihoop.linux { Pipe, os_pipe, os_close, os_write, os_wait_fd, POLLIN }
 
 struct Fixture { d: Device, tx: i64 }
 struct Record { seconds: i64, micros: i64, kind: u16, code: u16, value: i32 }
+
+// Use the same physical codes for compositor bindings and automated input.
+pub fn test_names() {
+    expect_equal(keys.code("Return"), 28)
+    expect_equal(keys.code("Ctrl"), 29)
+    expect_equal(keys.code("Left"), 105)
+    expect_equal(keys.code("Space"), keys.physical(" ", false))
+    expect_equal(keys.code("/"), 53)
+    expect_equal(keys.physical("?", true), keys.code("/"))
+    expect_equal(keys.physical("A", true), keys.code("a"))
+    for name in ["", "Alt+j", "?", "한", "Nonexistent"] { expect_equal(keys.code(name), 0) }
+}
 
 fn setup(f: *Fixture) -> bool {
     var pair = zeroed(Pipe)

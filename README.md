@@ -162,6 +162,12 @@ connected Unix socket. See [the external consumer](tests/consumer.jhp).
 - `way.scene` borrows visible snapshots and planes in stacking order. Use
   `server.revision` to detect changes, `way.hit` to locate a window and
   `way.watches` to integrate another event loop. See [server lifetimes](docs/server.md).
+- A tiling compositor can call [`vk.images`](docs/vulkan.md#write-your-own-compositor)
+  to borrow the current workspace's images in its own order. Set the clips,
+  sizes and positions on the canvas before presenting the frame.
+- `import jway.input.keys as keys` shares physical key names with automation.
+  `keys.code("Return")` returns 28. `keys.physical("?", true)` and
+  `keys.code("/")` both return 53. Unknown keys return zero.
 - The [headless driver](examples/driver.jhp) is one policy and control loop.
   Run `out/jway /absolute/private/socket WIDTH HEIGHT` for a server without
   an input controller. `--control` requires an inherited local socket on

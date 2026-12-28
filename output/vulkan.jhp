@@ -91,21 +91,19 @@ pub module Direct(comptime G: DmaCanvas) {
     }
 }
 
-fn visible(view: *way.Scene, id: i64) -> bool {
-    var i = 0
-    while i < view.count {
-        if view.layers[i].id == id && view.layers[i].plane == null { return true }
-        i += 1
+fn uses_texture(windows: []*way.Window, id: i64) -> bool {
+    for client in windows {
+        if client.id == id && client.plane == null { return true }
     }
     false
 }
 
 pub module Vulkan(comptime G: Canvas) {
-    fn retire(w: *G.Window, cache: *Cache(G.Window, G.Image), view: *way.Scene) {
+    fn retire(w: *G.Window, cache: *Cache(G.Window, G.Image), windows: []*way.Window) {
         var i = 0
         while i < way.MAX_WINDOWS {
             let t = &cache.textures[i]
-            if t.id != 0 && (view == null || !visible(view, t.id)) {
+            if t.id != 0 && !uses_texture(windows, t.id) {
                 G.free_image(w, t.image)
                 *t = zeroed(Texture(G.Image))
             }
@@ -116,20 +114,22 @@ pub module Vulkan(comptime G: Canvas) {
     pub fn release(w: *G.Window, cache: *Cache(G.Window, G.Image)) {
         if w == null || cache == null || cache.owner != w { return }
         if cache.bindings != null && cache.server.direct_importer == &cache.opaque { return }
-        retire(w, cache, null)
+        retire(w, cache, zeroed([]*way.Window))
         cache.bindings = null
         cache.owner = null
         cache.server = null
     }
 
-    fn paint(w: *G.Window, cache: *Cache(G.Window, G.Image), l: *way.Layer) -> bool {
+    fn image(w: *G.Window, cache: *Cache(G.Window, G.Image), l: *way.Window, out: *G.Image) -> bool {
         var i = 0
         if l.plane != null {
             // Only use images imported by this cache. A snapshot requested
             // by a diagnostic client never replaces the sampled image.
             if cache.bindings == null || cache.server.direct_importer != &cache.opaque { return false }
             while i < IMPORTS && cache.bindings[i].plane != l.plane { i += 1 }
-            return i < IMPORTS && G.blit(w, cache.bindings[i].image, G.rect(l.x, l.y, l.width, l.height))
+            if i == IMPORTS { return false }
+            *out = cache.bindings[i].image
+            return true
         }
         var empty = -1
         while i < way.MAX_WINDOWS && cache.textures[i].id != l.id {
@@ -146,7 +146,31 @@ pub module Vulkan(comptime G: Canvas) {
             t.id = l.id
             t.frame = l.frame
         }
-        G.blit(w, t.image, G.rect(l.x, l.y, l.width, l.height))
+        *out = t.image
+        true
+    }
+
+    // Select the complete set of windows for one frame before drawing any
+    // of them. The policy can now place, scale or clip each image itself.
+    // Borrow the results only until the next dispatch, draw or images call.
+    pub fn images(s: *way.Server, w: *G.Window, cache: *Cache(G.Window, G.Image),
+                  ids: []i64, out: [var]G.Image) -> bool {
+        if s == null || s.arena == null || w == null || cache == null ||
+           (cache.owner != null && (cache.owner != w || cache.server != s)) ||
+           ids.len > way.MAX_WINDOWS || ids.len != out.len { return false }
+        var windows = zeroed([way.MAX_WINDOWS]*way.Window)
+        for i, id in ids {
+            let client = way.window(s, id)
+            if !way.mapped(client) { return false }
+            windows[i] = client
+        }
+        cache.owner = w
+        cache.server = s
+        retire(w, cache, windows[..ids.len])
+        for i in 0..ids.len {
+            if !image(w, cache, windows[i], &out[i]) { return false }
+        }
+        true
     }
 
     // Queue back-to-front textured draws between clear and present. The caller
@@ -157,11 +181,15 @@ pub module Vulkan(comptime G: Canvas) {
            (cache.owner != null && (cache.owner != w || cache.server != s)) ||
            !way.scene(s, &view) ||
            !G.clip(w, G.rect(0, 0, view.width, view.height)) { return false }
-        cache.owner = w
-        cache.server = s
-        retire(w, cache, &view)
-        var i = 0
-        while i < view.count && paint(w, cache, &view.layers[i]) { i += 1 }
-        G.unclip(w) && i == view.count
+        var ids = zeroed([way.MAX_WINDOWS]i64)
+        var textures = zeroed([way.MAX_WINDOWS]G.Image)
+        for i in 0..view.count { ids[i] = view.layers[i].id }
+        var ok = images(s, w, cache, ids[..view.count], textures[..view.count])
+        for i in 0..view.count {
+            if !ok { break }
+            let layer = &view.layers[i]
+            ok = G.blit(w, textures[i], G.rect(layer.x, layer.y, layer.width, layer.height))
+        }
+        G.unclip(w) && ok
     }
 }

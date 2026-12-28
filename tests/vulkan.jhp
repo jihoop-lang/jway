@@ -38,6 +38,16 @@ fn main() -> i64 {
        !send(peer, [9, 0, 10, 0, 2, 2, 8, 0], -1) || !submit(&s, peer) ||
        receive(peer, 10, 0) != 0 || !compare(&s, &w, &cache) { return 3 }
     let top = s.focused
+    // Collect in policy order and paint the two surfaces into custom
+    // rectangles. The server's original stacking order stays intact.
+    var images = zeroed([2]ui.Image)
+    if !ui.clear(&w, 0x345678) ||
+       !vk.images(&s, &w, &cache, [top.id, base.id], images[..]) ||
+       !ui.blit(&w, images[1], ui.rect(0, 0, 2, 2)) ||
+       !ui.blit(&w, images[0], ui.rect(4, 1, 2, 2)) || !ui.present(&w) { return 14 }
+    let placed = ui.read_pixels(&w) as *u32
+    if placed == null || placed[0] != 0xff000005 || placed[18] != 0xff55aa88 ||
+       placed[4] != 0xff345678 || s.focused != top { return 15 }
     if !way.move(top, -1, 1) || !compare(&s, &w, &cache) ||
        !way.fullscreen(top, true) || !compare(&s, &w, &cache) ||
        !way.focus(base) || !compare(&s, &w, &cache) { return 4 }

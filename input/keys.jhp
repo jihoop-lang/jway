@@ -1,0 +1,33 @@
+// US keyboard rows. Non-ASCII characters go through text-input-v3.
+struct Row { first: i64, keys: str, shifted: str }
+
+pub fn physical(ch: str, shift: bool) -> i64 {
+    if ch.len != 1 { return 0 }
+    let rows = [
+        Row { first: 2, keys: "1234567890-=", shifted: "!@#$%^&*()_+" },
+        Row { first: 16, keys: "qwertyuiop[]", shifted: "QWERTYUIOP{}" },
+        Row { first: 30, keys: "asdfghjkl;'", shifted: "ASDFGHJKL:\"" },
+        Row { first: 41, keys: "\x60", shifted: "~" },
+        Row { first: 43, keys: "\\", shifted: "|" },
+        Row { first: 44, keys: "zxcvbnm,./", shifted: "ZXCVBNM<>?" },
+        Row { first: 57, keys: " ", shifted: " " },
+    ]
+    for row in rows {
+        let keys = if shift { row.shifted } else { row.keys }
+        for i in 0..keys.len {
+            if ch[0] == keys[i] { return row.first + i }
+        }
+    }
+    0
+}
+
+// Resolve an unshifted US key or a named evdev key. Unknown names return 0.
+pub fn code(name: str) -> i64 {
+    let names = ["Escape", "BackSpace", "Tab", "Return", "Ctrl", "Shift", "Alt", "Space",
+        "Home", "Up", "PageUp", "Left", "Right", "End", "Down", "PageDown", "Insert", "Delete", "Super"]
+    let codes = [1, 14, 15, 28, 29, 42, 56, 57, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 125]
+    for i, key in names {
+        if name == key { return codes[i] }
+    }
+    physical(name, false)
+}

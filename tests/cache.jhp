@@ -67,6 +67,45 @@ module Counter {
 module vk = gpu.Vulkan(Counter)
 module direct = gpu.Direct(Counter)
 
+// Select a workspace, reuse its textures across reordering and reject stale or mismatched requests.
+pub fn test_images() -> i64 {
+    var s = zeroed(way.Server)
+    var w = zeroed(Counter.Window)
+    var other = zeroed(Counter.Window)
+    var cache = zeroed(gpu.Cache(Counter.Window, Counter.Image))
+    if !way.open(&s, null, 4, 4) { return 1 }
+    let a = connect(&s)
+    let b = connect(&s)
+    let file = backing(0x1234)
+    if !prepare(&s, a, file, 12) || !submit(&s, a) { return 2 }
+    let first = s.focused.id
+    if !prepare(&s, b, file, 12) || !submit(&s, b) { return 3 }
+    let second = s.focused.id
+    var out = zeroed([2]Counter.Image)
+    w.active = true
+    if !vk.images(&s, &w, &cache, [first], out[..1]) ||
+       w.uploads != 1 || w.draws != 0 || !out[0].live { return 4 }
+    if vk.images(&s, &other, &cache, [second], out[..1]) ||
+       vk.images(&s, &w, &cache, [second], out[..]) ||
+       vk.images(&s, &w, &cache, [second, -1], out[..]) ||
+       w.releases != 0 || w.uploads != 1 { return 5 }
+    if !way.move(s.focused, 7, 0) ||
+       !vk.images(&s, &w, &cache, [second, first], out[..]) ||
+       !vk.images(&s, &w, &cache, [first, second], out[..]) ||
+       !out[1].live || w.uploads != 2 || w.releases != 0 { return 6 }
+    if !vk.images(&s, &w, &cache, [second, second], out[..]) ||
+       w.releases != 1 || w.uploads != 2 { return 7 }
+    os_close(b)
+    if way.poll(&s, 100, -1) != 1 || vk.images(&s, &w, &cache, [second], out[..1]) ||
+       !vk.images(&s, &w, &cache, zeroed([]i64), out[..0]) || w.releases != 2 { return 8 }
+    os_close(file)
+    os_close(a)
+    way.close(&s)
+    vk.release(&w, &cache)
+    if w.releases != 2 { return 9 }
+    0
+}
+
 // Bound retained images, retry after exhaustion and switch one surface between SHM and DMA-BUF.
 pub fn test_bindings() -> i64 {
     var s = zeroed(way.Server)
@@ -93,6 +132,9 @@ pub fn test_bindings() -> i64 {
        w.imports != 128 || w.retired != 0 { return 6 }
     if !commit(&s, fd, 6, 14) || !vk.draw(&s, &w, &c) || w.last != 1 ||
        w.reads != 0 || w.releases != 1 || w.uploads != 1 { return 7 }
+    var out = zeroed([1]Counter.Image)
+    if !vk.images(&s, &w, &c, [s.focused.id], out[..]) ||
+       out[0].id != 1 || w.reads != 0 || w.uploads != 1 { return 13 }
     let pixels = way.snapshot(s.focused)
     if pixels == null || pixels[0] != 1 || !vk.draw(&s, &w, &c) || w.reads != 1 ||
        w.uploads != 1 || w.last != 1 { return 8 }
