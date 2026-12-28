@@ -1,4 +1,4 @@
-import "../testing/fixture.jhp" { client, consumer, manual, server }
+import "../testing/fixture.jhp" { client, server }
 import std.build { Context, executable, jihoop, read, run, set_env }
 import std.testing { expect, expect_equal }
 
@@ -16,13 +16,4 @@ pub fn test_hello(ctx: *Context) {
     let image = read(ctx, direct)
     expect(image.len == 54 + 960 * 640 * 4 && image[..2] == "BM")
     expect_equal(image, read(ctx, compiled))
-}
-
-// Compile the bilingual README example as a separate consumer.
-pub fn test_manual(ctx: *Context) {
-    server(ctx)
-    let source = manual(ctx, "README.md", "README.ko.md")
-    expect_equal(source, manual(ctx, "docs/session.md", "docs/ko/session.md"))
-    consumer(ctx, source, "", ctx.opt, client(ctx))
-    expect(read(ctx, format(ctx.mem, f"{ctx.tmp}/output.bmp")).len > 54)
 }

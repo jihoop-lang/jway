@@ -1,9 +1,8 @@
-import std.vec
 import std.build { Context, executable, jihoop }
 import std.string { to_c }
-import std.task { capture, set_env, unset_env, read, write }
-import std.testing { expect_equal, expect, expect_image, expect_dynamic_image, expect_command, AnyOutput, includes }
-import std.text { trim, split, starts_with }
+import std.task { capture, set_env, unset_env, write }
+import std.testing { expect_equal, expect_image, expect_dynamic_image, expect_command, AnyOutput, includes }
+import std.text { trim }
 import libjihoop.linux { os_file_info, os_symlink }
 
 pub fn exists(ctx: *Context, path: str) -> bool {
@@ -54,8 +53,7 @@ pub fn kms_check(ctx: *Context) -> str {
     path
 }
 
-// Keep checkout names out of generated Jihoop source and use the same
-// dependency declarations for the documented and compiled examples.
+// Compile a separate package against the public jway and canvas APIs.
 pub fn consumer(ctx: *Context, source: str, canvas: str, opt: str, arg: str) {
     let tmp = ctx.tmp
     expect_equal(os_symlink(to_c(ctx.mem, ctx.root), to_c(ctx.mem, format(ctx.mem, f"{tmp}/jway-src"))), 0)
@@ -69,30 +67,4 @@ pub fn consumer(ctx: *Context, source: str, canvas: str, opt: str, arg: str) {
     write(ctx, format(ctx.mem, f"{tmp}/main.jhp"), source)
     if arg.len > 0 { jihoop(ctx, ["-C", tmp, "run", "--offline", opt, "main.jhp", "--", arg]) }
     else { jihoop(ctx, ["-C", tmp, "run", "--offline", opt, "main.jhp"]) }
-}
-
-fn snippets(ctx: *Context, path: str) -> []str {
-    let blocks = vec.new(str, ctx.mem)
-    for i, part in split(read(ctx, path), "\x60\x60\x60") {
-        if i % 2 != 0 { vec.push(blocks, part) }
-    }
-    vec.view(blocks)
-}
-
-// The English and Korean guides run identical commands and include exactly
-// one complete Jihoop example each.
-pub fn manual(ctx: *Context, en: str, ko: str) -> str {
-    let english = snippets(ctx, en)
-    let korean = snippets(ctx, ko)
-    expect_equal(english.len, korean.len)
-    var code: str = ""
-    for i, block in english {
-        expect_equal(block, korean[i])
-        if starts_with(block, "jihoop\n") {
-            expect(code.len == 0)
-            code = block[7..]
-        }
-    }
-    expect(code.len > 0)
-    code
 }

@@ -1,6 +1,6 @@
 # jway 1.0.0
 
-[Manual](https://jihoop-lang.github.io/jway/) · [한국어](README.ko.md) · [Jihoop API](mod.jhp) · [Automation API](automation.jhp) · [Apache-2.0](LICENSE)
+[Manual](https://jihoop-lang.github.io/jway/) · [Korean](README.ko.md) · [Jihoop API](mod.jhp) · [Automation API](automation.jhp) · [Apache-2.0](LICENSE)
 
 Write a Wayland compositor in Jihoop. Keep focus, placement and input
 policy in your own event loop. Use the same server to run applications on
@@ -161,8 +161,8 @@ can pass its own `*Context` directly to `way.session`.
 | `sync(w)`, `wait_pixels(w, predicate)` | A pong confirms dispatch. Use a pixel predicate for asynchronous drawing. Deadlines are in milliseconds. |
 | `focus(w)`, `blur(w)`, `move(w,x,y)`, `resize(w,width,height)`, `fullscreen(w,true)` | Raise, unfocus or configure a window. Use `inspect` to wait for fullscreen dimensions. |
 | `key(w,"Ctrl+Shift+c")`, `key_down`, `key_up`, `raw_key` | Send a shortcut or individual Linux key events to the focused window. The US keymap uses the client's XKB data. |
-| `type_text(w,"hello 한글")`, `text(w,"한","글",3,3)` | ASCII uses keys. Other characters require text-input-v3. Preedit cursor positions are UTF-8 byte offsets or both −1. |
-| `try_text(w,"","한",1,1)` | Return a `Result(str, str)` so a rejected preedit or a focus change can be checked without closing the display. |
+| `type_text(w,"café")`, `text(w,"caf","é",2,2)` | ASCII uses keys. Other characters require text-input-v3. Preedit cursor positions are UTF-8 byte offsets or both −1. |
+| `try_text(w,"","é",1,1)` | Inspect a `Result(str, str)` without closing the display. This cursor is invalid because byte offset 1 splits `é`. |
 | `motion(w,x,y)`, `click(w)`, `button(w,"left",true)`, `drag(w,x1,y1,x2,y2,8)`, `scroll(w,-10,0)` | Coordinates are logical and relative to the window at gesture start. A client can request a move using the current press serial. |
 | `clipboard_set(d,value)`, `clipboard_get(d)`, `clipboard_clear(d)` | Exchange UTF-8 selections with the focused client, up to 256 KiB. |
 | `advance(d,ms)`, `frame_stats(d)` | Control presentation time and inspect rendered pixels, transfers and time in a [private session](docs/session.md). |

@@ -83,13 +83,6 @@ pub fn test_scene(ctx: *Context) {
     fixture.consumer(ctx, read(ctx, "tests/vulkan.jhp"), canvas, ctx.opt, "")
 }
 
-// Execute the matching compositor program from both language editions.
-pub fn test_manual(ctx: *Context) {
-    ctx.timeout_ms = 15000
-    let source = fixture.manual(ctx, "docs/vulkan.md", "docs/ko/vulkan.md")
-    fixture.consumer(ctx, source, fixture.standalone(ctx), "-O3", "")
-}
-
 // Use the same compositor source with the full gui and its locked dependencies.
 pub fn test_desktop(ctx: *Context) {
     let gui = format(ctx.mem, f"{ctx.root}/../gui")

@@ -28,8 +28,9 @@ Look for these opportunities even when the request only mentions the app.
    Avoid adding public APIs for hypothetical needs.
 4. Test the behavior in the owning component and the original user workflow.
    Cover boundary and failure cases, check affected consumers and remove
-   obsolete workarounds. Update user-facing docs and examples in English and
-   Korean when behavior changes.
+   obsolete workarounds. Keep default docs and examples in English and
+   Korean translations in `*.ko.md` or `docs/ko/`. Test program behavior
+   independently of how each edition presents its examples.
 5. Before finishing, review any remaining workarounds. If an upstream fix
    is outside the task or the source is unavailable, report the reproducer,
    impact, relevant paths and a concrete proposed fix. Keep any necessary
@@ -107,8 +108,7 @@ The shared instructions above come from the [workspace guide](../.github/AGENTS.
 When refreshing them, keep this section with the project.
 
 - Read the [README](README.md) for the supported Wayland protocols and
-  the limits of the output and seat implementations. Keep [README.ko.md](README.ko.md)
-  in sync.
+  the limits of the output and seat implementations.
 - Keep the server in Jihoop. The shared-memory path must work without a
   C compiler, libwayland, wlroots, a GPU or a desktop session. Keep EGL
   imports in the optional backend under `output/`. Keep Vulkan composition
