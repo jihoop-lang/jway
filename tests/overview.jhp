@@ -11,6 +11,9 @@ import std.text { contains }
 // Stage the launcher, preserve empty and spaced arguments, and return the client's status.
 pub fn test_launch(ctx: *Context) {
     let bin = check.stage(ctx)
+    for name in ["JihoopGori-Regular.ttf", "JihoopGori-Bold.ttf", "OFL.txt"] {
+        expect(exists(ctx, format(ctx.mem, f"{ctx.tmp}/overview/assets/{name}")))
+    }
     expect_equal(capture(ctx, [bin, "--version"]), format(ctx.mem, f"jway-overview {manifest.project().version}\n"))
     expect(contains(capture(ctx, [bin, "--help"]), "Super+Space"))
     reject(ctx, [bin, "--socket", "relative"], 2, "--socket")

@@ -21,8 +21,8 @@ pub struct Paint {
 
 pub fn load(p: *Paint, w: *g.Window, env: **u8) -> bool {
     p.w = w
-    p.body = g.bundled_font(w, env, false)
-    p.bold = g.bundled_font(w, env, true)
+    p.body = g.interface_font(w, env, false)
+    p.bold = g.interface_font(w, env, true)
     p.temp = mem.arena()
     p.body != null && p.bold != null
 }

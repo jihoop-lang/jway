@@ -12,7 +12,7 @@ pub fn dependencies() = [
     git("image", "https://github.com/jihoop-lang/image.git", rev("2a30a1c688a20c7fbe40c885abd5734a2f03cba2")),
     git("tui", "https://github.com/jihoop-lang/tui.git", rev("20a31306c26d2175284b5b1edf0750dbb9e00dd4")),
     path("jway", "../.."),
-    git("gui", "https://github.com/jihoop-lang/gui.git", rev("6538327b55f2c02f6aab66b92eae5cef35982595")),
+    git("gui", "https://github.com/jihoop-lang/gui.git", rev("d76946c05e64c75a76c28292e62b1de372308c72")),
 ]
 
 pub fn resources() = [file("@jway/LICENSE", "LICENSE"), tree("@gui/assets", "assets")]

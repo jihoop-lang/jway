@@ -15,6 +15,8 @@ keep `assets` next to `bin` and run `bin/jway-overview`.
 
 To build from a jway checkout, use Git and
 [Jihoop 0.26.0 or newer](https://jihoop-lang.github.io/jihoop/#install).
+The build stages Jihoop Gori and its license from the locked GUI package
+in `out/overview/assets`.
 
 ```sh
 jihoop -C examples/overview fetch --locked
