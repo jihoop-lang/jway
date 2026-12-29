@@ -3,7 +3,7 @@
 import "../mod.jhp" as way
 import "../scene.jhp" as scene
 import "../testing/surface.jhp" as fixture
-import "../testing/client.jhp" { bind, receive, send, commit }
+import "../testing/client.jhp" { bind, bind_version, receive, send, commit }
 import std.testing { expect, expect_equal }
 
 include "../examples/vulkan/seat.jhp"
@@ -80,6 +80,47 @@ pub fn test_child() {
     expect(!way.moving(root) && root.x == 3 && root.y == 4 && seat.pressed == 0)
     fixture.finish(&c)
     way.close(&s)
+}
+
+// Keep the pointer on the pressed client while any button remains down.
+pub fn test_held_buttons() {
+    var s = zeroed(way.Server)
+    expect(way.open(&s, null, 12, 10))
+    defer way.close(&s)
+    var a = fixture.create(&s, 4, 3, 0)
+    connect_pointer(&s, &a)
+    expect(way.button(&s, 0x110, true) && way.button(&s, 0x111, true))
+    expect(way.button(&s, 0x110, false))
+    var b = fixture.create(&s, 4, 3, 0)
+    expect(s.focused.id == b.id && s.pointer.id == a.id)
+    expect(way.button(&s, 0x111, false))
+    var c = fixture.create(&s, 4, 3, 0)
+    expect(s.focused.id == c.id && s.pointer.id == c.id)
+    fixture.finish(&a)
+    fixture.finish(&b)
+    fixture.finish(&c)
+}
+
+// Retiring a pointer or clearing focus cancels any held buttons on that device.
+pub fn test_cancel_buttons() {
+    var s = zeroed(way.Server)
+    expect(way.open(&s, null, 12, 10))
+    defer way.close(&s)
+    var a = fixture.create(&s, 4, 3, 0)
+    expect(bind_version(a.fd, "wl_seat", 5, 15, 5) && send(a.fd, [15, 0, 16], -1))
+    expect(way.poll(&s, 100, -1) == 1 && way.button(&s, 0x112, true))
+    expect(send(a.fd, [16, 1], -1) && way.poll(&s, 100, -1) == 1)
+    var b = fixture.create(&s, 4, 3, 0)
+    expect(s.pointer.id == b.id)
+    connect_pointer(&s, &b)
+    expect(way.button(&s, 0x111, true))
+    way.clear_pointer(&s)
+    expect(way.pointer_focus(way.window(&s, b.id)))
+    var c = fixture.create(&s, 4, 3, 0)
+    expect(s.pointer.id == c.id)
+    fixture.finish(&a)
+    fixture.finish(&b)
+    fixture.finish(&c)
 }
 
 // Coalesce resize motion and move the anchored edges only after each client commit.

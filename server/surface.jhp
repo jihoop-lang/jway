@@ -38,7 +38,7 @@ fn show(w: *Window) -> bool {
     notify_outputs(w.client, w, 0)
     if w.top != 0 {
         if s.auto_focus && s.popup_grab == 0 {
-            if s.pointer != null && s.pointer.client.press != 0 { return raise(w) && keyboard_focus(w) }
+            if s.pointer != null && s.pointer.client.buttons != 0 { return raise(w) && keyboard_focus(w) }
             return focus(w)
         }
         s.depth += 1

@@ -61,6 +61,10 @@ parent closes first. Only the parent delivers input in this mode.
 
 ## Window and input API
 
+If a new window takes keyboard focus during a drag, send motion, scrolling
+and button releases to the original window. Call `way.focus` afterward to
+switch both targets.
+
 | Operation | What to expect |
 | --- | --- |
 | `window(d, title, app)`, `try_window(d, title, app, timeout)` | Wait for a mapped top-level by exact title and/or the connecting process ID. |
