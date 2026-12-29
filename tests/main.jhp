@@ -1,6 +1,7 @@
 // Core cases use only the native compiler and local Linux interfaces.
 pub import "cli.jhp" as cli
 pub import "server.jhp" as protocol
+pub import "receiver.jhp" as receiver
 pub import "damage.jhp" as damage
 pub import "outputs.jhp" as outputs
 pub import "scene.jhp" as scene

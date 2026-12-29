@@ -41,28 +41,48 @@ pub fn bind_version(fd: i64, name: *u8, kind: i64, id: i64, version: i64) -> boo
     socket.send_all(fd, (&data) as *u8, size, -1) == size
 }
 
-pub fn read(fd: i64, data: *u8, size: i64) -> bool {
+// A nested compositor may be drawing a frame when a request reaches
+// its socket. Use one monotonic deadline across unrelated events,
+// partial headers, payloads and interrupted waits.
+fn read_until(fd: i64, data: *u8, size: i64, deadline: i64) -> bool {
     var done = 0
     while done < size {
-        if os_wait_fd(fd, POLLIN, 100) != 1 { return false }
+        let now = os_millis()
+        if now < 0 || now >= deadline { return false }
+        let ready = os_wait_fd(fd, POLLIN, deadline - now)
+        if ready == -4 { continue }
+        if ready != 1 { return false }
         let n = os_read(fd, data + done, size - done)
+        if n == -4 || n == -11 { continue }
         if n <= 0 { return false }
         done += n
     }
     true
 }
 
-pub fn receive(fd: i64, object: i64, opcode: i64) -> i64 {
+pub fn read(fd: i64, data: *u8, size: i64) -> bool {
+    read_until(fd, data, size, os_millis() + 100)
+}
+
+pub fn receive_until(fd: i64, object: i64, opcode: i64, deadline: i64) -> i64 {
     var packet = zeroed([128]u32)
     while true {
-        if !read(fd, (&packet) as *u8, 8) { return -1 }
+        if !read_until(fd, (&packet) as *u8, 8, deadline) { return -1 }
         let n = (packet[1] as i64 >> 16) - 8
-        if n < 0 || n > 504 || !read(fd, (&packet[2]) as *u8, n) { return -1 }
+        if n < 0 || n > 504 || !read_until(fd, (&packet[2]) as *u8, n, deadline) { return -1 }
         if packet[0] as i64 == object && (packet[1] as i64 & 65535) == opcode {
             return if n == 0 { 0 } else { packet[2] as i64 }
         }
     }
     -1
+}
+
+pub fn receive(fd: i64, object: i64, opcode: i64) -> i64 {
+    receive_until(fd, object, opcode, os_millis() + 100)
+}
+
+pub fn receive_external(fd: i64, object: i64, opcode: i64) -> i64 {
+    receive_until(fd, object, opcode, os_millis() + 4000)
 }
 
 // A client connected to an external private display has its own server loop.
@@ -74,7 +94,7 @@ pub fn configure(s: *way.Server, fd: i64) -> i64 {
        !send(fd, [3, 0, 6], -1) || !send(fd, [5, 2, 7, 6], -1) ||
        !send(fd, [7, 1, 8], -1) || !send(fd, [6, 6], -1) ||
        !dispatch(s) { return -1 }
-    receive(fd, 7, 0)
+    if s == null { receive_external(fd, 7, 0) } else { receive(fd, 7, 0) }
 }
 
 pub fn prepare(s: *way.Server, fd: i64, file: i64, stride: i64) -> bool {

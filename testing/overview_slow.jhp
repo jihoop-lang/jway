@@ -3,21 +3,24 @@
 // new arrangement. No clock delays or compositor test hooks are needed.
 import "client.jhp" as wire
 import libjihoop.socket { connect_local }
-import libjihoop.linux { os_memfd, os_write, os_close, os_wait_fd, POLLIN }
+import libjihoop.linux { os_memfd, os_write, os_close }
 import std.arena as mem
 import std.string { to_c }
 import std.testing { expect, expect_equal }
 import std.task { Context }
 
 pub fn next(fd: i64, id: i64, op: i64) -> i64 {
-    expect(os_wait_fd(fd, POLLIN, 4000) == 1)
-    wire.receive(fd, id, op)
+    let value = wire.receive_external(fd, id, op)
+    if value < 0 { println(f"Missing Wayland event on object {id}, opcode {op}") }
+    expect(value >= 0)
+    value
 }
 
 pub fn open(ctx: *Context, socket: str, width: i64, color: i64) -> i64 {
     let fd = connect_local(to_c(ctx.mem, socket), socket.len)
     expect(fd >= 0)
     let initial = wire.configure(null, fd)
+    if initial <= 0 { println(f"Missing initial configure for {width}px client") }
     expect(initial > 0)
     let count = width*650
     let size = count*4
