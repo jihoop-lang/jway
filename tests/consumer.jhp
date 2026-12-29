@@ -5,6 +5,7 @@ import libjihoop.socket
 
 fn main() -> i64 {
     var server = zeroed(way.Server)
+    defer way.close(&server)
     if !way.open(&server, null, 64, 40) { return 1 }
     var pair = zeroed([2]i32)
     if socket.pair(&pair) != 0 || !way.attach(&server, pair[0] as i64) { return 2 }
@@ -17,6 +18,5 @@ fn main() -> i64 {
     if way.selection_ready(&server) { return 6 }
     os_close(pair[1] as i64)
     if way.poll(&server, 100, -1) != 1 { return 7 }
-    way.close(&server)
     0
 }

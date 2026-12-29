@@ -14,5 +14,5 @@ pub fn expect_diagnostic(message: str, comptime exercise: fn() -> i64) {
     let size = os_read_at(captured, &bytes[0], bytes.len, 0)
     os_close(captured)
     expect_equal(result, 0)
-    expect(size > 0 && contains(str(bytes[..size]), message))
+    expect(size > 0 && size <= bytes.len && contains(str(bytes[..size]), message))
 }

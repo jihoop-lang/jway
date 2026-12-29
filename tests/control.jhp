@@ -6,7 +6,7 @@ import "../testing/fixture.jhp" { server, exists }
 import std.build { executable }
 import std.env { get }
 import std.result { Ok, Err }
-import std.string { to_c }
+import std.string { from_c, to_c }
 import std.task { Context, read, set_env, unset_env, command }
 import std.testing { expect, expect_equal, fail }
 import std.text { contains }
@@ -62,10 +62,10 @@ pub fn test_environment(ctx: *Context) {
     let vars = command(ctx, ["probe"]).env
     let child = client_launch.environment(ctx.mem, vars, "/tmp/private", "/tmp/other/socket")
     expect(child != null && get(child, "WAYLAND_SOCKET") == null)
-    expect_equal(str(get(child, "WAYLAND_DISPLAY")), "/tmp/other/socket")
-    expect_equal(str(get(child, "XDG_RUNTIME_DIR")), "/tmp/private")
-    expect_equal(str(get(child, "JIHOOP_GUI_BACKEND")), "custom")
-    expect_equal(str(get(vars, "WAYLAND_DISPLAY")), "parent")
+    expect_equal(str(from_c(get(child, "WAYLAND_DISPLAY"))), "/tmp/other/socket")
+    expect_equal(str(from_c(get(child, "XDG_RUNTIME_DIR"))), "/tmp/private")
+    expect_equal(str(from_c(get(child, "JIHOOP_GUI_BACKEND"))), "custom")
+    expect_equal(str(from_c(get(vars, "WAYLAND_DISPLAY"))), "parent")
     expect(client_launch.environment(ctx.mem, vars, "relative", "display") == null)
     expect(client_launch.environment(ctx.mem, vars, "/tmp", "") == null)
     expect(client_launch.environment(ctx.mem, vars, "/tmp", "bad\0name") == null)
@@ -95,10 +95,10 @@ pub fn test_lifecycle(ctx: *Context) {
     set_env(ctx, "HOME", "private")
     let original = command(ctx, [probe]).env
     let vars = way.environment(d, original)
-    expect_equal(str(get(vars, "XDG_RUNTIME_DIR")), d.dir)
-    expect_equal(str(get(vars, "WAYLAND_DISPLAY")), "display")
-    expect_equal(str(get(vars, "HOME")), "private")
-    expect_equal(str(get(original, "WAYLAND_DISPLAY")), "host")
+    expect_equal(str(from_c(get(vars, "XDG_RUNTIME_DIR"))), d.dir)
+    expect_equal(str(from_c(get(vars, "WAYLAND_DISPLAY"))), "display")
+    expect_equal(str(from_c(get(vars, "HOME"))), "private")
+    expect_equal(str(from_c(get(original, "WAYLAND_DISPLAY"))), "host")
     for key in ["WAYLAND_SOCKET", "DISPLAY", "DBUS_SESSION_BUS_ADDRESS", "XAUTHORITY"] {
         let name = to_c(ctx.mem, key)
         expect(get(vars, name) == null && get(original, name) != null)
@@ -133,7 +133,7 @@ pub fn test_stream(ctx: *Context) {
     while n < reply.len {
         expect_equal(os_wait_fd(fd, POLLIN, 1000), 1)
         let count = os_read(fd, &reply[n], reply.len - n)
-        expect(count > 0)
+        if count <= 0 || count > reply.len - n { fail("truncated sync reply") }
         n += count
     }
     expect_equal(str(reply), "\x02\0\0\0\0\0\x0c\0")

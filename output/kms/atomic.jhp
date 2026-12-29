@@ -12,10 +12,11 @@ fn properties(d: *Display, id: u32, kind: i64, names: **u8, count: i64, ids: *u3
     var info = ObjectProperties { ids: &keys[0], values: &old[0], count: 128, id: id, kind: kind as u32 }
     let rc = request(d.fd, GET_PROPERTIES, &info)
     if rc < 0 { return result(d, rc, "cannot read KMS object properties") }
-    if info.count > 128 { return result(d, -7, "too many KMS properties") }
+    let n = info.count as i64
+    if n > keys.len { return result(d, -7, "too many KMS properties") }
     var found = 0
     var i = 0
-    while i < info.count as i64 && found < count {
+    while i < n && found < count {
         var p = zeroed(Property)
         p.id = keys[i]
         let status = request(d.fd, GET_PROPERTY, &p)
@@ -44,19 +45,18 @@ fn primary(d: *Display, crtc: u32, mask: i64) -> bool {
     var list = PlaneList { ids: &ids[0], count: 256 }
     let rc = request(d.fd, GET_PLANES, &list)
     if rc < 0 { return result(d, rc, "cannot enumerate KMS planes") }
-    if list.count > 256 { return result(d, -7, "too many KMS planes") }
+    let n = list.count as i64
+    if n > ids.len { return result(d, -7, "too many KMS planes") }
     var attrs: [1]*u8 = ["type"]
     var chosen = 0u32
-    var i = 0
-    while i < list.count as i64 {
+    for id in ids[..n] {
         var formats = zeroed([512]u32)
         var p = zeroed(Plane)
-        p.id = ids[i]
+        p.id = id
         p.count = 512
         p.formats = &formats[0]
         let status = request(d.fd, GET_PLANE, &p)
         if status < 0 { return result(d, status, "cannot read KMS plane") }
-        i += 1
         if (p.possible as i64 & mask) == 0 || (p.crtc != 0 && p.crtc != crtc) { continue }
         var key = 0u32
         var kind = 0
@@ -65,9 +65,13 @@ fn primary(d: *Display, crtc: u32, mask: i64) -> bool {
             if p.crtc == crtc && p.fb != 0 { return result(d, -16, "CRTC has active cursor or overlay planes") }
             continue
         }
-        var j = 0
-        while j < p.count as i64 && j < 512 && formats[j] as i64 != XR24 { j += 1 }
-        if j == p.count as i64 || p.count > 512 { continue }
+        let count = p.count as i64
+        if count > formats.len { continue }
+        var supported = false
+        for format in formats[..count] {
+            if format as i64 == XR24 { supported = true; break }
+        }
+        if !supported { continue }
         if chosen == 0 || p.crtc == crtc { chosen = p.id }
     }
     if chosen == 0 { return result(d, -95, "no compatible XR24 primary plane") }
@@ -115,10 +119,10 @@ fn configure(d: *Display, crtc: u32, mask: i64, mode: *Mode) -> bool {
 
 // No NONBLOCK flag. The kernel completes a flip before returning, so the
 // old slot is safe to draw into immediately and no events accumulate.
-fn commit(d: *Display, slot: i64, check: bool) -> bool {
+fn commit(d: *Display, slot: i64, fb: u32, check: bool) -> bool {
     let s = &d.state
     var a = zeroed(Atomic)
-    if slot >= 0 { s.next[3] = d.slots[slot].fb as i64 }
+    if slot >= 0 { s.next[3] = fb as i64 }
     if slot < 0 || d.front < 0 {
         a.flags = ALLOW_MODESET
         a.count = 3
@@ -147,17 +151,17 @@ fn commit(d: *Display, slot: i64, check: bool) -> bool {
     success(d)
 }
 
-fn back(d: *Display, slot: i64) -> bool {
-    if d == null { return false }
-    if !d.opened || d.connector == 0 { return result(d, -9, "KMS output is not open") }
-    if d.lost { return false }
-    if slot < 0 || slot > 1 { return result(d, -22, "invalid KMS buffer slot") }
-    if slot == d.front { return result(d, -16, "buffer is being scanned out") }
-    true
+fn back(d: *Display, slot: i64) -> *Slot {
+    if d == null { return null }
+    if !d.opened || d.connector == 0 { result(d, -9, "KMS output is not open"); return null }
+    if d.lost { return null }
+    if slot < 0 || slot >= d.slots.len { result(d, -22, "invalid KMS buffer slot"); return null }
+    if slot == d.front { result(d, -16, "buffer is being scanned out"); return null }
+    &d.slots[slot]
 }
 
-fn ready(d: *Display, slot: i64) -> bool {
-    if !back(d, slot) { return false }
-    if d.slots[slot].fb == 0 { return result(d, -22, "empty KMS buffer slot") }
-    true
+fn ready(d: *Display, slot: i64) -> *Slot {
+    let b = back(d, slot)
+    if b != null && b.fb == 0 { result(d, -22, "empty KMS buffer slot"); return null }
+    b
 }

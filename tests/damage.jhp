@@ -5,6 +5,22 @@ import "../testing/client.jhp" { send }
 import "../testing/surface.jhp" as fixture
 import std.testing { expect, expect_equal }
 
+// Expose only live rectangles and reject malformed counts without modifying the region.
+pub fn test_rectangles() {
+    var r = zeroed(way.Region)
+    let box = way.rect(1, 2, 5, 7)
+    expect(way.include_rect(&r, box))
+    let boxes = way.rectangles(&r)
+    expect(boxes.len == 1 && boxes[0].width == 5)
+    for n in [-1, way.MAX_RECTS + 1] {
+        r.count = n
+        expect(way.rectangles(&r).len == 0 && way.damage_pixels(&r) == 0)
+        expect(!way.include_rect(&r, box) && !way.subtract(&r, box))
+        way.add_damage(&r, box)
+        expect_equal(r.count, n)
+    }
+}
+
 // Resolve overlaps and holes exactly with bounded fallback for complex damage.
 pub fn test_union() {
     var r = zeroed(way.Region)
@@ -13,10 +29,11 @@ pub fn test_union() {
     expect_equal(way.damage_pixels(&r), 20)
     expect(way.subtract(&r, way.rect(3, 2, 2, 2)))
     expect_equal(way.damage_pixels(&r), 16)
-    for i in 0..r.count {
-        expect(!way.contains(r.boxes[i], 4, 2))
+    let boxes = way.rectangles(&r)
+    for i, b in boxes {
+        expect(!way.contains(b, 4, 2))
         for j in 0..i {
-            let box = way.intersect(r.boxes[i], r.boxes[j])
+            let box = way.intersect(b, boxes[j])
             expect(box.width == 0 || box.height == 0)
         }
     }

@@ -22,7 +22,11 @@ fn resized(a: *App) {
     changed(a, tl.Resize)
 }
 
-fn current(a: *App) -> *desk.Desk { &a.model.spaces[a.model.current] }
+fn current(a: *App) -> *desk.Desk {
+    let index = a.model.current
+    if index < 0 || index >= desk.DESKS { return &a.model.spaces[0] }
+    &a.model.spaces[index]
+}
 
 fn refilter(a: *App) {
     finder.update(a.temp, &a.results, &a.server, ui.value(a.search))
@@ -47,7 +51,8 @@ fn configure(a: *App) {
     var pending = 0
     for i in 1..desk.SLOTS {
         let n = &m.nodes[i]
-        if n.id == 0 { continue }
+        let space = n.desk
+        if n.id == 0 || space < 0 || space >= desk.DESKS { continue }
         let w = way.window(&a.server, n.id)
         if !way.mapped(w) { continue }
         let r = desk.area(m, n)
@@ -55,11 +60,11 @@ fn configure(a: *App) {
         let height = limit(r.height, max(w.min_h, 1), if w.max_h > 0 { w.max_h } else { 8192 })
         let old = &a.targets[i]
         let active = a.server.focused == w
-        if w.fullscreen && m.spaces[n.desk].zoom != w.id {
+        if w.fullscreen && m.spaces[space].zoom != w.id {
             way.fullscreen(w, false)
             old.id = 0
         }
-        if w.maximized && m.spaces[n.desk].zoom != w.id {
+        if w.maximized && m.spaces[space].zoom != w.id {
             way.maximize(w, false)
             old.id = 0
         }
@@ -98,7 +103,9 @@ fn zoom(a: *App, id: i64, on: bool, fullscreen: bool) {
     let ok = if fullscreen { way.fullscreen(w, on) } else { way.maximize(w, on) }
     if before == w.requested_serial { way.respond(w) }
     if !ok || i == 0 { return }
-    let d = &m.spaces[m.nodes[i].desk]
+    let space = m.nodes[i].desk
+    if space < 0 || space >= desk.DESKS { return }
+    let d = &m.spaces[space]
     a.targets[i].id = 0
     if w.fullscreen || w.maximized { desk.focus(m, id); d.zoom = id }
     else if d.zoom == id { d.zoom = 0 }
@@ -115,6 +122,7 @@ fn present_id(ids: []i64, id: i64) -> bool {
 fn reconcile(a: *App) -> bool {
     var ids = zeroed([way.MAX_WINDOWS]i64)
     let count = way.toplevels(&a.server, ids[..])
+    if count < 0 || count > ids.len { return false }
     let m = &a.model
     var modified = false
     for i in 1..desk.SLOTS {
@@ -134,6 +142,7 @@ fn reconcile(a: *App) -> bool {
             if w.pid == clients[2].pid { dest = 1 }
             else if w.pid == clients[0].pid || w.pid == clients[1].pid { dest = 0 }
         }
+        if dest < 0 || dest >= desk.DESKS { continue }
         let old = m.spaces[dest].active
         if desk.add(m, dest, id, w.width, w.height) {
             if a.overview && old != 0 { m.spaces[dest].active = old }

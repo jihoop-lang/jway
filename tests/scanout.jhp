@@ -44,8 +44,7 @@ fn repair(s: *way.Server, fd: i64, src: *ui.Window, out: *ui.Window,
            !scene.desktop(&frames[slot], s, 1) ||
            !scene.changes(s, &frames[1 - slot], &frames[slot], &area) ||
            !ui.clear(out, 0x001122) || !vk.frame(s, out, cache, &frames[slot]) { return 16 }
-        for n in 0..area.count {
-            let b = area.boxes[n]
+        for b in way.rectangles(&area) {
             if !ui.damage(out, ui.rect(b.x, b.y, b.width, b.height)) { return 17 }
         }
         if !ui.present_dmabuf(out, slot) || s.focused.pixels != null ||
@@ -71,6 +70,11 @@ fn main(argc: i64, argv: **u8) -> i64 {
     var observer = zeroed(ui.Window)
     var cache = zeroed(gpu.Cache(ui.Window, ui.Image))
     var other = zeroed(gpu.Cache(ui.Window, ui.Image))
+    defer ui.close(&src)
+    defer ui.close(&out)
+    defer ui.close(&observer)
+    defer vk.release(&out, &cache)
+    defer way.close(&s)
     if direct.install(&s, &out, &cache) || !way.open(&s, null, 21, 13) ||
        !ui.offscreen(&src, 17, 9) || !ui.offscreen(&out, 21, 13) || !ui.offscreen(&observer, 21, 13) ||
        !direct.install(&s, &out, &cache) || direct.install(&s, &out, &other) { return 1 }
@@ -94,12 +98,7 @@ fn main(argc: i64, argv: **u8) -> i64 {
     var pixels = zeroed([273]u32)
     if partial {
         let result = repair(&s, fd, &src, &out, &observer, &targets[0], &cache)
-        way.close(&s)
-        vk.release(&out, &cache)
         os_close(fd)
-        ui.close(&observer)
-        ui.close(&out)
-        ui.close(&src)
         return result
     }
     let first = &pixels[0]
@@ -128,10 +127,5 @@ fn main(argc: i64, argv: **u8) -> i64 {
     if !way.open(&s, null, 21, 13) || !direct.install(&s, &out, &cache) ||
        !ui.clear(&out, 0x654321) || !vk.draw(&s, &out, &cache) || !ui.present_dmabuf(&out, 0) ||
        !ui.read_dmabuf(&observer, targets[0], first as *u8, 1092) || pixels[42] != 0xff654321 { return 11 }
-    way.close(&s)
-    vk.release(&out, &cache)
-    ui.close(&observer)
-    ui.close(&out)
-    ui.close(&src)
     0
 }

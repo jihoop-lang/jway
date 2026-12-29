@@ -1,3 +1,4 @@
+import "../testing/pixels.jhp" { span }
 import "../testing/clock.jhp" as clock
 import "../automation.jhp" as way
 import "../examples/vulkan/project.jhp" as manifest
@@ -160,7 +161,7 @@ pub fn test_launch(ctx: *Context) {
         let launcher = way.launch(d, [ctx.compiler, "run", "--offline", "examples/nested.jhp", "--", gui])
         let w = way.window(d, "jway Vulkan", null)
         let at = (10 * 1280 + 10) * 4
-        way.wait_pixels(w, fn img => img[at..at + 4] != "\0\0\0\xff")
+        way.wait_pixels(w, fn img => span(img, at, 4) != "\0\0\0\xff")
         if host { way.request_close(w) } else { way.key(w, "Escape") }
         expect_equal(way.wait(launcher), 0)
         way.close(d)
@@ -210,13 +211,13 @@ pub fn test_damage(ctx: *Context) {
             expect_equal(stats.copy_bytes, if gpu { 96 } else { 0 })
             let image = way.output(d)
             let pos = (13 * 48 + 4 + (n % 4) * 10) * 4
-            expect(image[pos..pos + 4] == "\x0c\x76\xea\xff")
+            expect(span(image, pos, 4) == "\x0c\x76\xea\xff")
             expect(image == way.pixels(w))
             expect_equal(way.frame_stats(d).revision, stats.revision)
         }
         way.move(w, 4, 0)
         let shifted = way.output(d)
-        expect(shifted[..4] == "\0\0\0\xff" && shifted[16..20] == "\x48\x30\x18\xff")
+        expect(span(shifted, 0, 4) == "\0\0\0\xff" && span(shifted, 16, 4) == "\x48\x30\x18\xff")
         expect_equal(way.frame_stats(d).upload_bytes, 0)
         way.request_close(w)
         expect_equal(way.wait(app), 0)

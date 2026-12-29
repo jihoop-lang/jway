@@ -303,6 +303,7 @@ fn route(a: *App) -> scene.Hit {
 
 fn scrub(a: *App) {
     let r = rail(&a.win)
+    if r.width <= 0 { return }
     let x = limit(a.seat.x - r.x, 0, r.width)
     tl.seek(a.history, x * (a.history.count - 1) / r.width)
     a.full = true

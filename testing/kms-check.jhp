@@ -29,10 +29,12 @@ fn snapshot(fd: i64, outputs: *Outputs) -> bool {
     var r = zeroed(Resources)
     r.crtcs = &ids[0]
     r.ncrtc = 32
-    if request(fd, GET_RESOURCES, &r) != 0 || r.ncrtc == 0 || r.ncrtc > 32 { return false }
-    outputs.count = r.ncrtc as i64
+    if request(fd, GET_RESOURCES, &r) != 0 { return false }
+    let count = r.ncrtc as i64
+    if count < 1 || count > ids.len { return false }
+    outputs.count = count
     var i = 0
-    while i < outputs.count {
+    while i < count {
         let old = &outputs.crtcs[i]
         old.id = ids[i]
         if request(fd, GET_CRTC, old) != 0 { return false }
@@ -43,7 +45,9 @@ fn snapshot(fd: i64, outputs: *Outputs) -> bool {
 
 fn describe(d: *kms.Display) {
     var i = 0
-    while i < d.count {
+    let count = d.count
+    if count > d.connectors.len { return }
+    while i < count {
         let c = &d.connectors[i]
         print_int(c.id)
         print(" ")
@@ -83,10 +87,13 @@ fn export_frame(path: *u8, d: *kms.Display, pitch: *i64) -> i64 {
 }
 
 fn flips(d: *kms.Display, frame: *u8, n: i64, path: *u8, pause: bool) -> i64 {
+    let width = d.width
+    let height = d.height
+    if width <= 0 || height <= 0 { return 10 }
     let pixels = frame as *u32
     var i = 0
     while i < n / 4 {
-        pixels[i] = (0xff1e4d88 + ((i % d.width) * 96 / d.width << 16)) as u32
+        pixels[i] = (0xff1e4d88 + ((i % width) * 96 / width << 16)) as u32
         i += 1
     }
     if !kms.dumb(d, 0) || !kms.dumb(d, 1) || !kms.dumb(d, 0) { return 11 }
@@ -96,7 +103,7 @@ fn flips(d: *kms.Display, frame: *u8, n: i64, path: *u8, pause: bool) -> i64 {
     if pause { os_pause(1000) }
     i = 0
     while i < n / 4 {
-        pixels[i] = (0xff08867e + (i / d.width) * 96 / d.height) as u32
+        pixels[i] = (0xff08867e + (i / width) * 96 / height) as u32
         i += 1
     }
     if !kms.write(d, 1, frame, n) || !kms.test(d, 1) || !kms.present(d, 1) ||

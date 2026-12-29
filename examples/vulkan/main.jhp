@@ -9,11 +9,15 @@ module direct = gpu.Direct(ui)
 module partial = gpu.Partial(ui)
 struct Output {
     window: ui.Window, cache: gpu.Cache(ui.Window, ui.Image), drawn: i64
-    frames: [2]scene.Frame, displayed: i64, metrics: FrameStats, clock: scene.Clock
+    frames: [2]scene.Frame, displayed: bool, metrics: FrameStats, clock: scene.Clock
 }
 include "seat.jhp"
 include "nested.jhp"
 include "display.jhp"
+
+fn displayed(out: *Output) -> *scene.Frame {
+    if out.displayed { &out.frames[1] } else { &out.frames[0] }
+}
 
 fn enable_direct(context: *u8, s: *way.Server) -> bool {
     let out = context as *Output
@@ -30,14 +34,13 @@ fn offscreen(context: *u8, s: *way.Server) -> *u8 {
 
 fn queue_scene(out: *Output, s: *way.Server, background: i64) -> bool {
     let w = &out.window
-    let next = &out.frames[1 - out.displayed]
+    let next = if out.displayed { &out.frames[0] } else { &out.frames[1] }
     var area = zeroed(way.Region)
-    if !scene.desktop(next, s, 1) || !scene.changes(s, &out.frames[out.displayed], next, &area) ||
+    if !scene.desktop(next, s, 1) || !scene.changes(s, displayed(out), next, &area) ||
        !ui.clear(w, background) || !vk.frame(s, w, &out.cache, next) { return false }
     // Allow for the neighbouring texel used by interpolation on a scaled host.
     let pad = (w.scale != 120) as i64
-    for i in 0..area.count {
-        let b = area.boxes[i]
+    for b in way.rectangles(&area) {
         if !ui.damage(w, ui.rect(b.x - pad, b.y - pad, b.width + pad * 2, b.height + pad * 2)) { return false }
     }
     area.count > 0 || ui.damage(w, ui.rect(0, 0, 0, 0))
@@ -46,7 +49,7 @@ fn queue_scene(out: *Output, s: *way.Server, background: i64) -> bool {
 // Private readback uses the controller's clock. Only a physical or nested
 // presentation below may complete frame callbacks with the host clock.
 fn record(out: *Output, s: *way.Server) {
-    out.displayed = 1 - out.displayed
+    out.displayed = !out.displayed
     out.drawn = s.revision
     let stats = ui.stats(&out.window)
     out.metrics = FrameStats { revision: s.revision, damage_pixels: stats.damage_pixels,
@@ -57,7 +60,7 @@ fn record(out: *Output, s: *way.Server) {
 fn presented(out: *Output, s: *way.Server) -> bool {
     record(out, s)
     let now = os_millis()
-    scene.finish(s, &out.frames[out.displayed], now) && scene.tick(&out.clock, s, 1, now)
+    scene.finish(s, displayed(out), now) && scene.tick(&out.clock, s, 1, now)
 }
 
 fn draw(out: *Output, s: *way.Server) -> bool {

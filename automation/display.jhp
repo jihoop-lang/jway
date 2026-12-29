@@ -116,9 +116,9 @@ fn reply(d: *Display, name: str, timeout: i64, arena: *mem.Arena) -> Result(str,
     let n = count as i64
     if n < -4096 || n > 268435456 { return Err("invalid jway response size") }
     let size = if n < 0 { -n } else { n }
-    let p = mem.alloc(arena, size)
-    if !transfer(d.fd, p, size, false, TIMEOUT) { return Err("incomplete jway response") }
-    let data = str(slice_from(p, size))
+    let bytes = mem.alloc_slice(u8, arena, size)
+    if !transfer(d.fd, bytes.data, bytes.len, false, TIMEOUT) { return Err("incomplete jway response") }
+    let data = str(bytes)
     if n < 0 { return Err(format(d.ctx.mem, f"jway {name}: {data}")) }
     Ok(data)
 }
@@ -183,7 +183,8 @@ fn begin(ctx: *Context, width: i64, height: i64, options: Options, nested: bool)
     let stamp = os.os_clock_ns(true)
     // The native test driver also cleans this directory if an expectation
     // aborts the test. Leave room for the AF_UNIX name in long checkouts.
-    let base: str = if ctx.tmp.len > 0 && ctx.tmp.len < 60 && ctx.tmp[0] == '/' { ctx.tmp } else { "/tmp" }
+    let tmp = ctx.tmp
+    let base: str = if tmp.len > 0 && tmp.len < 60 && tmp[0] == '/' { tmp } else { "/tmp" }
     for i in 0..32 {
         let dir = format(ctx.mem, f"{base}/jway-{pid}-{stamp}-{i}")
         let created = os.os_mkdir(to_c(ctx.mem, dir))

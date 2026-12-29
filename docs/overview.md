@@ -14,7 +14,7 @@ Mesa lavapipe works without a GPU. If you downloaded the
 keep `assets` next to `bin` and run `bin/jway-overview`.
 
 To build from a jway checkout, use Git and
-[Jihoop 0.21.0 or newer](https://jihoop-lang.github.io/jihoop/#install).
+[Jihoop 0.26.0 or newer](https://jihoop-lang.github.io/jihoop/#install).
 
 ```sh
 jihoop -C examples/overview fetch --locked

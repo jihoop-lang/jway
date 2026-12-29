@@ -2,11 +2,13 @@
 import "fixture.jhp" { exists }
 import libjihoop.linux { os_millis }
 import std.process
+import std.arena { release }
 import std.task { context, command, getenv, set_env }
 import std.testing { expect, expect_equal }
 
 fn main(argc: i64, argv: **u8) {
     let ctx = context(argc, argv)
+    defer release(ctx.mem)
     let runtime = getenv(ctx, "XDG_RUNTIME_DIR")
     let path = format(ctx.mem, f"{runtime}/outer")
     expect(runtime == format(ctx.mem, f"{ctx.tmp}/run") && !exists(ctx, path))

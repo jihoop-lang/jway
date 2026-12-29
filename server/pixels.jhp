@@ -25,7 +25,7 @@ pub fn blit(dst: *u32, stride: i64, box: Rect, area: Rect, src: *u8, width: i64,
 }
 
 pub fn blit_area(dst: *u32, stride: i64, box: Rect, area: Rect, src: *u8, row: i64, sample: Rect) {
-    if area.width <= 0 || area.height <= 0 { return }
+    if area.width <= 0 || area.height <= 0 || box.width <= 0 || box.height <= 0 { return }
     let source = src as *u32
     for y in area.y..area.y + area.height {
         let line = source + ((sample.y + (y - box.y) * sample.height / box.height) * row + sample.x)

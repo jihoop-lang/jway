@@ -111,8 +111,8 @@ pub fn next_event(s: *Server) -> Event {
     let q = s.events
     if q.lost { q.lost = false; return Rescan }
     if q.count == 0 { return NoEvent }
-    let e = q.items[q.head]
-    q.head = (q.head + 1) % EVENT_CAPACITY
+    let e = q.items[q.head & (EVENT_CAPACITY - 1)]
+    q.head = (q.head + 1) & (EVENT_CAPACITY - 1)
     q.count -= 1
     e
 }
@@ -220,8 +220,8 @@ pub fn damage_since(w: *Window, previous: i64, out: *Region) -> bool {
     let full = rect(0, 0, w.width * w.scale, w.height * w.scale)
     if previous == 0 || w.frame - previous > w.history.len { add_damage(out, full); return true }
     for n in previous..w.frame {
-        let r = &w.history[n % w.history.len]
-        for i in 0..r.count { add_damage(out, intersect(r.boxes[i], full)) }
+        let r = &w.history[n & (w.history.len - 1)]
+        for box in rectangles(r) { add_damage(out, intersect(box, full)) }
     }
     true
 }
@@ -374,8 +374,10 @@ pub fn watches(s: *Server, out: *Watches) -> bool {
 pub fn poll(s: *Server, timeout: i64, extra: i64) -> i64 {
     var set = zeroed(Watches)
     if !watches(s, &set) { return -1 }
-    set.fds[set.count] = poll_fd(extra, POLLIN)
-    let ready = os_poll_fds(&set.fds[0], set.count + 1, if set.pending { 0 } else { timeout })
+    let count = set.count
+    if count < 0 || count >= set.fds.len { return -1 }
+    set.fds[count] = poll_fd(extra, POLLIN)
+    let ready = os_poll_fds(&set.fds[0], count + 1, if set.pending { 0 } else { timeout })
     if ready == -4 { return 1 }
     if ready < 0 { return -1 }
     if ready == 0 && !set.pending { return 0 }
@@ -393,7 +395,7 @@ pub fn poll(s: *Server, timeout: i64, extra: i64) -> i64 {
         i += 1
     }
     flush_transfers(s)
-    if poll_events(set.fds[set.count]) != 0 { return 2 }
+    if poll_events(set.fds[count]) != 0 { return 2 }
     1
 }
 
@@ -421,15 +423,13 @@ pub fn output(s: *Server, id: i64) -> *Output {
 
 pub fn outputs(s: *Server, ids: [var]i64) -> i64 {
     if s == null || s.arena == null { return -1 }
+    var active = zeroed([MAX_OUTPUTS]i64)
     var n = 0
     for i in 0..MAX_OUTPUTS {
-        if s.outputs[i].id != 0 { n += 1 }
+        if s.outputs[i].id != 0 { active[n] = s.outputs[i].id; n += 1 }
     }
     if ids.len < n { return -1 }
-    n = 0
-    for i in 0..MAX_OUTPUTS {
-        if s.outputs[i].id != 0 { ids[n] = s.outputs[i].id; n += 1 }
-    }
+    for i in 0..n { ids[i] = active[i] }
     n
 }
 
@@ -893,22 +893,28 @@ pub fn scene(s: *Server, out: *Scene) -> bool {
     out.height = s.height
     var ids = zeroed([MAX_WINDOWS]i64)
     let count = toplevels(s, ids[..])
+    if count < 0 || count > ids.len { return false }
+    var used = 0
     for i in 0..count {
         let root = window(s, ids[i])
         let origin = bounds(root)
         var group = zeroed(Tree)
         if !tree(root, &group) { return false }
-        for j in 0..group.count {
+        let children = group.count
+        if children < 0 || children > group.children.len { return false }
+        for j in 0..children {
             let child = &group.children[j]
             let w = window(s, child.id)
             let x = origin.x + child.bounds.x
             let y = origin.y + child.bounds.y
             if x >= s.width || y >= s.height || x + w.width <= 0 || y + w.height <= 0 { continue }
-            out.layers[out.count] = Layer { id: w.id, frame: w.frame, x: x, y: y, width: w.width, height: w.height,
-                                            scale: w.scale, pixels: w.pixels, size: w.size, plane: w.plane }
-            out.count += 1
+            if used >= out.layers.len { return false }
+            out.layers[used] = Layer { id: w.id, frame: w.frame, x: x, y: y, width: w.width, height: w.height,
+                                       scale: w.scale, pixels: w.pixels, size: w.size, plane: w.plane }
+            used += 1
         }
     }
+    out.count = used
     true
 }
 
@@ -917,6 +923,7 @@ pub fn hit(s: *Server, x: i64, y: i64) -> *Window {
     var view = zeroed(Scene)
     if !scene(s, &view) || x < 0 || y < 0 || x >= view.width || y >= view.height { return null }
     var i = view.count
+    if i > view.layers.len { return null }
     while i > 0 {
         i -= 1
         let l = &view.layers[i]
@@ -935,7 +942,9 @@ pub fn render(s: *Server, data: *u8, capacity: i64) -> bool {
     let pixels = data as *u32
     let output_box = rect(0, 0, view.width, view.height)
     cpu.clear(pixels, view.width, output_box)
-    for i in 0..view.count {
+    let count = view.count
+    if count < 0 || count > view.layers.len { return false }
+    for i in 0..count {
         let layer = &view.layers[i]
         if layer.pixels == null {
             layer.pixels = snapshot(window(s, layer.id))

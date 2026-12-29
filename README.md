@@ -10,7 +10,7 @@ a private Linux display, with or without a GPU.
 
 ![Live windows in the three workspaces](site/overview.png)
 
-On a Wayland desktop with Vulkan, Git and Jihoop 0.21.0 or later,
+On a Wayland desktop with Vulkan, Git and Jihoop 0.26.0 or later,
 run these commands from the workspace root.
 
 ```sh
@@ -37,13 +37,13 @@ The [overview guide](docs/overview.md) covers running your own programs.
   passing without a graphics dependency, libwayland or wlroots.
 - The optional [Vulkan compositor](docs/vulkan.md) runs headless, inside a
   Wayland window or on a [DRM/KMS monitor](docs/kms.md). For projects
-  upgrading from 0.4, add [canvas 0.1.0](https://github.com/jihoop-lang/canvas/tree/v0.1.0)
+  upgrading from 0.4, add [canvas](https://github.com/jihoop-lang/canvas/tree/2aeddbeee79c62e71a3ebf1e102bfc8d5fe56114)
   and replace `import jway.canvas as ui` with `import canvas as ui`.
   Instantiate `module output = scanout.Scanout(ui)` for KMS.
 
 ## Try the headless server
 
-Use Git and [Jihoop 0.21.0 or later](https://jihoop-lang.github.io/jihoop/#install).
+Use Git and [Jihoop 0.26.0 or later](https://jihoop-lang.github.io/jihoop/#install).
 Install the headless compositor and check its version with
 
 ```sh
@@ -123,14 +123,17 @@ and run `jihoop run main.jhp -- /path/to/client`.
 
 ```jihoop
 import "@jway/automation.jhp" as way
+import std.arena { release }
 import std.task { context }
 import std.testing { expect, expect_equal }
 
 fn main(argc: i64, argv: **u8) {
     let ctx = context(argc, argv)
-    expect(ctx.args.len == 1)
+    defer release(ctx.mem)
+    let args = ctx.args
+    expect(args.len == 1)
     let d = way.session(ctx, 1280, 960)
-    let app = way.launch(d, [ctx.args[0]])
+    let app = way.launch(d, [args[0]])
     let w = way.window(d, "", app)
     let frame = way.resize(w, 773, 491)
     expect(frame.width == 773 && frame.height == 491)

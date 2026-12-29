@@ -43,7 +43,8 @@ fn read_connector(d: *Display, item: *Connector, id: u32, detect: bool) -> bool 
         }
     }
     if rc < 0 { return result(d, rc, "cannot read DRM connector") }
-    if query.nencoder > 64 || query.nmode > 512 {
+    let encoders = query.nencoder as i64
+    if encoders > ids.len || query.nmode > 512 {
         return result(d, -7, "too many DRM encoders or modes")
     }
     item.id = id as i64
@@ -51,15 +52,13 @@ fn read_connector(d: *Display, item: *Connector, id: u32, detect: bool) -> bool 
     item.index = query.index as i64
     item.unknown = query.status == 3
     item.connected = query.status == 1 && item.kind != 18 // skip writeback
-    var i = 0
-    while i < query.nencoder as i64 {
+    for encoder in ids[..encoders] {
         var e = zeroed(Encoder)
-        e.id = ids[i]
+        e.id = encoder
         let status = request(d.fd, GET_ENCODER, &e)
         if status < 0 { return result(d, status, "cannot read DRM encoder") }
         item.possible = item.possible | (e.possible as i64)
         if query.encoder == e.id { item.crtc = e.crtc }
-        i += 1
     }
     if item.crtc != 0 {
         var crtc = zeroed(Crtc)
@@ -82,6 +81,8 @@ fn read_connector(d: *Display, item: *Connector, id: u32, detect: bool) -> bool 
 // Prefer the existing route. Never commandeer another connector's CRTC
 // or change the image on a second monitor sharing a cloned route.
 fn route(d: *Display, c: *Connector, crtcs: *u32, n: i64) -> bool {
+    let count = d.count
+    if count < 0 || count > d.connectors.len { return result(d, -7, "invalid connector count") }
     var i = 0
     while i < n {
         let id = crtcs[i]
@@ -90,7 +91,7 @@ fn route(d: *Display, c: *Connector, crtcs: *u32, n: i64) -> bool {
         if (c.possible & mask) == 0 || (c.crtc != 0 && c.crtc != id) { continue }
         var busy = false
         var j = 0
-        while j < d.count {
+        while j < count {
             if d.connectors[j].id != c.id && d.connectors[j].crtc == id { busy = true }
             j += 1
         }
@@ -139,11 +140,12 @@ fn discover(d: *Display, connector: i64, scanout: bool) -> bool {
     r.nconnector = 64
     let rc = request(d.fd, GET_RESOURCES, &r)
     if rc < 0 { return result(d, rc, "cannot query KMS resources on this DRM card") }
-    if r.ncrtc > 32 || r.nconnector > 64 { return result(d, -7, "too many DRM CRTCs or connectors") }
-    d.count = r.nconnector as i64
+    let count = r.nconnector as i64
+    if r.ncrtc > 32 || count > ids.len { return result(d, -7, "too many DRM CRTCs or connectors") }
+    d.count = count
     var choice: *Connector = null
     var i = 0
-    while i < d.count {
+    while i < count {
         let c = &d.connectors[i]
         let detect = scanout && choice == null && (connector == 0 || ids[i] as i64 == connector)
         if !read_connector(d, c, ids[i], detect) { return false }

@@ -34,7 +34,9 @@ Super+Space로 전체 보기를 열고 창을 검색하세요. [실행하기 →
 ### 창 크기 조절
 
 ```jihoop
-let app = way.launch(d, [ctx.args[0]])
+let args = ctx.args
+expect(args.len > 0)
+let app = way.launch(d, [args[0]])
 let w = way.window(d, "", app)
 let frame = way.resize(w, 773, 491)
 expect(frame.width == 773 && frame.height == 491)
@@ -48,7 +50,8 @@ expect(frame.width == 773 && frame.height == 491)
 way.drag(w, 30, 24, 126, 96, 8)
 let moved = way.info(w)
 expect(moved.x == 96 && moved.y == 72)
-way.screenshot(d, ctx.args[1])
+expect(args.len > 1)
+way.screenshot(d, args[1])
 ```
 
 원점에 있던 예제 창이 이동한 좌표를 확인합니다. [전용 세션 →](session.md)

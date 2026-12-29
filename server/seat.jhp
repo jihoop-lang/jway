@@ -107,9 +107,10 @@ fn seat_request(c: *Client, obj: *Object, r: *Request) -> bool {
 // set_selection can refer to the press even after we sent its release.
 fn remember(c: *Client, down: bool) {
     c.last_input = next_serial(c.server)
-    c.serials[c.cursor] = c.last_input as u32
-    c.presses[c.cursor] = if down { c.last_input as u32 } else { 0u32 }
-    c.cursor = (c.cursor + 1) % 32
+    let slot = c.cursor & (c.serials.len - 1)
+    c.serials[slot] = c.last_input as u32
+    c.presses[slot] = if down { c.last_input as u32 } else { 0u32 }
+    c.cursor = (slot + 1) & (c.serials.len - 1)
 }
 
 fn grab_serial(c: *Client, serial: i64) -> bool {

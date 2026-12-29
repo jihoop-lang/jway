@@ -113,16 +113,17 @@ fn covers(region: *Region, width: i64, height: i64) -> bool {
     if width == 0 || height == 0 { return false }
     let area = rect(0, 0, width, height)
     var covered = 0
-    for i in 0..region.count {
-        let box = intersect(region.boxes[i], area)
+    for b in rectangles(region) {
+        let box = intersect(b, area)
         covered += box.width * box.height
     }
     covered == width * height
 }
 
 fn same_region(a: *Region, b: *Region) -> bool {
-    if a.count != b.count { return false }
-    for i in 0..a.count {
+    let n = a.count
+    if n != b.count || n < 0 || n > MAX_RECTS { return false }
+    for i in 0..n {
         let x = a.boxes[i]
         let y = b.boxes[i]
         if x.x != y.x || x.y != y.y || x.width != y.width || x.height != y.height { return false }

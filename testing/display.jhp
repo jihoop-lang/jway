@@ -2,7 +2,7 @@
 // the card before passing a writable descriptor to the compositor.
 import "fixture.jhp" { client, exists, kms_check, vulkan }
 import libjihoop.linux as os
-import std.arena { alloc }
+import std.arena { alloc_slice }
 import std.process
 import std.string { to_c, view }
 import std.task { Context, capture, command, getenv, output, run, set_env, unset_env }
@@ -79,11 +79,11 @@ pub fn display(ctx: *Context, direct: bool) {
         presented = app.code == 0 && contains(app.stdout, mode) && outputs.code == 0 && contains(outputs.stdout, " active")
     }
     let stopped = server.pid > 0 && finish(&server)
-    let bytes = alloc(ctx.mem, 4194304)
-    let count = os.os_read_at(log, bytes, 4194304, 0)
+    let bytes = alloc_slice(u8, ctx.mem, 4194304)
+    let count = os.os_read_at(log, bytes.data, bytes.len, 0)
     os.os_close(log)
-    expect(count >= 0 && count < 4194304)
-    let trace = str(slice_from(bytes, count))
+    if count < 0 || count >= bytes.len { fail("invalid KMS trace size") }
+    let trace = str(bytes[..count])
     if !stopped || !presented || !contains(trace, "KMS window presented") || !contains(trace, device) {
         fail(format(ctx.mem, f"KMS presentation failed\n{trace}"))
     }

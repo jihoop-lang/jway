@@ -17,20 +17,22 @@ fn run_nested(out: *Output, s: *way.Server, supervised: bool) -> i64 {
         if delay == 0 {
             arrange(s, &seat)
             if !draw(out, s) { return 1 }
-            seat.view = &out.frames[out.displayed]
+            seat.view = displayed(out)
             delay = -1
         }
         if !way.watches(s, &set) { return 1 }
+        let count = set.count
+        if count < 0 || count >= set.fds.len { return 1 }
         if supervised {
             // Let the launcher start its client only after our first present.
             if !ready && !done(true) { return 1 }
             ready = true
-            set.fds[set.count] = poll_fd(0, POLLIN)
+            set.fds[count] = poll_fd(0, POLLIN)
         }
-        let n = set.count + (supervised as i64)
+        let n = count + (supervised as i64)
         let event = ui.poll_with_fds(w, if set.pending { 0 } else { delay }, &set.fds[0], n)
         match event {
-            ui.Wake(index, _) => { if supervised && index == set.count { return 0 } }
+            ui.Wake(index, _) => { if supervised && index == count { return 0 } }
             ui.Quit => { return 0 }
             ui.Failed => { return 1 }
             ui.Redraw => {

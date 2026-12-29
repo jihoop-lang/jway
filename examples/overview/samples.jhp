@@ -13,7 +13,7 @@ const PALETTE = 1
 const NOTE = 2
 pub fn name(i: i64) -> str {
     let names = ["clock", "palette", "note"]
-    names[i]
+    if i >= 0 && i < names.len { names[i] } else { "" }
 }
 
 struct Sample {
@@ -24,7 +24,7 @@ struct Sample {
 // The position of each of the 60 minute marks in thousandths of a radius.
 fn x(i: i64) -> i64 {
     let axis = [0, 105, 208, 309, 407, 500, 588, 669, 743, 809, 866, 914, 951, 978, 995, 1000]
-    let n = i % 60
+    let n = (i % 60 + 60) % 60
     if n <= 15 { axis[n] }
     else if n <= 30 { axis[30 - n] }
     else if n <= 45 { -axis[n - 30] }
@@ -85,12 +85,12 @@ fn clock(s: *Sample, now: i64, previous: i64) -> bool {
 
 fn color(i: i64) -> i64 {
     let colors = [0x2c2855, 0x574d91, 0x8e82db, 0xc4aaff, 0xe5cbf2, 0xffc9a3, 0xffa178, 0xe95b6d]
-    colors[i]
+    if i >= 0 && i < colors.len { colors[i] } else { colors[0] }
 }
 
 fn hex(i: i64) -> str {
     let values = ["#2C2855", "#574D91", "#8E82DB", "#C4AAFF", "#E5CBF2", "#FFC9A3", "#FFA178", "#E95B6D"]
-    values[i]
+    if i >= 0 && i < values.len { values[i] } else { values[0] }
 }
 
 fn swatch(w: *g.Window, i: i64) -> g.Rect {

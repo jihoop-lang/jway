@@ -1,3 +1,4 @@
+import "../testing/pixels.jhp" { span }
 import "../automation.jhp" as way
 import "../testing/fixture.jhp" { client, vulkan }
 import std.task { Context, capture, set_env, unset_env }
@@ -30,7 +31,7 @@ fn peer(ctx: *Context, second: bool) {
         for y in [0, 1, 57, 201, height - 1] {
             let dst = y * d.width * 4
             let src = y * width * 4
-            expect_equal(screen[dst..dst + width * 4], pixels[src..src + width * 4])
+            expect_equal(span(screen, dst, width * 4), span(pixels, src, width * 4))
         }
     }
     way.request_close(w)

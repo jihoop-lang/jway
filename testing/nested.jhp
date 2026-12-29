@@ -2,6 +2,7 @@
 // share another socket under the test case's private temporary directory.
 import "../automation.jhp" as way
 import "fixture.jhp" { exists }
+import "pixels.jhp" { span }
 import std.env { with_value }
 import std.process
 import std.string { to_c }
@@ -10,12 +11,12 @@ import std.testing { expect, expect_equal }
 
 fn pixel(image: str, x: i64, y: i64) -> str {
     let i = (y * 960 + x) * 4
-    image[i..i + 4]
+    span(image, i, 4)
 }
 
 pub fn black(image: str) -> bool {
     for i in 0..image.len / 4 {
-        if image[i * 4..i * 4 + 4] != "\0\0\0\xff" { return false }
+        if span(image, i * 4, 4) != "\0\0\0\xff" { return false }
     }
     image.len > 0 && image.len % 4 == 0
 }

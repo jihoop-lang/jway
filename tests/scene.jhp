@@ -5,6 +5,28 @@ import "../testing/surface.jhp" as fixture
 import libjihoop.linux { os_wait_fd, POLLIN }
 import std.testing { expect, expect_equal }
 
+// Preserve the paint order at capacity and reject invalid frame counts.
+pub fn test_capacity() {
+    var s = zeroed(way.Server)
+    expect(way.open(&s, null, 8, 8))
+    var c = fixture.create(&s, 8, 8, 0x117788)
+    var f = zeroed(scene.Frame)
+    expect(scene.begin(&f, &s, 8, 8))
+    let box = scene.rect(0, 0, 8, 8)
+    for i in 1..=scene.MAX_LAYERS { expect(scene.place(&f, i, c.id, box, box)) }
+    expect(!scene.place(&f, scene.MAX_LAYERS + 1, c.id, box, box))
+    expect_equal(scene.layers(&f).len, scene.MAX_LAYERS)
+    expect_equal(scene.pick(&f, 1, 1).view, scene.MAX_LAYERS)
+    expect(!scene.visible(&f, -1) && !scene.visible(&f, scene.MAX_LAYERS))
+    for n in [-1, scene.MAX_LAYERS + 1] {
+        f.count = n
+        expect(scene.layers(&f).len == 0 && !scene.current(&s, &f))
+        expect(!scene.place(&f, scene.MAX_LAYERS + 2, c.id, box, box))
+    }
+    fixture.finish(&c)
+    way.close(&s)
+}
+
 // Pick the top occurrence through its clip and keep inverse coordinates during a drag.
 pub fn test_pick() {
     var s = zeroed(way.Server)

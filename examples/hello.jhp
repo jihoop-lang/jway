@@ -1,14 +1,16 @@
 // Pass the path to the sibling GUI example and an output BMP path.
 import "../automation.jhp" as way
+import std.arena { release }
 import std.task { context }
 import std.testing { expect, expect_equal, fail }
 
 fn main(argc: i64, argv: **u8) {
     let ctx = context(argc, argv)
+    defer release(ctx.mem)
     let args = ctx.args
     var options = zeroed(way.Options)
     options.vulkan = args.len == 3 && args[2] == "--vulkan"
-    if args.len != 2 && !options.vulkan { fail("expected CLIENT OUTPUT.bmp [--vulkan]") }
+    if args.len < 2 || args.len > 2 && !options.vulkan { fail("expected CLIENT OUTPUT.bmp [--vulkan]") }
     let d = way.open(ctx, 960, 640, options)
     if options.vulkan { println("Vulkan:", way.renderer(d)) }
     let app = way.launch(d, [args[0]])

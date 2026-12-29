@@ -10,10 +10,11 @@ pub fn test_arguments() {
     var command = zeroed(launch.Options)
     expect(launch.parse(&command, ["--size", "640", "400", "--", "app", "a b", "", "--trace"]))
     expect(!command.demo && command.width == 640 && command.height == 400)
-    expect_equal(command.command.len, 4)
-    expect_equal(command.command[1], "a b")
-    expect_equal(command.command[2], "")
-    expect_equal(command.command[3], "--trace")
+    let args = command.command
+    expect(args.len == 4)
+    expect_equal(args[1], "a b")
+    expect_equal(args[2], "")
+    expect_equal(args[3], "--trace")
 }
 
 fn invalid(args: []str) -> bool {
@@ -28,6 +29,7 @@ pub fn test_invalid() {
     expect(invalid(["--socket", "relative"]))
     expect(invalid(["--", ""]))
     expect(invalid(["--"]))
+    expect(invalid(["--size", "800"]))
     expect(invalid(["--size", "800", "383"]))
     expect(invalid(["--size", "8193", "500"]))
     expect(invalid(["--size", "0x10", "500"]))

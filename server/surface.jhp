@@ -121,14 +121,15 @@ fn unmap(w: *Window) {
 }
 
 fn record_configure(w: *Window, width: i64, height: i64) -> i64 {
-    if w.count == 32 { return 0 }
+    let count = w.count
+    if count < 0 || count >= w.configs.len { return 0 }
     let c = w.client
     let n = next_serial(c.server)
     w.requested_serial = n
     w.requested_width = width
     w.requested_height = height
-    w.configs[w.count] = n as u32
-    w.count += 1
+    w.configs[count] = n as u32
+    w.count = count + 1
     w.configured = true
     emit(c.server, Configured(w.id, n, width, height))
     n
@@ -151,13 +152,14 @@ fn configure(w: *Window, width: i64, height: i64) -> bool {
 }
 
 fn acknowledge(w: *Window, serial: i64) -> bool {
+    let count = w.count
+    if count <= 0 || count > w.configs.len { return false }
     var i = 0
-    while i < w.count && w.configs[i] as i64 != serial { i += 1 }
-    if i == w.count { return false }
-    let consumed = i + 1
-    w.count -= consumed
-    i = 0
-    while i < w.count { w.configs[i] = w.configs[i + consumed]; i += 1 }
+    while i < count && w.configs[i] as i64 != serial { i += 1 }
+    if i >= count { return false }
+    let pending = w.configs[i + 1..count]
+    for j, n in pending { w.configs[j] = n }
+    w.count = pending.len
     w.acknowledged = true
     w.acked_serial = serial
     emit(w.client.server, Acknowledged(w.id, serial))
@@ -223,26 +225,27 @@ fn collect_damage(w: *Window, st: *SurfaceState, p: *Plane, full: bool) {
         add_damage(&w.damage, area)
         return
     }
-    for i in 0..st.surface_damage.count {
-        let r = st.surface_damage.boxes[i]
+    for r in rectangles(&st.surface_damage) {
         let pixels = rect(r.x * w.scale, r.y * w.scale, r.width * w.scale, r.height * w.scale)
         add_damage(&w.damage, intersect(pixels, area))
     }
-    for i in 0..st.buffer_damage.count { add_damage(&w.damage, intersect(st.buffer_damage.boxes[i], area)) }
+    for r in rectangles(&st.buffer_damage) { add_damage(&w.damage, intersect(r, area)) }
 }
 
 fn remember_frame(w: *Window) {
-    w.history[w.frame % w.history.len] = w.damage
+    w.history[w.frame & (w.history.len - 1)] = w.damage
     w.frame += 1
     w.client.server.revision += 1
 }
 
 fn present(w: *Window, st: *SurfaceState, b: *Buffer, scaled: bool) -> bool {
     let p = &b.plane
-    if (!w.acknowledged && w.subsurface == 0) || p.width % w.scale != 0 || p.height % w.scale != 0 { return false }
+    let scale = w.scale
+    if (!w.acknowledged && w.subsurface == 0) || scale <= 0 ||
+       p.width % scale != 0 || p.height % scale != 0 { return false }
     let size = p.width * p.height * 4
     collect_damage(w, st, p, scaled || w.size == 0 || w.source_opaque != b.opaque ||
-                   w.width * w.scale != p.width || w.height * w.scale != p.height ||
+                   w.width * scale != p.width || w.height * scale != p.height ||
                    (w.plane != null) != b.direct)
     w.copied = 0
     if b.direct {
@@ -267,8 +270,8 @@ fn present(w: *Window, st: *SurfaceState, b: *Buffer, scaled: bool) -> bool {
             if !read_buffer(b, w.pixels) { return false }
             w.copied = size
         } else {
-            for i in 0..w.damage.count {
-                if !read_area(p, w.pixels, w.damage.boxes[i], b.opaque) { return false }
+            for box in rectangles(&w.damage) {
+                if !read_area(p, w.pixels, box, b.opaque) { return false }
             }
             w.copied = damage_pixels(&w.damage) * 4
         }
@@ -277,8 +280,8 @@ fn present(w: *Window, st: *SurfaceState, b: *Buffer, scaled: bool) -> bool {
     remember_frame(w)
     w.source_opaque = b.opaque
     w.dma = b.importer != null
-    w.width = p.width / w.scale
-    w.height = p.height / w.scale
+    w.width = p.width / scale
+    w.height = p.height / scale
     true
 }
 
@@ -339,20 +342,22 @@ fn apply_state(w: *Window, st: *SurfaceState) -> bool {
     let old_height = w.height
     // set_buffer_scale is double-buffered. Until this commit, render()
     // must still sample the old snapshot with the old stride.
-    let scaled = w.scale != st.scale
+    let scale = st.scale
+    if scale <= 0 { return false }
+    let scaled = w.scale != scale
     if scaled {
         if !st.attached && w.size != 0 {
             let wide = w.width * w.scale
             let high = w.height * w.scale
-            if wide % st.scale != 0 || high % st.scale != 0 { return false }
-            w.width = wide / st.scale
-            w.height = high / st.scale
+            if wide % scale != 0 || high % scale != 0 { return false }
+            w.width = wide / scale
+            w.height = high / scale
             w.damage.count = 0
             add_damage(&w.damage, rect(0, 0, wide, high))
             w.copied = 0
             remember_frame(w)
         }
-        w.scale = st.scale
+        w.scale = scale
     }
     // Input-only commits still need a fresh frame for displayed hit testing.
     if w.shown && !same_region(&w.input, &st.input) { s.revision += 1 }

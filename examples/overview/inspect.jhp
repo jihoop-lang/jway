@@ -20,8 +20,8 @@ fn panel(a: *App) -> g.Rect {
 fn overlay_damage(a: *App) -> bool {
     let last = tl.at(a.history, a.history.count-1)
     if last != null {
-        for i in 0..last.damage.count {
-            if !g.damage(&a.win, box(last.damage.boxes[i])) { return false }
+        for rect in scene.rectangles(&last.damage) {
+            if !g.damage(&a.win, box(rect)) { return false }
         }
     }
     g.damage(&a.win, p.expand(panel(a), 2))
@@ -29,8 +29,8 @@ fn overlay_damage(a: *App) -> bool {
 
 fn repairs(w: *g.Window, sample: *tl.Sample, view: g.Rect) -> bool {
     let s = &sample.stats
-    for i in 0..s.repair.count {
-        let r = desk.project(s.repair.boxes[i], s.pixels_w, s.pixels_h, view)
+    for rect in g.rectangles(&s.repair) {
+        let r = desk.project(rect, s.pixels_w, s.pixels_h, view)
         if !g.stroke(w, r, 0, 1.5, p.BLUE) { return false }
     }
     true
@@ -46,8 +46,7 @@ fn inspector(a: *App, f: *scene.Frame, dirty: *scene.Region) -> bool {
     let hit = if a.seat.inside { scene.pick(f, a.seat.x, a.seat.y) } else { zeroed(scene.Hit) }
     let pixels = scene.damage_pixels(dirty)
     let loaded = a.cache.upload_bytes
-    for i in 0..dirty.count {
-        let r = dirty.boxes[i]
+    for r in scene.rectangles(dirty) {
         if !damage_box(w, box(r)) { return false }
     }
     if !g.paint(w, area, 12.0, p.tone(0x0b1020, 0.98)) ||
@@ -84,8 +83,11 @@ fn replay(a: *App) -> bool {
     let w = draw.w
     let f = tl.at(h, h.cursor)
     if f == null || !p.begin(draw, p.BASE) { return false }
-    let width = min(w.width-48, (w.height-165)*f.width/f.height)
-    let height = max(1, f.height * width / f.width)
+    let source_w = f.width
+    let source_h = f.height
+    if source_w <= 0 || source_h <= 0 { return false }
+    let width = min(w.width-48, (w.height-165)*source_w/source_h)
+    let height = max(1, source_h * width / source_w)
     let view = g.rect((w.width-width)/2, 52 + (w.height-165-height)/2, width, height)
     if !brand(draw) || !tool_button(a, History) || !tool_button(a, Quit) ||
        !g.rounded(w, view, 6, p.SURFACE) { return false }
@@ -93,9 +95,8 @@ fn replay(a: *App) -> bool {
     let time = f.time - tl.at(h, 0).time
     let title = format(draw.temp, f"{mode}    ·    Frame {f.number}    ·    +{time} ms")
     if !p.text(draw, title, g.rect(90, 10, w.width-245, 32), 15, true, p.MINT, p.Center) { return false }
-    for i in 0..f.count {
-        let l = &f.layers[i]
-        let grid = desk.project(box(l.box), f.width, f.height, view)
+    for l in tl.layers(f) {
+        let grid = desk.project(box(l.box), source_w, source_h, view)
         let color = if l.id == f.stats.target { p.PEACH } else if l.root == f.stats.focus { p.MINT } else { p.LILAC }
         if !g.paint(w, grid, 6.0, p.tone(color, 0.15)) || !g.stroke(w, grid, 6, 1.5, color) { return false }
         if grid.height >= 24 && grid.width >= 64 {
@@ -105,18 +106,18 @@ fn replay(a: *App) -> bool {
             }
         }
     }
-    for i in 0..f.damage.count {
-        let r = desk.project(box(f.damage.boxes[i]), f.width, f.height, view)
+    for rect in scene.rectangles(&f.damage) {
+        let r = desk.project(box(rect), source_w, source_h, view)
         if !damage_box(w, r) { return false }
     }
     if !repairs(w, f, view) { return false }
     if f.stats.destination > 0 {
-        let slot = desk.project(box(f.stats.slot), f.width, f.height, view)
+        let slot = desk.project(box(f.stats.slot), source_w, source_h, view)
         if !g.stroke(w, slot, 6, 2.5, p.MINT) { return false }
     }
     if f.stats.x >= 0 && f.stats.y >= 0 {
-        let x = view.x + view.width * f.stats.x / f.width
-        let y = view.y + view.height * f.stats.y / f.height
+        let x = view.x + view.width * f.stats.x / source_w
+        let y = view.y + view.height * f.stats.y / source_h
         if !g.rounded(w, g.rect(x-6, y-6, 12, 12), 6, p.PEACH) ||
            !g.stroke(w, g.rect(x-6, y-6, 12, 12), 6, 2.0, p.BASE) { return false }
     }
@@ -127,7 +128,8 @@ fn replay(a: *App) -> bool {
         format(draw.temp, f"{action}   ·   Desk {f.stats.desktop+1}   ·   Damage {damage} px   ·   Repair {f.stats.repaint} px   ·   {f.stats.upload} B   ·   {us}")
     } else { format(draw.temp, f"{action}   ·   Desk {f.stats.desktop+1}   ·   {damage} px   ·   {us}") }
     let bar = rail(w)
-    let cursor = (h.cursor * bar.width) / max(1, h.count-1)
+    let count = h.count
+    let cursor = if count <= 1 { 0 } else { h.cursor * bar.width / (count-1) }
     let controls = "← →  Step     ·     Space  Play / pause     ·     Esc  Live"
     p.text(draw, metrics, g.rect(18, w.height-98, w.width-36, 32), 14, true, p.INK, p.Center) &&
     g.rounded(w, bar, 2, p.RULE) &&

@@ -39,9 +39,10 @@ pub struct History {
 }
 
 pub fn record(h: *History, now: i64, frame: *scene.Frame, damage: *scene.Region, stats: Stats) {
-    if h.frozen { return }
-    let r = &h.frames[h.total % LIMIT]
-    h.total += 1
+    let total = h.total
+    if h.frozen || total < 0 { return }
+    let r = &h.frames[total % LIMIT]
+    h.total = total + 1
     if h.count < LIMIT { h.count += 1 }
     r.number = h.total
     r.time = now
@@ -49,19 +50,29 @@ pub fn record(h: *History, now: i64, frame: *scene.Frame, damage: *scene.Region,
     r.height = frame.height
     r.damage = *damage
     r.stats = stats
-    r.count = 0
-    for i in 0..frame.count {
-        let l = &frame.layers[i]
+    var count = 0
+    let stack = scene.layers(frame)
+    for i in 0..stack.len {
+        let l = &stack[i]
         let box = scene.intersect(l.bounds, l.clip)
         if box.width <= 0 || box.height <= 0 { continue }
-        r.layers[r.count] = Layer { id: l.id, root: l.root, frame: l.frame, box }
-        r.count += 1
+        if count == r.layers.len { break }
+        r.layers[count] = Layer { id: l.id, root: l.root, frame: l.frame, box }
+        count += 1
     }
+    r.count = count
 }
 
 pub fn at(h: *History, index: i64) -> *Sample {
-    if index < 0 || index >= h.count { return null }
-    &h.frames[(h.total - h.count + index) % LIMIT]
+    let slot = h.total - h.count + index
+    if index < 0 || index >= h.count || slot < 0 { return null }
+    &h.frames[slot % LIMIT]
+}
+
+pub fn layers(sample: *Sample) -> []Layer {
+    let count = sample.count
+    if count < 0 || count > sample.layers.len { return sample.layers[..0] }
+    sample.layers[..count]
 }
 
 pub fn freeze(h: *History, frozen: bool) {
@@ -107,9 +118,8 @@ fn box(b: *mem.Buffer, r: scene.Rect) {
 
 fn region(b: *mem.Buffer, r: *g.Region) {
     mem.push(b, '[')
-    for i in 0..r.count {
+    for i, rect in g.rectangles(r) {
         if i > 0 { mem.push(b, ',') }
-        let rect = r.boxes[i]
         mem.push(b, '[')
         box(b, scene.rect(rect.x, rect.y, rect.width, rect.height))
         mem.push(b, ']')
@@ -162,8 +172,7 @@ pub fn encode(a: *mem.Arena, h: *History) -> *mem.Buffer {
         append(b, ",\"draw_us\":")
         mem.append_int(b, s.draw_us)
         append(b, ",\"layers\":[")
-        for j in 0..f.count {
-            let l = &f.layers[j]
+        for j, l in layers(f) {
             if j > 0 { mem.push(b, ',') }
             mem.push(b, '[')
             mem.append_int(b, l.id); mem.push(b, ',')
@@ -173,10 +182,10 @@ pub fn encode(a: *mem.Arena, h: *History) -> *mem.Buffer {
             mem.push(b, ']')
         }
         append(b, "],\"damage\":[")
-        for j in 0..f.damage.count {
+        for j, rect in scene.rectangles(&f.damage) {
             if j > 0 { mem.push(b, ',') }
             mem.push(b, '[')
-            box(b, f.damage.boxes[j])
+            box(b, rect)
             mem.push(b, ']')
         }
         append(b, "],\"pixels\":[")

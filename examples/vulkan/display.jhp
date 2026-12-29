@@ -29,8 +29,9 @@ fn outputs(node: *u8, by_fd: bool) -> i64 {
     var d = zeroed(kms.Display)
     let ok = if by_fd { kms.probe_fd(&d, identifier(node)) } else { kms.probe(&d, node) }
     if !ok { return kms_error(&d) }
-    var i = 0
-    while i < d.count {
+    let count = d.count
+    if count < 0 || count > d.connectors.len { kms.close(&d); return 1 }
+    for i in 0..count {
         let c = &d.connectors[i]
         print_int(c.id)
         print(" ")
@@ -46,7 +47,6 @@ fn outputs(node: *u8, by_fd: bool) -> i64 {
         print("@")
         print_int(c.refresh)
         println(if c.active { " active" } else { " inactive" })
-        i += 1
     }
     if !kms.close(&d) { return kms_error(&d) }
     0
@@ -171,7 +171,7 @@ fn paint_monitor(m: *Monitor, out: *Output, s: *way.Server) -> bool {
         if !ui.damage(w, m.cursor_box) || !ui.damage(w, box) { return false }
     }
     if !output.present(d, w, m.mode) || !presented(out, s) { return false }
-    m.seat.view = &out.frames[out.displayed]
+    m.seat.view = displayed(out)
     m.cursor_box = box
     if s.trace && !m.presented && s.focused != null && way.mapped(s.focused) {
         put(2, "jway: KMS window presented\n")
@@ -185,6 +185,8 @@ fn monitor_loop(m: *Monitor, out: *Output, s: *way.Server) -> i64 {
     var set = zeroed(way.Watches)
     // 32 server watches, eight input devices and the exit signal.
     var fds = zeroed([41]PollFd)
+    let devices = m.count
+    if devices < 0 || devices > m.devices.len { return 1 }
     s.schedule_frames = true
     var check = os_millis() + 1000
     while true {
@@ -205,32 +207,29 @@ fn monitor_loop(m: *Monitor, out: *Output, s: *way.Server) -> i64 {
             }
         }
         if !way.watches(s, &set) { return 1 }
-        var i = 0
-        while i < set.count { fds[i] = set.fds[i]; i += 1 }
-        fds[set.count] = poll_fd(m.signals, POLLIN)
-        i = 0
-        while i < m.count {
+        let count = set.count
+        if count < 0 || count > set.fds.len { return 1 }
+        for i in 0..count { fds[i] = set.fds[i] }
+        fds[count] = poll_fd(m.signals, POLLIN)
+        for i in 0..devices {
             let dev = &m.devices[i]
-            fds[set.count + 1 + i] = poll_fd(dev.fd, POLLIN)
+            fds[count + 1 + i] = poll_fd(dev.fd, POLLIN)
             set.pending = set.pending || ev.pending(dev)
-            i += 1
         }
         var left = check - os_millis()
         if delay >= 0 && delay < left { left = delay }
-        let ready = os_poll_fds(&fds[0], set.count + 1 + m.count, if set.pending || left < 0 { 0 } else { left })
+        let ready = os_poll_fds(&fds[0], count + 1 + devices, if set.pending || left < 0 { 0 } else { left })
         if ready == -4 { continue }
         if ready < 0 { return 1 }
-        if poll_events(fds[set.count]) != 0 {
+        if poll_events(fds[count]) != 0 {
             var info = zeroed([128]u8)
             if os_read(m.signals, &info[0], 128) == 128 { return 0 }
             return 1
         }
-        i = 0
-        while i < m.count {
+        for i in 0..devices {
             let dev = &m.devices[i]
-            if dev.fd >= 0 && (poll_events(fds[set.count + 1 + i]) != 0 || ev.pending(dev)) &&
+            if dev.fd >= 0 && (poll_events(fds[count + 1 + i]) != 0 || ev.pending(dev)) &&
                !input(m, s, dev) { return 0 }
-            i += 1
         }
         if way.poll(s, 0, -1) < 0 { return 1 }
         seat_events(s, &m.seat)
@@ -248,10 +247,10 @@ fn run_monitor(m: *Monitor, out: *Output, s: *way.Server, socket_path: *u8, entr
         if m.zero_copy { return startup_error(false, "cannot enable Vulkan DMA-BUF scanout") }
         return kms_error(d)
     }
-    var i = 0
-    while i < m.count {
+    let devices = m.count
+    if devices < 0 || devices > m.devices.len { return monitor_usage() }
+    for i in 0..devices {
         if !ev.open(&m.devices[i], m.paths[i]) { return startup_error(false, "cannot open input device") }
-        i += 1
     }
     if !way.open(s, socket_path, d.width, d.height) { return startup_error(false, "invalid output or unavailable socket") }
     s.trace = env.get(entries, "JWAY_TRACE") != null
@@ -276,6 +275,23 @@ fn monitor_usage() -> i64 {
     2
 }
 
+fn monitor_options(m: *Monitor, argc: i64, argv: **u8) -> i64 {
+    var i = 5
+    var count = 0
+    while i < argc {
+        if equal(argv[i], "--dma") && !m.dma && !m.zero_copy { m.dma = true }
+        else if equal(argv[i], "--zero-copy") && !m.dma && !m.zero_copy { m.zero_copy = true }
+        else if equal(argv[i], "--input") && i + 1 < argc && argv[i+1][0] == '/' {
+            if count < 0 || count >= m.paths.len { return -1 }
+            i += 1
+            m.paths[count] = argv[i]
+            count += 1
+        } else { return -1 }
+        i += 1
+    }
+    count
+}
+
 fn monitor(out: *Output, argc: i64, argv: **u8) -> i64 {
     if argc < 5 { return monitor_usage() }
     var m = zeroed(Monitor)
@@ -283,17 +299,9 @@ fn monitor(out: *Output, argc: i64, argv: **u8) -> i64 {
     let id = identifier(argv[3])
     if id < 0 || argv[4][0] != '/' || (!by_fd && argv[2][0] != '/') ||
        (by_fd && !valid_descriptor(argv[2])) { return monitor_usage() }
-    var i = 5
-    while i < argc {
-        if equal(argv[i], "--dma") && !m.dma && !m.zero_copy { m.dma = true }
-        else if equal(argv[i], "--zero-copy") && !m.dma && !m.zero_copy { m.zero_copy = true }
-        else if equal(argv[i], "--input") && i + 1 < argc && m.count < 8 && argv[i+1][0] == '/' {
-            i += 1
-            m.paths[m.count] = argv[i]
-            m.count += 1
-        } else { return monitor_usage() }
-        i += 1
-    }
+    let devices = monitor_options(&m, argc, argv)
+    if devices < 0 || devices > m.devices.len { return monitor_usage() }
+    m.count = devices
     if !watch_exit(&m) { return startup_error(false, "cannot watch exit signals") }
     let d = &m.display
     let ok = if by_fd { kms.open_fd(d, identifier(argv[2]), id) } else { kms.open(d, argv[2], id) }
@@ -303,8 +311,7 @@ fn monitor(out: *Output, argc: i64, argv: **u8) -> i64 {
     way.close(&s)
     vk.release(&out.window, &out.cache)
     ui.close(&out.window)
-    i = 0
-    while i < m.count { ev.close(&m.devices[i]); i += 1 }
+    for i in 0..devices { ev.close(&m.devices[i]) }
     os_close(m.signals)
     __jihoop_syscall6(LINUX_NR_RT_SIGPROCMASK, 2, (&m.old_mask) as i64, 0, 8, 0, 0)
     status

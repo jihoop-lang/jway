@@ -2,6 +2,7 @@ import "../timeline.jhp" as tl
 import jway.scene as scene
 import std.arena as mem
 import std.json
+import std.string { from_c }
 import std.testing { expect, expect_equal }
 
 // Freeze and replay the latest frames without a server or client buffers.
@@ -53,7 +54,7 @@ pub fn test_trace() {
     expect(sample.count == 1 && sample.layers[0].box.x == 50 && sample.layers[0].box.width == 450)
     let data = tl.encode(a, h)
     let obj = json.parse(a, data.data, data.len)
-    expect(obj != null && json.enabled(obj, "overview") && str(json.get(obj, "action")) == "preview")
+    expect(obj != null && json.enabled(obj, "overview") && str(from_c(json.get(obj, "action"))) == "preview")
     expect_equal(json.integer(json.field(obj, "ms")), 0)
     expect_equal(json.integer(json.field(obj, "upload_bytes")), 112233)
     expect(json.field(obj, "title") == null && json.field(obj, "text") == null && json.field(obj, "keys") == null)

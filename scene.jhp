@@ -2,7 +2,7 @@
 // never Window slots, CPU snapshots or borrowed DMA-BUF handles.
 import "mod.jhp" as way
 import "server/pixels.jhp" as cpu
-pub import "mod.jhp" { Rect, Region, rect, intersect, contains, add_damage, damage_pixels }
+pub import "mod.jhp" { Rect, Region, rect, intersect, contains, add_damage, damage_pixels, rectangles }
 
 pub const MAX_LAYERS = 64
 pub struct Layer {
@@ -18,6 +18,13 @@ pub struct Frame {
 }
 
 pub struct Hit { view: i64, root: i64, id: i64, x: i64, y: i64 }
+
+// Borrow the live part of a frame in paint order. Reacquire after placing a view.
+pub fn layers(f: *Frame) -> [var]Layer {
+    let count = f.count
+    if count < 0 || count > f.layers.len { return f.layers[..0] }
+    f.layers[..count]
+}
 
 pub fn begin(f: *Frame, s: *way.Server, width: i64, height: i64) -> bool {
     if f == null || s == null || s.arena == null ||
@@ -50,13 +57,13 @@ pub fn desktop(f: *Frame, s: *way.Server, id: i64) -> bool {
     let area = way.output(s, id).bounds
     var ids = zeroed([way.MAX_WINDOWS]i64)
     let count = way.toplevels(s, ids[..])
-    if count < 0 { return false }
+    if count < 0 || count > ids.len { return false }
     let clip = rect(0, 0, f.width, f.height)
-    for i in 0..count {
-        var dst = way.bounds(way.window(s, ids[i]))
+    for root in ids[..count] {
+        var dst = way.bounds(way.window(s, root))
         dst.x -= area.x
         dst.y -= area.y
-        if !place(f, ids[i], ids[i], dst, clip) { return false }
+        if !place(f, root, root, dst, clip) { return false }
     }
     true
 }
@@ -112,12 +119,15 @@ fn sample(l: *Layer) {
     let clip = l.clip
     l.src = rect(0, 0, l.width * l.scale, l.height * l.scale)
     if bounded(b) { l.dst = b; return }
-    if clip.width == 0 || clip.height == 0 {
+    let width = l.src.width
+    let height = l.src.height
+    if clip.width <= 0 || clip.height <= 0 || width <= 0 || height <= 0 ||
+       b.width <= 0 || b.height <= 0 {
         l.clip = zeroed(Rect)
         return
     }
-    let x = sample_axis(l.src.width, b.x, b.width, clip.x, clip.width)
-    let y = sample_axis(l.src.height, b.y, b.height, clip.y, clip.height)
+    let x = sample_axis(width, b.x, b.width, clip.x, clip.width)
+    let y = sample_axis(height, b.y, b.height, clip.y, clip.height)
     l.src = rect(x.first, y.first, x.pixels, y.pixels)
     l.dst = rect(x.start, y.start, x.size, y.size)
 }
@@ -129,32 +139,44 @@ pub fn place(f: *Frame, view: i64, id: i64, dst: Rect, clip: Rect) -> bool {
        dst.width == 0 || dst.height == 0 { return false }
     let w = way.window(f.owner, id)
     var tree = zeroed(way.Tree)
-    if !way.tree(w, &tree) || f.count + tree.count > MAX_LAYERS { return false }
-    for i in 0..f.count {
+    if !way.tree(w, &tree) { return false }
+    append_view(f, view, w, &tree, dst, clip)
+}
+
+fn append_view(f: *Frame, view: i64, w: *way.Window, tree: *way.Tree, dst: Rect, clip: Rect) -> bool {
+    let count = f.count
+    let added = tree.count
+    let width = w.width
+    let height = w.height
+    if width <= 0 || height <= 0 || count < 0 || count > MAX_LAYERS ||
+       added < 0 || added > tree.children.len || count + added > MAX_LAYERS { return false }
+    for i in 0..count {
         if f.layers[i].view == view { return false }
     }
     let outer = intersect(rect(0, 0, f.width, f.height), clip)
-    for i in 0..tree.count {
+    for i in 0..added {
         let child = &tree.children[i]
         let surface = way.window(f.owner, child.id)
-        let box = transform(child.bounds, w.width, w.height, dst)
-        f.layers[f.count + i] = Layer {
-            view: view, root: id, id: child.id, bounds: box, clip: intersect(outer, box),
+        let box = transform(child.bounds, width, height, dst)
+        let layer = &f.layers[count + i]
+        *layer = Layer {
+            view: view, root: w.id, id: child.id, bounds: box, clip: intersect(outer, box),
             frame: surface.frame, commits: surface.commits, width: surface.width,
             height: surface.height, scale: surface.scale, opaque: surface.opaque, input: surface.input,
             src: zeroed(Rect), dst: zeroed(Rect), radius: 0,
         }
-        sample(&f.layers[f.count + i])
+        sample(layer)
     }
-    f.count += tree.count
+    f.count = count + added
     true
 }
 
 // Round only the root. A popup or a subsurface can extend past its edges.
 pub fn rounded(f: *Frame, view: i64, radius: i64) -> bool {
     if f == null || radius < 0 || radius > 1048576 { return false }
-    for i in 0..f.count {
-        let l = &f.layers[i]
+    let stack = layers(f)
+    for i in 0..stack.len {
+        let l = &stack[i]
         if l.view == view && l.root == l.id { l.radius = radius; return true }
     }
     false
@@ -162,19 +184,22 @@ pub fn rounded(f: *Frame, view: i64, radius: i64) -> bool {
 
 // Disable occlusion for a whole view masked by a custom effect.
 pub fn translucent(f: *Frame, view: i64) {
-    for i in 0..f.count {
-        if f.layers[i].view == view { f.layers[i].opaque = false }
+    let stack = layers(f)
+    for i in 0..stack.len {
+        if stack[i].view == view { stack[i].opaque = false }
     }
 }
 
 fn coordinates(l: *Layer, x: i64, y: i64) -> Hit {
     let b = l.bounds
-    if b.width <= 0 || b.height <= 0 ||
+    let dst = l.dst
+    let scale = l.scale
+    if b.width <= 0 || b.height <= 0 || scale <= 0 ||
        x < -1048576 || x > 1048576 || y < -1048576 || y > 1048576 { return zeroed(Hit) }
-    if l.dst.width > 0 && l.dst.height > 0 {
-        let sx = l.src.x + map(x - l.dst.x, l.dst.width, l.src.width)
-        let sy = l.src.y + map(y - l.dst.y, l.dst.height, l.src.height)
-        return Hit { view: l.view, root: l.root, id: l.id, x: map(sx, l.scale, 1), y: map(sy, l.scale, 1) }
+    if dst.width > 0 && dst.height > 0 {
+        let sx = l.src.x + map(x - dst.x, dst.width, l.src.width)
+        let sy = l.src.y + map(y - dst.y, dst.height, l.src.height)
+        return Hit { view: l.view, root: l.root, id: l.id, x: map(sx, scale, 1), y: map(sy, scale, 1) }
     }
     Hit {
         view: l.view, root: l.root, id: l.id,
@@ -200,8 +225,9 @@ fn in_mask(l: *Layer, x: i64, y: i64, padding: i64) -> bool {
 // For a drag, keep using the pressed occurrence outside its visible bounds.
 pub fn locate(f: *Frame, view: i64, id: i64, x: i64, y: i64) -> Hit {
     if f == null { return zeroed(Hit) }
-    for i in 0..f.count {
-        let l = &f.layers[i]
+    let stack = layers(f)
+    for i in 0..stack.len {
+        let l = &stack[i]
         if l.view == view && l.id == id { return coordinates(l, x, y) }
     }
     zeroed(Hit)
@@ -211,10 +237,9 @@ pub fn locate(f: *Frame, view: i64, id: i64, x: i64, y: i64) -> Hit {
 // Resolve the returned ID again with way.window before forwarding events.
 pub fn pick(f: *Frame, x: i64, y: i64) -> Hit {
     if f == null { return zeroed(Hit) }
-    var i = f.count
-    while i > 0 {
-        i -= 1
-        let l = &f.layers[i]
+    let stack = layers(f)
+    for i in 0..stack.len {
+        let l = &stack[stack.len - i - 1]
         if contains(l.clip, x, y) && in_mask(l, x, y, 0) {
             let hit = coordinates(l, x, y)
             if way.accepts(&l.input, hit.x, hit.y) { return hit }
@@ -225,9 +250,8 @@ pub fn pick(f: *Frame, x: i64, y: i64) -> Hit {
 
 // Include only the part of a layer that can affect the output. Opaque
 // surfaces can hide a lower surface even when several of them overlap.
-fn exposed(f: *Frame, index: i64, b: Rect, out: *Region) {
+fn exposed(layer: *Layer, above: []Layer, b: Rect, out: *Region) {
     var visible = zeroed(Region)
-    let layer = &f.layers[index]
     let area = intersect(b, layer.clip)
     if area.width == 0 || area.height == 0 { return }
     if layer.radius > 0 {
@@ -241,17 +265,19 @@ fn exposed(f: *Frame, index: i64, b: Rect, out: *Region) {
         if !in_mask(layer, x, y, 1) { return }
     }
     add_damage(&visible, area)
-    for i in index + 1..f.count {
+    for i in 0..above.len {
         if visible.count == 0 { return }
-        if f.layers[i].opaque && f.layers[i].radius == 0 { way.subtract(&visible, f.layers[i].clip) }
+        if above[i].opaque && above[i].radius == 0 { way.subtract(&visible, above[i].clip) }
     }
-    for i in 0..visible.count { add_damage(out, visible.boxes[i]) }
+    for box in rectangles(&visible) { add_damage(out, box) }
 }
 
 pub fn visible(f: *Frame, index: i64) -> bool {
-    if f == null || index < 0 || index >= f.count { return false }
+    if f == null { return false }
+    let stack = layers(f)
+    if index < 0 || index >= stack.len { return false }
     var r = zeroed(Region)
-    exposed(f, index, f.layers[index].clip, &r)
+    exposed(&stack[index], stack[index + 1..], stack[index].clip, &r)
     r.count > 0
 }
 
@@ -264,12 +290,14 @@ fn same_placement(a: *Layer, b: *Layer) -> bool {
     a.width == b.width && a.height == b.height && a.scale == b.scale && a.radius == b.radius
 }
 
-fn index_of(f: *Frame, layer: *Layer) -> i64 {
-    for i in 0..f.count {
-        let l = &f.layers[i]
-        if l.view == layer.view && l.id == layer.id { return i }
+struct Placement { index: i64, layer: *Layer }
+
+fn find(stack: [var]Layer, layer: *Layer) -> Placement {
+    for i in 0..stack.len {
+        let l = &stack[i]
+        if l.view == layer.view && l.id == layer.id { return Placement { index: i, layer: l } }
     }
-    -1
+    Placement { index: -1, layer: null }
 }
 
 // An expanded source texel covers bilinear filtering at fractional edges.
@@ -280,6 +308,7 @@ fn project(area: Rect, l: *Layer) -> Rect {
     b.y -= l.src.y
     let width = l.src.width
     let height = l.src.height
+    if width <= 0 || height <= 0 { return zeroed(Rect) }
     let dst = l.dst
     let pad_x = (width != dst.width) as i64
     let pad_y = (height != dst.height) as i64
@@ -301,8 +330,10 @@ fn live_output(s: *way.Server, f: *Frame) -> bool {
 
 pub fn current(s: *way.Server, f: *Frame) -> bool {
     if !live_output(s, f) { return false }
-    for i in 0..f.count {
-        let l = &f.layers[i]
+    let stack = layers(f)
+    if stack.len != f.count { return false }
+    for i in 0..stack.len {
+        let l = &stack[i]
         let w = way.window(s, l.id)
         if !way.mapped(w) || w.frame != l.frame { return false }
     }
@@ -321,29 +352,32 @@ pub fn changes(s: *way.Server, previous: *Frame, next: *Frame, out: *Region) -> 
         add_damage(out, rect(0, 0, next.width, next.height))
         return true
     }
-    for i in 0..previous.count {
-        let l = &previous.layers[i]
-        let j = index_of(next, l)
-        if j < 0 || !same_placement(l, &next.layers[j]) { exposed(previous, i, l.clip, out) }
+    let before = layers(previous)
+    let after = layers(next)
+    if before.len != previous.count { return false }
+    for i in 0..before.len {
+        let l = &before[i]
+        let other = find(after, l).layer
+        if other == null || !same_placement(l, other) { exposed(l, before[i + 1..], l.clip, out) }
     }
     var positions = zeroed([MAX_LAYERS]i64)
-    for i in 0..next.count {
-        let l = &next.layers[i]
-        let j = index_of(previous, l)
-        positions[i] = j
-        if j < 0 || !same_placement(l, &previous.layers[j]) {
-            exposed(next, i, l.clip, out)
+    for i in 0..after.len {
+        let l = &after[i]
+        let above = after[i + 1..]
+        let old = find(before, l)
+        positions[i] = old.index
+        if old.layer == null || !same_placement(l, old.layer) {
+            exposed(l, above, l.clip, out)
             continue
         }
         // A change in relative stacking only affects overlapping pixels.
         for k in 0..i {
-            if positions[k] > j { exposed(next, i, next.layers[k].clip, out) }
+            if positions[k] > old.index { exposed(l, above, after[k].clip, out) }
         }
-        let old = &previous.layers[j]
-        if old.frame != l.frame {
+        if old.layer.frame != l.frame {
             var source = zeroed(Region)
-            if !way.damage_since(way.window(s, l.id), old.frame, &source) { return false }
-            for k in 0..source.count { exposed(next, i, project(source.boxes[k], l), out) }
+            if !way.damage_since(way.window(s, l.id), old.layer.frame, &source) { return false }
+            for box in rectangles(&source) { exposed(l, above, project(box, l), out) }
         }
     }
     true
@@ -353,8 +387,10 @@ pub fn changes(s: *way.Server, previous: *Frame, next: *Frame, out: *Region) -> 
 // can advance the same deterministic clock through individual presents.
 pub fn finish(s: *way.Server, f: *Frame, now: i64) -> bool {
     if !live_output(s, f) || now < 0 { return false }
-    for i in 0..f.count {
-        let l = &f.layers[i]
+    let stack = layers(f)
+    if stack.len != f.count { return false }
+    for i in 0..stack.len {
+        let l = &stack[i]
         let w = way.window(s, l.id)
         if way.mapped(w) && w.waiting > 0 && visible(f, i) &&
            !way.frame_done(w, l.commits, now) { return false }
@@ -384,6 +420,8 @@ pub fn wait(c: *Clock, s: *way.Server, id: i64, now: i64) -> i64 {
 pub fn tick(c: *Clock, s: *way.Server, id: i64, now: i64) -> bool {
     if wait(c, s, id, now) < 0 { return false }
     let h = way.output(s, id)
+    let refresh = h.refresh
+    if refresh <= 0 { return false }
     if c.owner != s || c.session != s.session || c.output != id || c.generation != h.generation {
         c.owner = s
         c.session = s.session
@@ -391,9 +429,9 @@ pub fn tick(c: *Clock, s: *way.Server, id: i64, now: i64) -> bool {
         c.generation = h.generation
         c.origin = now
     }
-    let phase = ((now - c.origin) % 1000000) * h.refresh % 1000000
+    let phase = ((now - c.origin) % 1000000) * refresh % 1000000
     c.last = now
-    c.next = now + (1000000 - phase + h.refresh - 1) / h.refresh
+    c.next = now + (1000000 - phase + refresh - 1) / refresh
     true
 }
 
@@ -424,12 +462,13 @@ pub fn paint(s: *way.Server, f: *Frame, area: *Region, data: *u8, bytes: i64) ->
        area == null || area.count < 0 || area.count > way.MAX_RECTS { return false }
     let output_box = rect(0, 0, f.width, f.height)
     let pixels = data as *u32
-    for i in 0..area.count {
-        let box = intersect(area.boxes[i], output_box)
+    let stack = layers(f)
+    for b in rectangles(area) {
+        let box = intersect(b, output_box)
         if box.width == 0 || box.height == 0 { continue }
         cpu.clear(pixels, f.width, box)
-        for j in 0..f.count {
-            let layer = &f.layers[j]
+        for j in 0..stack.len {
+            let layer = &stack[j]
             let clip = intersect(box, layer.clip)
             if clip.width == 0 || clip.height == 0 || !visible(f, j) { continue }
             let source = way.snapshot(way.window(s, layer.id))

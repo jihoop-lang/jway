@@ -4,11 +4,11 @@ struct EventQueue { items: [EVENT_CAPACITY]Event, head: i64, count: i64, lost: b
 fn emit(s: *Server, e: Event) {
     let q = s.events
     if q.count == EVENT_CAPACITY {
-        q.head = (q.head + 1) % EVENT_CAPACITY
+        q.head = (q.head + 1) & (EVENT_CAPACITY - 1)
         q.count -= 1
         q.lost = true
     }
-    q.items[(q.head + q.count) % EVENT_CAPACITY] = e
+    q.items[(q.head + q.count) & (EVENT_CAPACITY - 1)] = e
     q.count += 1
 }
 
@@ -24,18 +24,20 @@ fn append_tree(w: *Window, out: *Tree, x: i64, y: i64) -> bool {
             n += 1
         }
     }
-    sort.by(children[..n], below)
+    let ordered = children[..n]
+    sort.by(ordered, below)
     var i = 0
-    while i < n && children[i].z < 0 {
-        let child = children[i]
+    while i < ordered.len && ordered[i].z < 0 {
+        let child = ordered[i]
         if !append_tree(child, out, x + child.x, y + child.y) { return false }
         i += 1
     }
-    if out.count >= MAX_WINDOWS { return false }
-    out.children[out.count] = Child { id: w.id, bounds: rect(x, y, w.width, w.height) }
-    out.count += 1
-    while i < n {
-        let child = children[i]
+    let count = out.count
+    if count < 0 || count >= MAX_WINDOWS { return false }
+    out.children[count] = Child { id: w.id, bounds: rect(x, y, w.width, w.height) }
+    out.count = count + 1
+    while i < ordered.len {
+        let child = ordered[i]
         if !append_tree(child, out, x + child.x, y + child.y) { return false }
         i += 1
     }

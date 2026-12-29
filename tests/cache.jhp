@@ -70,6 +70,7 @@ module direct = gpu.Direct(Counter)
 // Select a workspace, reuse its textures across reordering and reject stale or mismatched requests.
 pub fn test_images() -> i64 {
     var s = zeroed(way.Server)
+    defer way.close(&s)
     var w = zeroed(Counter.Window)
     var other = zeroed(Counter.Window)
     var cache = zeroed(gpu.Cache(Counter.Window, Counter.Image))
@@ -109,6 +110,7 @@ pub fn test_images() -> i64 {
 // Bound retained images, retry after exhaustion and switch one surface between SHM and DMA-BUF.
 pub fn test_bindings() -> i64 {
     var s = zeroed(way.Server)
+    defer way.close(&s)
     var w = zeroed(Counter.Window)
     var c = zeroed(gpu.Cache(Counter.Window, Counter.Image))
     if !way.open(&s, null, 4, 4) { return 1 }
@@ -156,7 +158,9 @@ pub fn test_bindings() -> i64 {
 // Reuse moved textures, balance clips after upload failure and retire only owned images.
 pub fn test_cache() -> i64 {
     var s = zeroed(way.Server)
+    defer way.close(&s)
     var other = zeroed(way.Server)
+    defer way.close(&other)
     var w = zeroed(Counter.Window)
     var foreign = zeroed(Counter.Window)
     var c = zeroed(gpu.Cache(Counter.Window, Counter.Image))
@@ -187,7 +191,6 @@ pub fn test_cache() -> i64 {
     os_close(file)
     os_close(next)
     way.close(&s)
-    way.close(&other)
     0
 }
 

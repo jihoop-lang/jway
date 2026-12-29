@@ -170,10 +170,15 @@ fn legend_limit(w: *g.Window, r: g.Rect) -> i64 {
 }
 
 fn name_box(m: *desk.Model, r: g.Rect, ids: []i64, index: i64) -> g.Rect {
+    if ids.len == 0 || index < 0 || index >= ids.len { return zeroed(g.Rect) }
     var columns = true
     for id in ids {
         let n = &m.nodes[desk.index(m, id)]
-        if n.tile.height != m.height || m.spaces[n.desk].floating { columns = false }
+        let space = n.desk
+        if space < 0 || space >= desk.DESKS || n.tile.height != m.height || m.spaces[space].floating {
+            columns = false
+            break
+        }
     }
     let step = r.width/ids.len
     let n = &m.nodes[desk.index(m, ids[index])]
@@ -187,7 +192,7 @@ fn legend_at(a: *App, x: i64, y: i64) -> i64 {
     for i in 0..desk.DESKS {
         let r = a.shown.cards.bounds[i]
         let n = desk.ordered(&a.model, i, ids[..])
-        if n > legend_limit(&a.win, r) { continue }
+        if n < 0 || n > ids.len || n > legend_limit(&a.win, r) { continue }
         for j in 0..n { if g.contains(name_box(&a.model, r, ids[..n], j), x, y) { return ids[j] } }
     }
     0
@@ -197,7 +202,7 @@ fn legend(a: *App, m: *desk.Model, space: i64, r: g.Rect) -> bool {
     let w = &a.win
     var ids = zeroed([way.MAX_WINDOWS]i64)
     let n = desk.ordered(m, space, ids[..])
-    if n > legend_limit(w, r) { return true }
+    if n < 0 || n > ids.len || n > legend_limit(w, r) { return true }
     for j in 0..n {
         let id = ids[j]
         let area = name_box(m, r, ids[..n], j)
@@ -232,12 +237,13 @@ fn arrangement(a: *App, m: *desk.Model, view: *View, now: i64) {
     }
     for i in 1..desk.SLOTS {
         let n = &m.nodes[i]
-        if n.id == 0 { continue }
-        let card = if a.gesture.kind == Arrange { view.cards.bounds[n.desk] } else { target.bounds[n.desk] }
+        let space = n.desk
+        if n.id == 0 || space < 0 || space >= desk.DESKS { continue }
+        let card = if a.gesture.kind == Arrange { view.cards.bounds[space] } else { target.bounds[space] }
         let dst = desk.project(desk.area(m, n), m.width, m.height, card)
         let last = &a.from.boxes[i]
         let box = if last.id == n.id { desk.interpolate(last.bounds, dst, q) }
-                  else { desk.project(desk.area(m, n), m.width, m.height, view.cards.bounds[n.desk]) }
+                  else { desk.project(desk.area(m, n), m.width, m.height, view.cards.bounds[space]) }
         view.boxes[i] = Position { id: n.id, bounds: box }
     }
 }
@@ -247,34 +253,39 @@ fn add_view(f: *scene.Frame, id: i64, dst: g.Rect, clip: g.Rect, radius: i64) ->
     scene.place(f, id, id, bounds(dst), bounds(clip)) && scene.rounded(f, id, radius)
 }
 
+struct Placement { node: *desk.Node, dst: g.Rect, clip: g.Rect }
+
 fn place(a: *App, m: *desk.Model, view: *View, f: *scene.Frame) -> bool {
     let w = &a.win
     if !scene.begin(f, &a.server, w.width, w.height) { return false }
     let dragging = a.gesture.kind == Arrange && a.gesture.started
     let radius = if a.overview { 10 } else { 7 }
     let selected = if a.overview { a.results.selected } else { current(a).active }
-    var order = zeroed([way.MAX_WINDOWS]i64)
+    var order = zeroed([way.MAX_WINDOWS]Placement)
     var count = 0
     for i in 1..desk.SLOTS {
         let n = &m.nodes[i]
         if n.id == 0 || (dragging && a.gesture.id == n.id) { continue }
-        let zoom = m.spaces[n.desk].zoom
+        let space = n.desk
+        if space < 0 || space >= desk.DESKS { return false }
+        let zoom = m.spaces[space].zoom
         if zoom != 0 && zoom != n.id { continue }
+        if count >= order.len { return false }
         var j = count
         while j > 0 {
-            let prev = &m.nodes[order[j-1]]
+            let prev = order[j-1].node
             if n.id == selected || (prev.id != selected && prev.order < n.order) { break }
             order[j] = order[j-1]
             j -= 1
         }
-        order[j] = i
+        order[j] = Placement { node: n, dst: view.boxes[i].bounds, clip: view.cards.bounds[space] }
         count += 1
     }
-    for i in order[..count] {
-        let n = &m.nodes[i]
-        let client = way.window(&a.server, n.id)
-        let r = desk.contain(client.width, client.height, view.boxes[i].bounds)
-        if !add_view(f, n.id, r, view.cards.bounds[n.desk], radius) { return false }
+    for item in order[..count] {
+        let id = item.node.id
+        let client = way.window(&a.server, id)
+        let r = desk.contain(client.width, client.height, item.dst)
+        if !add_view(f, id, r, item.clip, radius) { return false }
     }
     if dragging {
         let id = a.gesture.id
@@ -315,10 +326,12 @@ fn images(a: *App, f: *scene.Frame) -> bool {
     let w = &a.win
     var ids = zeroed([scene.MAX_LAYERS]i64)
     var textures = zeroed([scene.MAX_LAYERS]g.Image)
-    for i in 0..f.count { ids[i] = f.layers[i].id }
-    if !vk.images(&a.server, w, &a.cache, ids[..f.count], textures[..f.count]) { return false }
-    for i in 0..f.count {
-        let layer = &f.layers[i]
+    let stack = scene.layers(f)
+    if stack.len > ids.len { return false }
+    for i in 0..stack.len { ids[i] = stack[i].id }
+    if !vk.images(&a.server, w, &a.cache, ids[..stack.len], textures[..stack.len]) { return false }
+    for i in 0..stack.len {
+        let layer = &stack[i]
         if layer.clip.width <= 0 || layer.clip.height <= 0 { continue }
         let root = layer.id == layer.root
         let dst = box(layer.bounds)
@@ -374,8 +387,8 @@ fn render(a: *App, now: i64) -> bool {
     }
     if !p.begin(&a.paint, p.BASE) { return false }
     if !a.full {
-        for i in 0..dirty.count {
-            if !g.damage(w, box(dirty.boxes[i])) { return false }
+        for rect in scene.rectangles(&dirty) {
+            if !g.damage(w, box(rect)) { return false }
         }
         if a.inspector && !overlay_damage(a) { return false }
     }

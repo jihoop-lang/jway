@@ -109,14 +109,15 @@ fn compose(s: *way.Server, cpu: *Readback) -> bool {
     if cpu.pixels != null && cpu.metrics.revision == s.revision { return true }
     let start = monotonic_ns()
     if cpu.pixels == null { cpu.pixels = mem.alloc(s.arena, bytes) }
-    let next = &cpu.frames[1 - cpu.displayed]
+    let displayed = cpu.displayed & 1
+    let next = &cpu.frames[1 - displayed]
     var area = zeroed(way.Region)
-    if !scene.desktop(next, s, 1) || !scene.changes(s, &cpu.frames[cpu.displayed], next, &area) ||
+    if !scene.desktop(next, s, 1) || !scene.changes(s, &cpu.frames[displayed], next, &area) ||
        !scene.paint(s, next, &area, cpu.pixels, bytes) { return false }
     let n = way.damage_pixels(&area)
     cpu.metrics = FrameStats { revision: s.revision, damage_pixels: n, render_pixels: n,
                                upload_bytes: 0, copy_bytes: 0, frame_ns: monotonic_ns() - start }
-    cpu.displayed = 1 - cpu.displayed
+    cpu.displayed = 1 - displayed
     true
 }
 

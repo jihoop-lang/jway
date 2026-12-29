@@ -112,7 +112,7 @@ pub fn connected(d: *Display) -> bool {
 // close the owned descriptor, and must remain visible to the caller.
 pub fn close(d: *Display) -> bool {
     if d == null || !d.opened { return true }
-    let restored = d.front < 0 || commit(d, -1, false)
+    let restored = d.front < 0 || commit(d, -1, 0, false)
     var ok = true
     var i = 0
     while i < 2 {
@@ -129,16 +129,21 @@ pub fn close(d: *Display) -> bool {
     true
 }
 
-pub fn test(d: *Display, slot: i64) -> bool { ready(d, slot) && commit(d, slot, true) }
+pub fn test(d: *Display, slot: i64) -> bool {
+    let b = ready(d, slot)
+    b != null && commit(d, slot, b.fb, true)
+}
 
 pub fn present(d: *Display, slot: i64) -> bool {
-    ready(d, slot) && (d.front >= 0 || commit(d, slot, true)) && commit(d, slot, false)
+    let b = ready(d, slot)
+    b != null && (d.front >= 0 || commit(d, slot, b.fb, true)) && commit(d, slot, b.fb, false)
 }
 
 // Import a single linear XRGB8888 plane at offset zero. PRIME gives us
 // a GEM handle, so the caller can close its DMA-BUF fd on return.
 pub fn import_bgra(d: *Display, slot: i64, fd: i64, stride: i64) -> bool {
-    if !back(d, slot) { return false }
+    let b = back(d, slot)
+    if b == null { return false }
     if fd < 0 || fd > 0x7fffffff || stride < d.width * 4 || stride > 0x7fffffff ||
        (stride & 3) != 0 || os_fd_info(fd).size < stride * (d.height - 1) + d.width * 4 {
         return result(d, -22, "invalid scanout descriptor, stride or extent")
@@ -154,12 +159,13 @@ pub fn import_bgra(d: *Display, slot: i64, fd: i64, stride: i64) -> bool {
     var next = zeroed(Slot)
     next.handle = p.handle
     next.stride = stride
-    attach(d, slot, &next)
+    attach(d, b, &next)
 }
 
 // Fallback for devices where the renderer cannot export a suitable buffer.
 pub fn dumb(d: *Display, slot: i64) -> bool {
-    if !back(d, slot) { return false }
+    let b = back(d, slot)
+    if b == null { return false }
     var create = zeroed(CreateDumb)
     create.width = d.width as u32
     create.height = d.height as u32
@@ -181,7 +187,7 @@ pub fn dumb(d: *Display, slot: i64) -> bool {
         release(d, &next, false)
         return result(d, status, "cannot obtain the dumb buffer mapping offset")
     }
-    // Jihoop 0.18.1 os_map_shared always uses offset zero. DRM requires
+    // os_map_shared always uses offset zero. DRM requires
     // the opaque MAP_DUMB offset with PROT_READ|PROT_WRITE and MAP_SHARED.
     let address = __jihoop_syscall6(LINUX_NR_MMAP, 0, next.size, 3, 1, d.fd, map.offset)
     if address < 0 {
@@ -189,12 +195,12 @@ pub fn dumb(d: *Display, slot: i64) -> bool {
         return result(d, address, "cannot map the dumb buffer")
     }
     next.pixels = address as *u8
-    attach(d, slot, &next)
+    attach(d, b, &next)
 }
 
 pub fn write(d: *Display, slot: i64, pixels: *u8, bytes: i64) -> bool {
-    if !ready(d, slot) { return false }
-    let b = &d.slots[slot]
+    let b = ready(d, slot)
+    if b == null { return false }
     let row = d.width * 4
     if b.pixels == null || pixels == null || bytes < row * d.height {
         return result(d, -22, "expected a mapped KMS buffer and a full BGRA frame")

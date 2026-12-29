@@ -4,6 +4,13 @@ pub struct Rect { x: i64, y: i64, width: i64, height: i64 }
 pub const MAX_RECTS = 16
 pub struct Region { count: i64, boxes: [MAX_RECTS]Rect }
 
+// Borrow just the populated rectangles, in their current order.
+pub fn rectangles(r: *Region) -> []Rect {
+    let n = r.count
+    if n < 0 || n > r.boxes.len { return r.boxes[..0] }
+    r.boxes[..n]
+}
+
 pub fn rect(x: i64, y: i64, width: i64, height: i64) -> Rect {
     Rect { x: x, y: y, width: width, height: height }
 }
@@ -24,9 +31,9 @@ pub fn contains(r: Rect, x: i64, y: i64) -> bool {
 }
 
 pub fn accepts(r: *Region, x: i64, y: i64) -> bool {
-    if r == null || r.count < 0 || r.count > MAX_RECTS { return false }
-    for i in 0..r.count {
-        if contains(r.boxes[i], x, y) { return true }
+    if r == null { return false }
+    for box in rectangles(r) {
+        if contains(box, x, y) { return true }
     }
     false
 }
@@ -39,8 +46,10 @@ fn cover(a: Rect, b: Rect) -> Rect {
 
 fn push(r: *Region, box: Rect) -> bool {
     if box.width <= 0 || box.height <= 0 { return true }
+    let n = r.count
+    if n < 0 || n > r.boxes.len { return false }
     // Join touching strips when doing so preserves the exact region.
-    for i in 0..r.count {
+    for i in 0..n {
         let b = r.boxes[i]
         if (b.x == box.x && b.width == box.width && (b.y + b.height == box.y || box.y + box.height == b.y)) ||
            (b.y == box.y && b.height == box.height && (b.x + b.width == box.x || box.x + box.width == b.x)) {
@@ -48,9 +57,9 @@ fn push(r: *Region, box: Rect) -> bool {
             return true
         }
     }
-    if r.count == MAX_RECTS { return false }
-    r.boxes[r.count] = box
-    r.count += 1
+    if n == r.boxes.len { return false }
+    r.boxes[n] = box
+    r.count = n + 1
     true
 }
 
@@ -68,10 +77,12 @@ fn cut(r: *Region, box: Rect, removed: Rect) -> bool {
 // Leave the previous region unchanged if the result would be too large.
 // During occlusion culling this simply repaints some covered pixels.
 pub fn subtract(r: *Region, box: Rect) -> bool {
-    if r == null || r.count < 0 || r.count > MAX_RECTS { return false }
+    if r == null { return false }
+    let boxes = rectangles(r)
+    if boxes.len != r.count { return false }
     var out = zeroed(Region)
-    for i in 0..r.count {
-        if !cut(&out, r.boxes[i], box) { return false }
+    for b in boxes {
+        if !cut(&out, b, box) { return false }
     }
     *r = out
     true
@@ -79,17 +90,19 @@ pub fn subtract(r: *Region, box: Rect) -> bool {
 
 // Useful for input and opaque regions, which cannot be overestimated.
 pub fn include_rect(r: *Region, box: Rect) -> bool {
-    if r == null || r.count < 0 || r.count > MAX_RECTS { return false }
+    if r == null { return false }
+    let boxes = rectangles(r)
+    if boxes.len != r.count { return false }
     if box.width <= 0 || box.height <= 0 { return true }
     var parts = zeroed(Region)
     push(&parts, box)
-    for i in 0..r.count {
-        if !subtract(&parts, r.boxes[i]) { return false }
+    for b in boxes {
+        if !subtract(&parts, b) { return false }
         if parts.count == 0 { return true }
     }
     var out = *r
-    for i in 0..parts.count {
-        if !push(&out, parts.boxes[i]) { return false }
+    for b in rectangles(&parts) {
+        if !push(&out, b) { return false }
     }
     *r = out
     true
@@ -98,14 +111,14 @@ pub fn include_rect(r: *Region, box: Rect) -> bool {
 pub fn add_damage(r: *Region, box: Rect) {
     if r == null || r.count < 0 || r.count > MAX_RECTS || include_rect(r, box) { return }
     var all = box
-    for i in 0..r.count { all = cover(all, r.boxes[i]) }
+    for b in rectangles(r) { all = cover(all, b) }
     r.count = 1
     r.boxes[0] = all
 }
 
 pub fn damage_pixels(r: *Region) -> i64 {
-    if r == null || r.count < 0 || r.count > MAX_RECTS { return 0 }
+    if r == null { return 0 }
     var n = 0
-    for i in 0..r.count { n += r.boxes[i].width * r.boxes[i].height }
+    for b in rectangles(r) { n += b.width * b.height }
     n
 }

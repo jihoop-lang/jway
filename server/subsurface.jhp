@@ -154,6 +154,18 @@ fn new_subsurface(c: *Client, r: *Request) -> bool {
 
 fn before_sibling(a: *Window, b: *Window) -> bool { a.position.z < b.position.z }
 
+fn collect_siblings(w: *Window, parent: *Window, order: [var]*Window) -> i64 {
+    var n = 0
+    for i in 0..MAX_WINDOWS {
+        let sibling = w.client.server.windows + i
+        if sibling == w || sibling.subsurface == 0 || sibling.parent_id != parent.id { continue }
+        if n >= order.len { return -1 }
+        order[n] = sibling
+        n += 1
+    }
+    n
+}
+
 // Insert before or after a sibling. Compact ranks so the parent always
 // stays at zero and repeated restacks never grow the z range.
 fn restack(w: *Window, reference: *Window, above: bool) -> bool {
@@ -161,28 +173,23 @@ fn restack(w: *Window, reference: *Window, above: bool) -> bool {
     if parent == null || w == reference { return false }
     if reference != parent && (reference.subsurface == 0 || reference.parent_id != parent.id) { return false }
     var order = zeroed([MAX_WINDOWS]*Window)
-    var n = 0
-    for i in 0..MAX_WINDOWS {
-        let sibling = w.client.server.windows + i
-        if sibling == w || sibling.subsurface == 0 || sibling.parent_id != parent.id { continue }
-        order[n] = sibling
-        n += 1
-    }
+    let n = collect_siblings(w, parent, order[..])
+    if n < 0 || n >= order.len { return false }
     sort.by(order[..n], before_sibling)
     var zero = 0
     while zero < n && order[zero].position.z < 0 { zero += 1 }
     var index = n
     while index > zero { order[index] = order[index - 1]; index -= 1 }
     order[zero] = parent
-    n += 1
+    let siblings = order[..n + 1]
     index = 0
-    while index < n && order[index] != reference { index += 1 }
-    if index == n { return false }
+    while index < siblings.len && siblings[index] != reference { index += 1 }
+    if index == siblings.len { return false }
     if above { index += 1 }
     if index <= zero { zero += 1 }
     w.position.z = index - zero
-    for i in 0..n {
-        if order[i] != parent { order[i].position.z = i + (i >= index) as i64 - zero }
+    for i, sibling in siblings {
+        if sibling != parent { sibling.position.z = i + (i >= index) as i64 - zero }
     }
     true
 }

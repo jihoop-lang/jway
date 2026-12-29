@@ -10,7 +10,7 @@ Jihoop으로 Wayland 컴포지터를 만듭니다. 창 배치와 포커스, 입�
 
 ![작업 공간 세 곳에 열린 창을 실시간으로 보여 주는 화면](site/overview.png)
 
-Vulkan을 사용할 수 있는 Wayland 데스크톱에서 Git과 Jihoop 0.21.0 이상을
+Vulkan을 사용할 수 있는 Wayland 데스크톱에서 Git과 Jihoop 0.26.0 이상을
 준비하고 작업 공간 루트에서 다음 명령을 실행하세요.
 
 ```sh
@@ -39,13 +39,13 @@ jway/out/overview/bin/jway-overview --demo
   사용합니다. 그래픽 패키지, libwayland, wlroots가 필요 없습니다.
 - [Vulkan 컴포지터](docs/ko/vulkan.md)는 헤드리스, 다른 Wayland 창 안,
   [DRM/KMS 모니터](docs/ko/kms.md)에서 실행됩니다. 0.4에서 올릴 때는
-  [canvas 0.1.0](https://github.com/jihoop-lang/canvas/tree/v0.1.0)을 추가하고
+  [canvas](https://github.com/jihoop-lang/canvas/tree/2aeddbeee79c62e71a3ebf1e102bfc8d5fe56114)을 추가하고
   `import jway.canvas as ui`를 `import canvas as ui`로 바꾸세요.
   KMS에는 `module output = scanout.Scanout(ui)`를 선언합니다.
 
 ## 헤드리스 서버 실행
 
-Git과 [Jihoop 0.21.0 이상](https://jihoop-lang.github.io/jihoop/#install)을 준비하세요.
+Git과 [Jihoop 0.26.0 이상](https://jihoop-lang.github.io/jihoop/#install)을 준비하세요.
 다음 명령으로 헤드리스 컴포지터를 설치하고 버전을 확인하세요.
 
 ```sh
@@ -124,14 +124,17 @@ CPU용 픽셀도 있는지 확인할 수 있습니다.
 
 ```jihoop
 import "@jway/automation.jhp" as way
+import std.arena { release }
 import std.task { context }
 import std.testing { expect, expect_equal }
 
 fn main(argc: i64, argv: **u8) {
     let ctx = context(argc, argv)
-    expect(ctx.args.len == 1)
+    defer release(ctx.mem)
+    let args = ctx.args
+    expect(args.len == 1)
     let d = way.session(ctx, 1280, 960)
-    let app = way.launch(d, [ctx.args[0]])
+    let app = way.launch(d, [args[0]])
     let w = way.window(d, "", app)
     let frame = way.resize(w, 773, 491)
     expect(frame.width == 773 && frame.height == 491)

@@ -34,7 +34,9 @@ The example saves the entire display, including the margins. [Get started →](s
 ### Resize a window
 
 ```jihoop
-let app = way.launch(d, [ctx.args[0]])
+let args = ctx.args
+expect(args.len > 0)
+let app = way.launch(d, [args[0]])
 let w = way.window(d, "", app)
 let frame = way.resize(w, 773, 491)
 expect(frame.width == 773 && frame.height == 491)
@@ -48,7 +50,8 @@ Pass the application path as the first argument to the session program. [Private
 way.drag(w, 30, 24, 126, 96, 8)
 let moved = way.info(w)
 expect(moved.x == 96 && moved.y == 72)
-way.screenshot(d, ctx.args[1])
+expect(args.len > 1)
+way.screenshot(d, args[1])
 ```
 
 The example window starts at the origin. Inspect its position after the drag. [Private sessions →](session.md)

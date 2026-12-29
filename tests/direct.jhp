@@ -56,6 +56,7 @@ fn quiet(fd: i64) -> bool { os_wait_fd(fd, POLLIN, 0) == 0 }
 // Map and arrange a direct plane without a CPU snapshot, then cache an explicit read.
 pub fn test_lazy() -> i64 {
     var s = zeroed(way.Server)
+    defer way.close(&s)
     var state = zeroed(State)
     var source = importer(&state)
     let fd = start(&s, &source, way.XR24)
@@ -95,6 +96,7 @@ pub fn test_lazy() -> i64 {
 // Release each direct buffer only after replacement or unmap, including reattachment.
 pub fn test_release() -> i64 {
     var s = zeroed(way.Server)
+    defer way.close(&s)
     var state = zeroed(State)
     var source = importer(&state)
     let fd = start(&s, &source, way.XR24)
@@ -124,6 +126,7 @@ pub fn test_release() -> i64 {
 // Retain destroyed pending and current planes across wl_buffer id reuse and disconnect.
 pub fn test_reuse() -> i64 {
     var s = zeroed(way.Server)
+    defer way.close(&s)
     var state = zeroed(State)
     var source = importer(&state)
     let fd = start(&s, &source, way.XR24)
@@ -156,6 +159,7 @@ pub fn test_reuse() -> i64 {
 // Keep a shared AR24 plane busy until its last window unmaps.
 pub fn test_shared() -> i64 {
     var s = zeroed(way.Server)
+    defer way.close(&s)
     var state = zeroed(State)
     var source = importer(&state)
     let fd = start(&s, &source, way.AR24)
@@ -181,6 +185,7 @@ pub fn test_shared() -> i64 {
 // Recover from a failed import with SHM and retire a direct plane on a later SHM commit.
 pub fn test_fallback() -> i64 {
     var s = zeroed(way.Server)
+    defer way.close(&s)
     var state = zeroed(State)
     var other = zeroed(State)
     var source = importer(&state)
@@ -213,6 +218,7 @@ pub fn test_fence() { expect_diagnostic("opcode 6", fence) }
 
 fn fence() -> i64 {
     var s = zeroed(way.Server)
+    defer way.close(&s)
     var state = zeroed(State)
     var source = importer(&state)
     let fd = start(&s, &source, way.XR24)

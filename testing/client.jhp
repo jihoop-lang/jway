@@ -28,6 +28,7 @@ pub fn bind(fd: i64, name: *u8, kind: i64, id: i64) -> bool {
 pub fn bind_version(fd: i64, name: *u8, kind: i64, id: i64, version: i64) -> bool {
     var data = zeroed([32]u32)
     let n = length(name) + 1
+    if n <= 0 || n > (data.len - 6) * 4 { return false }
     let i = 4 + (n + 3) / 4
     let size = (i + 2) * 4
     data[0] = 2

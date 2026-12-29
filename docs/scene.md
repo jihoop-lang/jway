@@ -24,6 +24,10 @@ subsurfaces. A popup may extend beyond its parent's bounds. The limit
 is 64 layers per frame including repeated descendants. View IDs must be
 unique within a frame. Reuse them across frames for accurate damage.
 
+Use `scene.layers(&frame)` to iterate over the placed layers in paint order.
+After placing another view, take a fresh slice. Likewise,
+`way.rectangles(&damage)` returns the rectangles in a damage region.
+
 Use `scene.rounded(&frame, view, radius)` to round the root in logical
 pixels. Pick tests and CPU rendering use pixel centers. A child can still
 extend beyond the rounded parent. For custom drawing use `layer.src` in

@@ -4,7 +4,7 @@ import std.result { Ok, Err }
 import std.string { to_c }
 import std.task { Context }
 import std.testing { expect, expect_equal, fail }
-import std.text { contains }
+import std.text { contains, starts_with }
 import libjihoop.linux { os_close, os_wait_fd, POLLIN }
 import libjihoop.socket { connect_local }
 
@@ -24,7 +24,7 @@ pub fn check(ctx: *Context, vulkan: bool) {
     expect_equal(client.receive(fd, 10, 0), 0)
     let sample = way.frame_stats(d)
     expect_equal(sample.render_pixels, 4)
-    expect(sample.frame_ns >= 0 && way.output(d)[..4] == "\x03\x02\x01\xff")
+    expect(sample.frame_ns >= 0 && starts_with(way.output(d), "\x03\x02\x01\xff"))
     expect_equal(os_wait_fd(fd, POLLIN, 0), 0)
     way.advance(d, 73)
     expect_equal(client.receive(fd, 11, 0), 73)

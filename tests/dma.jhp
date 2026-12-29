@@ -1,3 +1,4 @@
+import "../testing/pixels.jhp" { span }
 import "../automation.jhp" as way
 import "../testing/fixture.jhp" { client, consumer, standalone, vulkan }
 import std.task { Context, read, set_env, unset_env }
@@ -36,11 +37,11 @@ fn sample(ctx: *Context, direct: bool) {
     let screen = way.output(d)
     expect(way.info(w).snapshot != direct)
     let pixels = way.pixels(w)
-    expect(way.info(w).snapshot && screen[..4] == "\0\0\0\xff")
+    expect(way.info(w).snapshot && span(screen, 0, 4) == "\0\0\0\xff")
     for row in [0, 1, 225, 490] {
         let src = (row * 773 + 5) * 4
         let dst = (row + 4) * 800 * 4
-        expect_equal(screen[dst..dst + 3072], pixels[src..src + 3072])
+        expect_equal(span(screen, dst, 3072), span(pixels, src, 3072))
     }
     if direct {
         way.key(w, "Space")
@@ -54,7 +55,7 @@ fn sample(ctx: *Context, direct: bool) {
         way.move(top, 680, 100)
         let mixed = way.output(d)
         let at = (100 * 800 + 680) * 4
-        expect(mixed[at..at + 480] == way.pixels(top)[..480] && !way.info(w).snapshot)
+        expect(span(mixed, at, 480) == span(way.pixels(top), 0, 480) && !way.info(w).snapshot)
         way.request_close(top)
         expect_equal(way.wait(other), 0)
     }

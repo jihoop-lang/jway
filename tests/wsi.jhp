@@ -1,14 +1,15 @@
+import "../testing/pixels.jhp" { span }
 import "../automation.jhp" as way
 import "../testing/fixture.jhp" { exists, server, vulkan }
 import libjihoop.linux { os_mkdir }
 import std.build { Context, executable, getenv, set_env, unset_env, run, write }
 import std.string { to_c }
 import std.testing { expect, expect_equal, fail }
-import std.text { starts_with }
+import std.text { starts_with, ends_with }
 
 fn picture(img: str, width: i64) -> bool {
     let at = (70 * width + 100) * 4
-    img[at..at + 4] != img[..4] && img[img.len - 4..] == "\0\0\0\xff"
+    span(img, at, 4) != span(img, 0, 4) && ends_with(img, "\0\0\0\xff")
 }
 
 fn nested(ctx: *Context, flag: str) {

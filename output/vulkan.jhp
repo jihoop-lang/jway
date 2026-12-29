@@ -187,7 +187,7 @@ pub module Vulkan(comptime G: Canvas) {
             i += 1
         }
         if i == way.MAX_WINDOWS { i = empty }
-        if i < 0 { return false }
+        if i < 0 || i >= cache.textures.len { return false }
         let t = &cache.textures[i]
         if t.id != l.id || t.frame != l.frame {
             let width = l.width * l.scale
@@ -195,8 +195,7 @@ pub module Vulkan(comptime G: Canvas) {
             var damage = zeroed(way.Region)
             if cache.patch != null && t.id == l.id && t.width == width && t.height == height &&
                way.damage_since(l, t.frame, &damage) && way.damage_pixels(&damage) < width * height {
-                for j in 0..damage.count {
-                    let box = damage.boxes[j]
+                for box in way.rectangles(&damage) {
                     if !cache.patch(w, &t.image, width, height, l.pixels, l.size, box) {
                         // A partial update may have applied a prefix of the
                         // region. Force a full texture replacement on retry.
@@ -251,18 +250,20 @@ pub module Vulkan(comptime G: Canvas) {
         if !scene.current(s, f) { return false }
         var ids = zeroed([scene.MAX_LAYERS]i64)
         var textures = zeroed([scene.MAX_LAYERS]G.Image)
-        var order = zeroed([scene.MAX_LAYERS]i64)
+        var order = zeroed([scene.MAX_LAYERS]*scene.Layer)
+        let count = f.count
+        if count < 0 || count > f.layers.len { return false }
         var n = 0
-        for i in 0..f.count {
+        for i in 0..count {
             if scene.visible(f, i) {
                 ids[n] = f.layers[i].id
-                order[n] = i
+                order[n] = &f.layers[i]
                 n += 1
             }
         }
         if !images(s, w, cache, ids[..n], textures[..n]) { return false }
         for i in 0..n {
-            let layer = &f.layers[order[i]]
+            let layer = order[i]
             let clip = layer.clip
             let dst = layer.dst
             let shaped = layer.radius != 0 || dst.width != layer.bounds.width || dst.height != layer.bounds.height
@@ -281,13 +282,15 @@ pub module Vulkan(comptime G: Canvas) {
         var view = zeroed(way.Scene)
         if w == null || cache == null ||
            (cache.owner != null && (cache.owner != w || cache.server != s)) ||
-           !way.scene(s, &view) ||
+           !way.scene(s, &view) { return false }
+        let count = view.count
+        if count < 0 || count > view.layers.len ||
            !G.clip(w, G.rect(0, 0, view.width, view.height)) { return false }
         var ids = zeroed([way.MAX_WINDOWS]i64)
         var textures = zeroed([way.MAX_WINDOWS]G.Image)
-        for i in 0..view.count { ids[i] = view.layers[i].id }
-        var ok = images(s, w, cache, ids[..view.count], textures[..view.count])
-        for i in 0..view.count {
+        for i in 0..count { ids[i] = view.layers[i].id }
+        var ok = images(s, w, cache, ids[..count], textures[..count])
+        for i in 0..count {
             if !ok { break }
             let layer = &view.layers[i]
             ok = G.blit(w, textures[i], G.rect(layer.x, layer.y, layer.width, layer.height))

@@ -1,8 +1,10 @@
 import "../automation.jhp" as way
 import "fixture.jhp" as fixture
+import "pixels.jhp" { channels, span }
 import std.build { Context, jihoop, set_env, unset_env }
 import std.arena as mem
 import std.json
+import std.string { from_c }
 import std.text { contains, lines }
 import std.testing { expect, expect_equal }
 
@@ -20,27 +22,30 @@ pub fn session(ctx: *Context) -> *way.Display {
 }
 
 pub fn pixel(img: str, x: i64, y: i64) -> str {
-    let offset = 4 * (1152*y+x)
-    img[offset..offset+4]
+    span(img, 4 * (1152*y+x), 4)
+}
+
+pub fn color(img: str, x: i64, y: i64) -> [4]u8 {
+    channels(img, 4 * (1152*y+x))
 }
 
 pub fn paper(img: str, x: i64, y: i64) -> bool {
-    let p = pixel(img, x, y)
+    let p = color(img, x, y)
     p[2] > 245 && p[1] > 200 && p[0] >= 135 && p[0] <= 205
 }
 
 pub fn mint(img: str, x: i64, y: i64) -> bool {
-    let p = pixel(img, x, y)
+    let p = color(img, x, y)
     p[2] >= 126 && p[2] <= 137 && p[1] >= 230 && p[0] >= 188 && p[0] <= 202
 }
 
 pub fn enabled(img: str, x: i64) -> bool {
-    let p = pixel(img, x, 20)
+    let p = color(img, x, 20)
     p[2] < 42 && p[1] >= 64 && p[1] < 81 && p[0] >= 58
 }
 
 pub fn home(img: str) -> bool {
-    let swatch = pixel(img, 573, 506)
+    let swatch = color(img, 573, 506)
     // During cancellation the left edge of the note reappears before
     // the next drag can reach it at (930, 220). Wait for its far side too.
     mint(img, 39, 240) && paper(img, 850, 200) && paper(img, 1080, 200) &&
@@ -53,8 +58,7 @@ pub fn copied(before: str, after: str) -> bool {
     // Otherwise the keyboard serial may expire before set_selection.
     for y in 656..690 {
         let start = 4*(y*1152 + 680)
-        let end = start+390*4
-        if before[start..end] != after[start..end] { return true }
+        if span(before, start, 390*4) != span(after, start, 390*4) { return true }
     }
     false
 }
@@ -117,7 +121,7 @@ pub fn trace(data: str) {
         let ms = number(f, "ms")
         expect(ms >= last_ms)
         last_ms = ms
-        let action = str(json.get(f, "action"))
+        let action = str(from_c(json.get(f, "action")))
         let target = number(f, "target")
         let desk = number(f, "desk")
         let kbd = number(f, "focus")
@@ -157,7 +161,7 @@ pub fn note(img: str) -> bool {
 pub fn written(img: str) -> bool {
     for y in 354..410 {
         for x in 90..690 {
-            let ink = pixel(img, x, y)
+            let ink = color(img, x, y)
             if ink[2] < 64 && ink[0] < 64 { return true }
         }
     }
@@ -167,8 +171,7 @@ pub fn written(img: str) -> bool {
 pub fn same_note(a: str, b: str) -> bool {
     for y in 354..410 {
         let start = 4*(y*1152 + 90)
-        let end = start+600*4
-        if a[start..end] != b[start..end] { return false }
+        if span(a, start, 600*4) != span(b, start, 600*4) { return false }
     }
     true
 }

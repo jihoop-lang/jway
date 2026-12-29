@@ -21,7 +21,7 @@ fn release(d: *Display, b: *Slot, live: bool) -> bool {
     ok
 }
 
-fn attach(d: *Display, slot: i64, next: *Slot) -> bool {
+fn attach(d: *Display, slot: *Slot, next: *Slot) -> bool {
     var fb = zeroed(Framebuffer)
     fb.width = d.width as u32
     fb.height = d.height as u32
@@ -37,10 +37,10 @@ fn attach(d: *Display, slot: i64, next: *Slot) -> bool {
         return result(d, rc, "cannot register a linear XR24 framebuffer")
     }
     next.fb = fb.id
-    if !release(d, &d.slots[slot], false) {
+    if !release(d, slot, false) {
         release(d, next, false)
         return result(d, -5, "failed to retire a KMS framebuffer")
     }
-    d.slots[slot] = *next
+    *slot = *next
     success(d)
 }

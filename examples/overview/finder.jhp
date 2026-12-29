@@ -7,16 +7,22 @@ import std.utf8
 
 pub struct Results { ids: [way.MAX_WINDOWS]i64, count: i64, selected: i64 }
 
+fn metadata(value: *u8) -> str {
+    if value == null { "" } else { str(value) }
+}
+
 pub fn label(w: *way.Window) -> str {
     if w == null { return "" }
-    let title = if w.title[0] != 0 { str(w.title) } else { str(w.app_id) }
+    let name = metadata(w.title)
+    let title = if name.len > 0 { name } else { metadata(w.app_id) }
     var pos = 0
     while pos < title.len {
         let cp = utf8.decode_at(title, pos)
-        if !cp.valid || cp.code < 32 || cp.code == 127 || pos + cp.width > 160 { break }
-        pos += cp.width
+        let next = pos + cp.width
+        if !cp.valid || cp.code < 32 || cp.code == 127 || next > 160 || next <= pos || next > title.len { break }
+        pos = next
     }
-    if pos == 0 { "Untitled" } else { str(title[..pos]) }
+    if pos <= 0 || pos > title.len { "Untitled" } else { str(title[..pos]) }
 }
 
 pub fn matches(a: *mem.Arena, folded: str, title: str, app: str) -> bool {
@@ -25,14 +31,18 @@ pub fn matches(a: *mem.Arena, folded: str, title: str, app: str) -> bool {
 }
 
 pub fn position(r: *Results, id: i64) -> i64 {
-    for i in 0..r.count { if r.ids[i] == id { return i } }
+    let count = r.count
+    if count > r.ids.len { return -1 }
+    for i in 0..count { if r.ids[i] == id { return i } }
     -1
 }
 
 pub fn select(r: *Results, delta: i64) {
-    if r.count == 0 { r.selected = 0; return }
+    let count = r.count
+    if count <= 0 || count > r.ids.len { r.selected = 0; return }
     let pos = position(r, r.selected)
-    r.selected = r.ids[if pos < 0 { 0 } else { (pos + delta + r.count) % r.count }]
+    let next = if pos < 0 { 0 } else { (pos + delta % count + count) % count }
+    r.selected = if next >= 0 && next < count { r.ids[next] } else { 0 }
 }
 
 pub fn update(a: *mem.Arena, r: *Results, s: *way.Server, query: str) {
@@ -40,12 +50,16 @@ pub fn update(a: *mem.Arena, r: *Results, s: *way.Server, query: str) {
     var ids = zeroed([way.MAX_WINDOWS]i64)
     let count = way.toplevels(s, ids[..])
     r.count = 0
+    if count < 0 || count > ids.len { r.selected = 0; return }
+    var found = 0
     for i in 0..count {
         let w = way.window(s, ids[count - i - 1])
-        if matches(a, folded, str(w.title), str(w.app_id)) {
-            r.ids[r.count] = w.id
-            r.count += 1
+        if w != null && matches(a, folded, metadata(w.title), metadata(w.app_id)) {
+            if found == r.ids.len { break }
+            r.ids[found] = w.id
+            found += 1
         }
     }
+    r.count = found
     select(r, 0)
 }

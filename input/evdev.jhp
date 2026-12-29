@@ -108,13 +108,15 @@ fn collect(d: *Device, r: *Record) {
         return
     }
     if d.dropping { return }
-    if f.records == MAX_REPORT { cancel(d); return }
+    if f.records >= MAX_REPORT { cancel(d); return }
     f.records += 1
     let value = r.value as i64
     if kind == EV_KEY && (value == 0 || value == 1) &&
        ((code > 0 && code < 256) || (code >= BTN_LEFT && code < CODES)) {
-        f.edges[f.count] = Edge { code: r.code, down: value == 1 }
-        f.count += 1
+        let n = f.count
+        if n < 0 || n >= f.edges.len { cancel(d); return }
+        f.edges[n] = Edge { code: r.code, down: value == 1 }
+        f.count = n + 1
     } else if kind == EV_REL {
         if code == REL_X { f.dx += value }
         if code == REL_Y { f.dy += value }
@@ -139,15 +141,17 @@ fn edge(code: i64, down: bool) -> Event {
 }
 
 fn deliver(d: *Device, event: *Event) -> bool {
-    while d.releasing != 0 {
-        let code = d.releasing
-        d.releasing = if code + 1 == CODES { 0 } else { code + 1 }
+    var code = d.releasing
+    while code > 0 && code < d.held.len {
         if d.held[code] {
             d.held[code] = false
+            d.releasing = if code + 1 == CODES { 0 } else { code + 1 }
             *event = edge(code, false)
             return true
         }
+        code += 1
     }
+    d.releasing = 0
     let f = &d.report
     if !f.complete { return false }
     // The button in a packet targets the updated pointer position.
@@ -157,13 +161,16 @@ fn deliver(d: *Device, event: *Event) -> bool {
         f.dy = 0
         return true
     }
-    while f.head < f.count {
-        let e = f.edges[f.head]
-        f.head += 1
-        let code = e.code as i64
-        if d.held[code] == e.down { continue }
-        d.held[code] = e.down
-        *event = edge(code, e.down)
+    let n = f.count
+    var i = f.head
+    while i >= 0 && i < n && i < f.edges.len {
+        let e = f.edges[i]
+        i += 1
+        let key = e.code as i64
+        if key >= d.held.len || d.held[key] == e.down { continue }
+        d.held[key] = e.down
+        f.head = i
+        *event = edge(key, e.down)
         return true
     }
     let x = detents(&f.horizontal, &d.wheel_x)
@@ -203,8 +210,10 @@ pub fn next(d: *Device, event: *Event) -> i64 {
             d.index = 0
             d.count = n / size_of(Record)
         }
-        collect(d, &d.buffer[d.index])
-        d.index += 1
+        let index = d.index
+        if index < 0 || index >= d.buffer.len { cancel(d); d.failed = true; continue }
+        collect(d, &d.buffer[index])
+        d.index = index + 1
     }
     -1
 }

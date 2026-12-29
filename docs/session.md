@@ -8,14 +8,17 @@ and run `jihoop run main.jhp -- /path/to/client`.
 
 ```jihoop
 import "@jway/automation.jhp" as way
+import std.arena { release }
 import std.task { context }
 import std.testing { expect, expect_equal }
 
 fn main(argc: i64, argv: **u8) {
     let ctx = context(argc, argv)
-    expect(ctx.args.len == 1)
+    defer release(ctx.mem)
+    let args = ctx.args
+    expect(args.len == 1)
     let d = way.session(ctx, 1280, 960)
-    let app = way.launch(d, [ctx.args[0]])
+    let app = way.launch(d, [args[0]])
     let w = way.window(d, "", app)
     let frame = way.resize(w, 773, 491)
     expect(frame.width == 773 && frame.height == 491)

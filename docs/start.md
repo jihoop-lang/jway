@@ -1,6 +1,6 @@
 # Capture a private Wayland display
 
-Use Git and [Jihoop 0.21.0 or later](https://jihoop-lang.github.io/jihoop/#install).
+Use Git and [Jihoop 0.26.0 or later](https://jihoop-lang.github.io/jihoop/#install).
 The command `jihoop install jway` installs the headless compositor.
 
 For the full example below, place the Jihoop, gui and jway checkouts side

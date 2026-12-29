@@ -1,0 +1,13 @@
+import std.testing { fail }
+
+// A truncated readback is a fixture failure, even if both images are short.
+pub fn span(image: str, offset: i64, count: i64) -> str {
+    let end = offset + count
+    if offset < 0 || end < offset || end > image.len { fail("short BGRA readback") }
+    image[offset..end]
+}
+
+pub fn channels(image: str, offset: i64) -> [4]u8 {
+    if offset < 0 || offset > image.len - 4 { fail("missing BGRA pixel") }
+    [image[offset], image[offset + 1], image[offset + 2], image[offset + 3]]
+}

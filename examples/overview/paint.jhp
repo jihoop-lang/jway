@@ -43,11 +43,12 @@ pub type Align = Left | Center | Right
 pub fn text(p: *Paint, value: str, bounds: g.Rect, size: i64, strong: bool, rgb: i64, align: Align) -> bool {
     if bounds.width <= 0 || bounds.height <= 0 || value.len == 0 { return true }
     let w = p.w
-    if p.count >= p.labels.len { return false }
-    let label = &p.labels[p.count]
-    p.count += 1
+    let index = p.count
+    if index < 0 || index >= p.labels.len { return false }
+    let label = &p.labels[index]
+    p.count = index + 1
     let face = if strong { p.bold } else { p.body }
-    if label.owner == null || label.face != face || label.size != size || str(label.source) != value {
+    if label.owner == null || label.face != face || label.size != size || label.source == null || str(label.source) != value {
         if !g.prepare(w, label, face, size, to_c(p.temp, value)) { return false }
     }
     if !g.measure(w, label) || !g.clip(w, bounds) { return false }

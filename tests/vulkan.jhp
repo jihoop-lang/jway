@@ -21,6 +21,9 @@ fn main() -> i64 {
     var s = zeroed(way.Server)
     var w = zeroed(ui.Window)
     var cache = zeroed(gpu.Cache(ui.Window, ui.Image))
+    defer ui.close(&w)
+    defer vk.release(&w, &cache)
+    defer way.close(&s)
     if !way.open(&s, null, 7, 5) || !ui.offscreen(&w, 7, 5) ||
        vk.draw(&s, &w, &cache) || !compare(&s, &w, &cache) { return 1 }
     let file = backing(5)
@@ -82,7 +85,5 @@ fn main() -> i64 {
     os_close(other)
     os_close(next)
     os_close(fd)
-    ui.close(&w)
-    way.close(&s)
     0
 }
