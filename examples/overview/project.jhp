@@ -7,12 +7,12 @@ pub fn project() = Package {
 }
 
 pub fn dependencies() = [
-    git("canvas", "https://github.com/jihoop-lang/canvas.git", rev("d9bf260ed002c53d9f3fa8fa79adef98724308a3")),
+    git("canvas", "https://github.com/jihoop-lang/canvas.git", rev("1916d65d6842db7780b772b4157a8be8bc85c821")),
     git("compress", "https://github.com/jihoop-lang/compress.git", rev("34a294a027458eeb2aaab16fde5c87b7211af7ef")),
     git("image", "https://github.com/jihoop-lang/image.git", rev("c2a7a57444fba0f385d9d7320ce38cd7cec1a52a")),
-    git("tui", "https://github.com/jihoop-lang/tui.git", rev("c4afd986644064145b087bafcd83bac17f6baf56")),
+    git("tui", "https://github.com/jihoop-lang/tui.git", rev("543ae8f6e6e882c3575177ca2ccd31cb524708a6")),
     path("jway", "../.."),
-    git("gui", "https://github.com/jihoop-lang/gui.git", rev("ea4c74b01cbb3f42358bb4a73097b75297bfc6c6")),
+    git("gui", "https://github.com/jihoop-lang/gui.git", rev("cc0a16dfebd1cb0ac7c6d0600d51275f6b05475b")),
 ]
 
 pub fn resources() = [file("@jway/LICENSE", "LICENSE"), tree("@gui/assets", "assets")]
