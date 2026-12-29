@@ -135,5 +135,11 @@ Otherwise callbacks run on commit as in the headless driver.
    to the captured commit complete, once across all views and outputs.
    A removed output or a previous session cannot complete a stale frame.
 
+If a client exits during presentation, `scene.finish` continues sending
+callbacks to the other clients. A valid `way.frame_done` still succeeds
+when the client's connection fails. Finish using borrowed images before
+the next `way.poll`, which releases the disconnected client's resources.
+You can test this with `jihoop -C jway test scene/disconnect`.
+
 Run `jihoop -C jway test scene outputs damage seat` for rotating buffers,
 replayed input, hotplug and deterministic callback timing.

@@ -226,3 +226,39 @@ pub fn test_callbacks() {
     fixture.finish(&b)
     way.close(&s)
 }
+
+// A client exiting between draw and present cannot interrupt another client's callbacks.
+pub fn test_disconnect() {
+    var s = zeroed(way.Server)
+    expect(way.open(&s, null, 8, 4))
+    defer way.close(&s)
+    s.schedule_frames = true
+    var a = fixture.create(&s, 4, 4, 0x117788)
+    var b = fixture.create(&s, 4, 4, 0xaa8844)
+    let first = way.window(&s, a.id)
+    expect(way.move(first, 0, 0) && way.move(way.window(&s, b.id), 4, 0))
+    for fd in [a.fd, b.fd] {
+        expect(send(fd, [6, 3, 11], -1) && send(fd, [6, 6], -1))
+        expect_equal(way.poll(&s, 100, -1), 1)
+    }
+    var f = zeroed(scene.Frame)
+    expect(scene.desktop(&f, &s, 1) && scene.visible(&f, 0) && scene.visible(&f, 1))
+    expect_equal(f.layers[0].id, a.id)
+    expect(!way.frame_done(first, first.commits + 1, 900) && !scene.finish(&s, &f, -1))
+    fixture.finish(&a)
+    expect(scene.finish(&s, &f, 1000))
+    expect(receive(b.fd, 11, 0) == 1000 && receive(b.fd, 1, 1) == 11)
+    expect(!way.frame_done(first, -1, 1001))
+    expect(scene.finish(&s, &f, 1001) && os_wait_fd(b.fd, POLLIN, 0) == 0)
+    // Images borrowed by a renderer stay valid until the next dispatch.
+    var watches = zeroed(way.Watches)
+    expect(way.watches(&s, &watches) && watches.pending)
+    expect(way.window(&s, a.id) == first && first.pixels != null)
+    expect_equal(way.poll(&s, 0, -1), 1)
+    expect(way.window(&s, a.id) == null && way.mapped(way.window(&s, b.id)))
+    expect(send(b.fd, [6, 3, 12], -1) && send(b.fd, [6, 6], -1))
+    expect_equal(way.poll(&s, 100, -1), 1)
+    expect(scene.desktop(&f, &s, 1) && f.count == 1 && scene.finish(&s, &f, 1017))
+    expect(receive(b.fd, 12, 0) == 1017 && receive(b.fd, 1, 1) == 12)
+    fixture.finish(&b);
+}
