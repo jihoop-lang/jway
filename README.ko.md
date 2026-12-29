@@ -226,14 +226,20 @@ fn main(argc: i64, argv: **u8) {
 장치가 필요한 선택 검사는 ID로 지정하세요. 모드 변경 검사는 격리된
 가상 머신의 전용 가상 카드에서만 실행하세요.
 
+`receiver` 검사는 소켓 한 쌍으로 컴포지터가 다른 프레임을 그리는 동안
+첫 configure 이벤트가 나뉘어 도착하는 상황을 재현합니다. Overview 테스트
+클라이언트는 다른 메시지를 읽는 시간까지 합해 원하는 이벤트를 최대 4초간
+기다립니다.
+
 ```sh
 jihoop -C jway test --groups
 jihoop -C jway test cli/version control/launch package/linux
 jihoop -C jway test --show protocol/drag
 jihoop -C jway test protocol/pixels protocol/isolation protocol/scale
 jihoop -C jway test control/stream control/isolation package/library
+jihoop -C jway test receiver/configure receiver/deadline
 jihoop -C jway test control/clock control/difference scene/repaint outputs/hotplug
-jihoop -C jway test vulkan/damage vulkan/clock vulkan/replay overview/desktop
+jihoop -C jway test vulkan/damage vulkan/clock vulkan/replay overview/desktop overview/delayed
 jihoop -C jway test vulkan/scene vulkan/hello vulkan/nested
 jihoop -C jway test kms/layout evdev/keyboard direct/release vulkan/kms_cli
 jihoop -C jway test vulkan_dma/direct vulkan_dma/scanout vulkan_dma/repair

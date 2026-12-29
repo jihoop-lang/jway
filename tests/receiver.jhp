@@ -1,0 +1,52 @@
+// The independent Wayland client also talks to compositors running in a
+// different process. A configure event can span multiple reads and frames.
+import "../testing/client.jhp" as client
+import libjihoop.socket
+import libjihoop.linux { os_close, os_millis, os_wait_fd, os_write, POLLIN }
+import std.testing { expect, expect_equal }
+import std.thread
+import std.time { sleep_ms }
+
+struct Reply {
+    fd: i64, sent: bool
+}
+
+fn answer(r: *Reply) {
+    if os_wait_fd(r.fd, POLLIN, 2000) != 1 { return }
+    // An unrelated event arrives first. Split the configure header in
+    // the middle, then spend longer than a synchronous poll on a frame.
+    if !client.send(r.fd, [1, 1, 20], -1) { return }
+    var event: [3]u32 = [7, 0x000c0000, 73]
+    let bytes = (&event) as *u8
+    if os_write(r.fd, bytes, 5) != 5 || sleep_ms(175) != 0 { return }
+    r.sent = os_write(r.fd, bytes + 5, 7) == 7
+}
+
+// An external compositor may still be drawing while a second client requests its first configure.
+pub fn test_configure() {
+    var pair = zeroed([2]i32)
+    expect_equal(socket.pair(&pair), 0)
+    var worker = zeroed(thread.Thread)
+    var reply = zeroed(Reply)
+    reply.fd = pair[0] as i64
+    expect(thread.spawn(&worker, &reply, answer) > 0)
+    let serial = client.configure(null, pair[1] as i64)
+    expect_equal(thread.join(&worker), 0)
+    os_close(pair[0] as i64)
+    os_close(pair[1] as i64)
+    expect(reply.sent)
+    expect_equal(serial, 73)
+}
+
+// An expired wait must not consume a queued event, even if the socket is already readable.
+pub fn test_deadline() {
+    var pair = zeroed([2]i32)
+    expect_equal(socket.pair(&pair), 0)
+    let fd = pair[1] as i64
+    expect(client.send(pair[0] as i64, [7, 0, 64], -1))
+    expect_equal(client.receive_until(fd, 7, 0, os_millis()), -1)
+    expect_equal(client.receive(fd, 7, 0), 64)
+    os_close(pair[0] as i64)
+    expect_equal(client.receive_external(fd, 7, 0), -1)
+    os_close(fd)
+}
