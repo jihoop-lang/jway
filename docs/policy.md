@@ -119,7 +119,8 @@ An explicit popup grab puts its ID in `server.popup_grab`. The grabbing
 popup owns keyboard focus. Pointer focus can move within the same client.
 Use `way.dismiss_popup` to dismiss one menu and its descendants or
 `way.dismiss_grab` for the entire chain on Escape or an outside click.
-The innermost popup closes first. A subsurface accepts pointer input and
+The innermost popup closes first. Each mapped parent regains keyboard
+focus with any keys still held. A subsurface accepts pointer input and
 shares the top-level's keyboard policy.
 
 Run `jihoop -C jway test policy roles seat` to check these transitions

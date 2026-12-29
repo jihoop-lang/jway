@@ -106,6 +106,33 @@ pub fn test_grab() {
     way.close(&s)
 }
 
+// Keep Shift and Ctrl held as a nested keyboard menu hands focus back to each parent.
+pub fn test_grab_keys() {
+    var s = zeroed(way.Server)
+    expect(way.open(&s, null, 8, 6))
+    defer way.close(&s)
+    var c = fixture.create(&s, 4, 4, 0)
+    let fd = c.fd
+    let root = way.window(&s, c.id)
+    expect(bind(fd, "wl_seat", 5, 11) && send(fd, [11, 1, 13], -1))
+    expect(send(fd, [9, 0, 14, 0, 2, 2, c.stride, 1], -1))
+    expect(way.poll(&s, 100, -1) == 1 && receive(fd, 13, 4) > 0)
+    expect(way.key(&s, 42, true))
+    popup(fd, 7, 20, 2, 0, receive(fd, 13, 3))
+    let menu = map_popup(&s, fd, 20, 3)
+    expect(s.focused == menu && s.keys[42])
+    expect(way.key(&s, 29, true))
+    popup(fd, 22, 24, 1, 0, receive(fd, 13, 3))
+    let nested = map_popup(&s, fd, 24, 2)
+    expect(s.focused == nested && s.keys[42] && s.keys[29])
+    expect(send(fd, [27, 0], -1) && way.poll(&s, 100, -1) == 1)
+    expect(s.focused == menu && receive(fd, 13, 4) > 0)
+    expect(way.key(&s, 29, false) && receive(fd, 13, 3) > 0)
+    expect(way.dismiss_grab(&s) && s.focused == root && receive(fd, 23, 1) == 0)
+    expect(way.key(&s, 42, false) && receive(fd, 13, 3) > 0)
+    fixture.finish(&c)
+}
+
 // Commit a synchronized child and restack it below and above its parent.
 pub fn test_subsurface() {
     var s = zeroed(way.Server)

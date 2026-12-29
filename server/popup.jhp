@@ -168,13 +168,16 @@ fn end_popup(w: *Window, done: bool) -> bool {
         child = top_popup(w)
     }
     w.dismissed = true
-    let restore = s.focused == w
     let parent = window(s, w.parent_id)
+    let restore = s.focused == w && mapped(parent)
     if s.popup_grab == w.id {
         s.popup_grab = if mapped(parent) && parent.grab { parent.id } else { 0 }
     }
+    // This is a direct transfer. Leave before unmapping the popup so
+    // hide_branch does not reset the seat's held keys.
+    if restore { leave_keyboard(s) }
     unmap(w)
-    if restore && mapped(parent) && !keyboard_focus(parent) { return false }
+    if restore && !keyboard_focus(parent) { return false }
     !done || empty(c, w.popup, 1)
 }
 
