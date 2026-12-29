@@ -140,12 +140,18 @@ pub fn test_lifecycle() {
     })
     expect(send(c.fd, [8, 2, 4, 0x00746f64], -1) && send(c.fd, [8, 3, 4, 0x00707061], -1))
     expect(way.poll(&s, 100, -1) == 1 && equal(w.title, "dot") && equal(w.app_id, "app"))
+    expect(way.find_toplevel(&s, "dot", "app", w.pid) == w)
+    expect(way.find_toplevel(&s, null, "app", 0) == w)
+    expect(way.find_toplevel(&s, "doc", "app", 0) == null)
+    expect(way.find_toplevel(&s, "dot", "app", w.pid + 1) == null)
+    expect(way.find_toplevel(&s, "dot", "", 0) == null)
     for i in 0..2 { expect(match way.next_event(&s) { way.Metadata(id) => id == c.id, _ => false }) }
     expect(match way.next_event(&s) { way.NoEvent => true, _ => false })
     fixture.finish(&c)
     expect_equal(way.poll(&s, 100, -1), 1)
     expect(match way.next_event(&s) { way.Unmapped(id) => id == c.id, _ => false })
     expect(match way.next_event(&s) { way.Destroyed(id) => id == c.id, _ => false })
+    expect(way.find_toplevel(&s, null, "app", 0) == null)
     expect(way.window(&s, c.id) == null && s.focused == null && s.pointer == null)
     way.close(&s)
 }

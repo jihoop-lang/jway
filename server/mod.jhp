@@ -234,11 +234,18 @@ pub fn frame_done(w: *Window, through: i64, now: i64) -> bool {
 }
 
 pub fn find(s: *Server, title: *u8, pid: i64) -> *Window {
+    find_toplevel(s, title, null, pid)
+}
+
+// Match all supplied fields on the same mapped top-level. Null skips a
+// string field. An empty string matches only an unset or empty value.
+pub fn find_toplevel(s: *Server, title: *u8, app_id: *u8, pid: i64) -> *Window {
     if s == null || s.arena == null { return null }
     var i = 0
     while i < MAX_WINDOWS {
         let w = s.windows + i
-        if w.top != 0 && mapped(w) && (pid == 0 || pid == w.pid) && (title == null || equal(title, w.title)) { return w }
+        if w.top != 0 && mapped(w) && (pid == 0 || pid == w.pid) &&
+           (title == null || equal(title, w.title)) && (app_id == null || equal(app_id, w.app_id)) { return w }
         i += 1
     }
     null

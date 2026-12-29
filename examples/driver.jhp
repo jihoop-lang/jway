@@ -67,10 +67,9 @@ fn done(ok: bool) -> bool {
     send(null, 0)
 }
 
-fn find(s: *way.Server, title: *u8, pid: i64, until: i64) -> bool {
-    let name = if title[0] == 0 { null } else { title }
+fn find(s: *way.Server, title: *u8, app_id: *u8, pid: i64, until: i64) -> bool {
     while true {
-        let w = way.find(s, name, pid)
+        let w = way.find_toplevel(s, title, app_id, pid)
         if w != null {
             var id = w.id as i32
             return send((&id) as *u8, 4)
@@ -136,7 +135,11 @@ fn request(s: *way.Server, arena: *mem.Arena, renderer: *Renderer, cpu: *Readbac
     let b = h.b as i64
     let timeout = h.timeout as i64
     let until = os_millis() + timeout
-    if equal(cmd, "find") { return find(s, data, a, until) }
+    if equal(cmd, "find") { return find(s, if n == 0 { null } else { data }, null, a, until) }
+    if equal(cmd, "find_app") {
+        if n == 0 || n > 4095 || length(data) != n { return failure("invalid application ID") }
+        return find(s, null, data, a, until)
+    }
     if equal(cmd, "renderer") {
         let name = if renderer == null { "cpu" } else { renderer.name }
         return send(name, length(name))
@@ -196,6 +199,7 @@ fn request(s: *way.Server, arena: *mem.Arena, renderer: *Renderer, cpu: *Readbac
     if w == null { return failure("unknown or closed window") }
     if equal(cmd, "info") { return inspect(s, w, a, b, h.c as i64, until) }
     if equal(cmd, "title") { return send(w.title, length(w.title)) }
+    if equal(cmd, "app_id") { return send(w.app_id, length(w.app_id)) }
     if equal(cmd, "pixels") {
         let pixels = way.snapshot(w)
         if pixels == null { return failure("cannot read window pixels") }
