@@ -19,6 +19,10 @@ server.
   input, 1 for server activity, 0 for timeout and −1 for a server error.
 - The server focuses each new top-level by default. Set `server.auto_focus`
   to `false` to choose focus yourself. `way.find` returns a mapped window.
+  To match an application ID as well, use
+  `way.find_toplevel(&server, title, app_id, pid)`. All supplied fields
+  must match the same window. Use `null` for either string or `0` for the
+  process ID to skip that field. An empty string matches only an empty value.
   Keep its `id` and resolve it with `way.window` after polling. A client can
   close or reuse a slot while handling a request.
 - `way.render` writes `width * height * 4` bytes in stacking order and clips

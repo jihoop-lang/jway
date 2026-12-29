@@ -64,6 +64,8 @@ parent closes first. Only the parent delivers input in this mode.
 | Operation | What to expect |
 | --- | --- |
 | `window(d, title, app)`, `try_window(d, title, app, timeout)` | Wait for a mapped top-level by exact title and/or the connecting process ID. |
+| `window_by_app_id(d, id, app)`, `try_window_by_app_id(d, id, app, timeout)` | Match a nonempty application ID exactly, even if the title changes with the open document. Pass the launched app to restrict the match to its PID, or `null` for any process on this display. |
+| `app_id(w)`, `title(w)` | Read the current client-supplied ID and title without waiting for a new frame. Either value can be empty. |
 | `info(w)`, `after(w, frame)`, `inspect(w, after, width, height, timeout)` | Wait for a newer frame, optionally with matching logical dimensions. Inspect position, size, frame number, PID, focus, scale, fullscreen and DMA-BUF state. |
 | `sync(w)`, `wait_pixels(w, predicate)` | A pong confirms dispatch. Use a pixel predicate for asynchronous drawing. Deadlines are in milliseconds. |
 | `focus(w)`, `blur(w)`, `move(w,x,y)`, `resize(w,width,height)`, `fullscreen(w,true)` | Raise, unfocus or configure a window. Use `inspect` to wait for fullscreen dimensions. |
