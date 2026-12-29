@@ -230,7 +230,11 @@ pub fn damage_since(w: *Window, previous: i64, out: *Region) -> bool {
 // built. A renderer can drive this with either a display or a test clock.
 pub fn frame_done(w: *Window, through: i64, now: i64) -> bool {
     if !mapped(w) || through < 0 || through > w.commits || now < 0 { return false }
-    w.waiting == 0 || send_callbacks(w, through, now, false)
+    // A client can exit while the compositor presents the output. Its
+    // failed stream already schedules disconnect on the next poll. Keep
+    // borrowed images alive until then and finish the other callbacks.
+    if w.waiting == 0 || w.client.link.failed { return true }
+    send_callbacks(w, through, now, false) || w.client.link.failed
 }
 
 pub fn find(s: *Server, title: *u8, pid: i64) -> *Window {
