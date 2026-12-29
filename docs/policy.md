@@ -108,11 +108,19 @@ coordinates. Keep the pressed occurrence until the last button is released.
 both targets. For simple top-level click handling, `way.focus` combines
 focus with raising a newly selected top-level.
 
+When focus moves directly between windows, `wl_keyboard.enter` lists the
+keys still held on the seat. A modifiers event follows. Release those
+keys on the new target, even if the client has yet to bind its keyboard.
+The previous client's preedit and input serials expire on leave. Call
+`way.clear_keyboard` or `way.blur` to reset held keys when the compositor
+loses input from its host.
+
 An explicit popup grab puts its ID in `server.popup_grab`. The grabbing
 popup owns keyboard focus. Pointer focus can move within the same client.
 Use `way.dismiss_popup` to dismiss one menu and its descendants or
 `way.dismiss_grab` for the entire chain on Escape or an outside click.
-The innermost popup closes first. A subsurface accepts pointer input and
+The innermost popup closes first. Each mapped parent regains keyboard
+focus with any keys still held. A subsurface accepts pointer input and
 shares the top-level's keyboard policy.
 
 Run `jihoop -C jway test policy roles seat` to check these transitions

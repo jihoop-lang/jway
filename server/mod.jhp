@@ -607,8 +607,9 @@ pub fn dismiss_grab(s: *Server) -> bool {
     dismiss_popup(w)
 }
 
-pub fn clear_keyboard(s: *Server) {
-    if s == null { return }
+// End this client's input transactions. Held keys belong to the seat
+// and accompany a direct transfer in the next wl_keyboard.enter.
+fn leave_keyboard(s: *Server) {
     let w = s.focused
     if w == null { return }
     let c = w.client
@@ -621,6 +622,11 @@ pub fn clear_keyboard(s: *Server) {
     c.last_input = 0
     c.serials = zeroed([32]u32)
     c.presses = zeroed([32]u32)
+}
+
+pub fn clear_keyboard(s: *Server) {
+    if s == null { return }
+    leave_keyboard(s)
     s.keys = zeroed([256]bool)
 }
 
@@ -650,7 +656,7 @@ pub fn keyboard_focus(w: *Window) -> bool {
     let s = c.server
     if s.popup_grab != 0 && s.popup_grab != w.id { return false }
     if s.focused == w { return true }
-    clear_keyboard(s)
+    leave_keyboard(s)
     s.focused = w
     if c.keyboard != 0 { keyboard_enter(c, w) }
     if c.text != 0 { event(c, c.text, 0, [w.surface]) }
@@ -698,7 +704,13 @@ pub fn focus(w: *Window) -> bool {
 pub fn key(s: *Server, code: i64, down: bool) -> bool {
     if s.focused == null || code < 1 || code > 255 || s.keys[code] == down { return false }
     let c = s.focused.client
-    if c.keyboard == 0 { return false }
+    // A held key can be released before the new target binds a keyboard.
+    // Retire the press so a later enter reports the current state.
+    if c.keyboard == 0 {
+        if down { return false }
+        s.keys[code] = false
+        return true
+    }
     let old = mods(s)
     s.keys[code] = down
     remember(c, down)

@@ -73,6 +73,11 @@ EGL로 가져올 때는 `options.dma`를, Vulkan으로 직접 가져올 때는
 | `clipboard_set(d,value)`, `clipboard_get(d)`, `clipboard_clear(d)` | 포커스가 있는 클라이언트와 최대 256 KiB의 UTF-8 선택 내용을 교환합니다. |
 | `pixels(w)`, `output(d)`, `screenshot(d,path)` | 위에서 아래 순서로 행 사이 빈칸 없이 저장한 BGRA 버퍼, 합성한 화면 또는 32비트 BMP를 얻습니다. |
 
+Shift를 누른 채 창을 바꾸려면 `way.key_down(a, "Shift")`, `way.focus(b)`,
+`way.key(b, "a")`, `way.key_up(b, "Shift")`를 순서대로 호출하세요.
+미국식 키맵에서는 두 번째 창에 대문자 A가 입력됩니다. 포커스를 바꾸기 전에
+`way.blur(a)`를 호출하면 눌린 키 상태를 초기화합니다.
+
 ## 다시 그리기 기다리기
 
 키 입력이 전달된 뒤에도 화면 갱신을 기다려야 할 수 있습니다.
