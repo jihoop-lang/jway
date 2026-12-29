@@ -7,7 +7,7 @@ pub fn project() = Package {
 }
 
 pub fn dependencies() = [
-    git("canvas", "https://github.com/jihoop-lang/canvas.git", rev("2aeddbeee79c62e71a3ebf1e102bfc8d5fe56114")),
+    git("canvas", "https://github.com/jihoop-lang/canvas.git", rev("d9bf260ed002c53d9f3fa8fa79adef98724308a3")),
     path("jway", "../.."),
 ]
 
