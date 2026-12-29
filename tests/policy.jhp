@@ -1,5 +1,5 @@
 import "../mod.jhp" as way
-import "../testing/client.jhp" { bind, send, receive }
+import "../testing/client.jhp" { bind, send, receive, read }
 import "../testing/surface.jhp" as fixture
 import libjihoop.linux { os_wait_fd, POLLIN }
 import std.testing { expect, expect_equal }
@@ -17,6 +17,77 @@ fn drain(s: *way.Server) {
 fn seat(s: *way.Server, fd: i64) {
     expect(bind(fd, "wl_seat", 5, 11) && send(fd, [11, 0, 12], -1) && send(fd, [11, 1, 13], -1))
     expect(way.poll(s, 100, -1) == 1 && receive(fd, 13, 0) == 1)
+}
+
+// The fixture's wl_keyboard is object 13 and its root surface is object 6.
+// Check the enter array and the immediately following modifiers on the wire.
+fn entered(fd: i64, held: []i64, mask: i64) {
+    var packet = zeroed([7]u32)
+    expect(read(fd, (&packet) as *u8, 20))
+    expect(packet[0] == 13 && packet[2] != 0 && packet[3] == 6)
+    expect_equal(packet[1] as i64, ((20 + 4 * held.len) << 16) | 1)
+    expect_equal(packet[4] as i64, 4 * held.len)
+    for code in held {
+        expect(read(fd, (&packet) as *u8, 4))
+        expect_equal(packet[0] as i64, code)
+    }
+    expect(read(fd, (&packet) as *u8, 28))
+    expect(packet[0] == 13 && packet[1] == 0x1c0004 && packet[2] != 0)
+    expect_equal(packet[3] as i64, mask)
+    expect(packet[4] == 0 && packet[5] == 0 && packet[6] == 0)
+}
+
+// Transfer held keys and modifiers to another client without replaying key presses.
+pub fn test_held_keys() {
+    var s = zeroed(way.Server)
+    expect(way.open(&s, null, 8, 6))
+    defer way.close(&s)
+    s.auto_focus = false
+    var a = fixture.create(&s, 4, 4, 1)
+    var b = fixture.create(&s, 4, 4, 2)
+    seat(&s, a.fd)
+    seat(&s, b.fd)
+    let first = way.window(&s, a.id)
+    let second = way.window(&s, b.id)
+    expect(way.keyboard_focus(first) && receive(a.fd, 13, 4) > 0)
+    expect(way.key(&s, 42, true) && way.key(&s, 30, true))
+    expect(receive(a.fd, 13, 4) > 0 && receive(a.fd, 13, 3) > 0)
+    expect(way.keyboard_focus(second) && receive(a.fd, 13, 2) > 0)
+    let held = [30, 42]
+    entered(b.fd, held[..], 1)
+    expect(!way.key(&s, 42, true) && os_wait_fd(b.fd, POLLIN, 0) == 0)
+    expect(way.key(&s, 30, false) && way.key(&s, 42, false))
+    expect(receive(b.fd, 13, 3) > 0 && receive(b.fd, 13, 3) > 0)
+    expect(receive(b.fd, 13, 4) > 0 && os_wait_fd(a.fd, POLLIN, 0) == 0)
+    expect(way.keyboard_focus(first))
+    entered(a.fd, held[..0], 0)
+    fixture.finish(&a)
+    fixture.finish(&b)
+}
+
+// Discard a released modifier before a late keyboard bind and reset all keys on blur.
+pub fn test_late_keyboard() {
+    var s = zeroed(way.Server)
+    expect(way.open(&s, null, 8, 6))
+    defer way.close(&s)
+    s.auto_focus = false
+    var a = fixture.create(&s, 4, 4, 1)
+    var b = fixture.create(&s, 4, 4, 2)
+    seat(&s, a.fd)
+    expect(way.keyboard_focus(way.window(&s, a.id)))
+    expect(way.key(&s, 29, true) && way.key(&s, 54, true))
+    expect(way.keyboard_focus(way.window(&s, b.id)))
+    expect(way.key(&s, 29, false) && !way.key(&s, 29, false))
+    seat(&s, b.fd)
+    let held = [54]
+    entered(b.fd, held[..], 1)
+    way.blur(&s)
+    expect(receive(b.fd, 13, 2) > 0)
+    expect(way.keyboard_focus(way.window(&s, b.id)))
+    entered(b.fd, held[..0], 0)
+    expect(!way.key(&s, 54, false))
+    fixture.finish(&a)
+    fixture.finish(&b)
 }
 
 // Dispatch a key and a pointer button to different clients without raising either.

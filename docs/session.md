@@ -74,6 +74,11 @@ parent closes first. Only the parent delivers input in this mode.
 | `clipboard_set(d,value)`, `clipboard_get(d)`, `clipboard_clear(d)` | Exchange UTF-8 selections with the focused client, up to 256 KiB. |
 | `pixels(w)`, `output(d)`, `screenshot(d,path)` | Read tightly packed top-down BGRA buffer pixels, the composed output, or a 32-bit BMP. |
 
+To hold Shift across a window switch, call `way.key_down(a, "Shift")`,
+`way.focus(b)`, `way.key(b, "a")` and `way.key_up(b, "Shift")`. The second
+window receives an uppercase A with the US keymap. Calling `way.blur(a)`
+before changing focus clears the held keys.
+
 ## Wait for a redraw
 
 A dispatched key may still be waiting for a redraw. Save the current
