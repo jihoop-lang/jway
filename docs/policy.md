@@ -102,6 +102,12 @@ with `way.motion`. During a compositor move use `way.motion_at` with desktop
 coordinates. Keep the pressed occurrence until the last button is released.
 `way.clear_pointer` cancels the pointer grab.
 
+With automatic focus, a newly mapped top-level receives the keyboard.
+If any pointer button is down, the original surface keeps the pointer
+so it can receive motion, scrolling and releases. The left press serial
+still controls window moves. Once all buttons are up, pick a new target
+using the current scene.
+
 `way.keyboard_focus(way.toplevel(w))` changes the keyboard target and
 `way.raise(way.toplevel(w))` changes stacking. Hover can leave both alone.
 `way.clear_keyboard` clears only keyboard and text input. `way.blur` clears

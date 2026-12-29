@@ -1,5 +1,7 @@
 import "../automation/stats.jhp" { difference }
 import "../automation.jhp" as way
+import "../automation/display.jhp" { request }
+import "../testing/client.jhp" as client
 import "../testing/clock.jhp" as clock
 import "../launch.jhp" as client_launch
 import "../testing/fixture.jhp" { server, exists }
@@ -139,6 +141,49 @@ pub fn test_stream(ctx: *Context) {
     expect_equal(str(reply), "\x02\0\0\0\0\0\x0c\0")
     os_close(fd)
     way.close(d)
+}
+
+// Give the two private clients distinct one-byte titles on their shared display.
+fn input_client(d: *way.Display, title: u8) -> i64 {
+    let fd = connect_local(to_c(d.ctx.mem, d.socket), d.socket.len)
+    let file = client.backing(0x010203)
+    expect(fd >= 0 && file >= 0 && client.prepare(null, fd, file, 12))
+    expect(client.bind(fd, "wl_seat", 5, 12))
+    expect(client.send(fd, [12, 0, 13], -1) && client.send(fd, [12, 1, 14], -1))
+    expect(client.send(fd, [8, 2, 2, title as i64], -1) && client.submit(null, fd))
+    os_close(file)
+    expect_equal(client.receive(fd, 10, 0), 0)
+    fd
+}
+
+// Route a drag to its original client after a second app takes keyboard focus.
+pub fn test_drag_focus(ctx: *Context) {
+    server(ctx)
+    let d = way.session(ctx, 40, 30)
+    defer way.close(d)
+    let first = input_client(d, 'A')
+    let a = way.window(d, "A", null)
+    way.button(a, "left", true)
+    expect(client.receive(first, 13, 3) > 0)
+    let second = input_client(d, 'B')
+    let b = way.window(d, "B", null)
+    expect(!way.info(a).focused && way.info(b).focused)
+    way.key(b, "a")
+    expect(client.receive(second, 14, 3) > 0 && client.receive(second, 14, 3) > 0)
+    match request(d, "motion", b.id, 2, 3, 0, "", 1000, ctx.mem) {
+        Err(message) => expect(contains(message, "focus"))
+        Ok(_) => fail("motion addressed to B reached A's pointer grab")
+    }
+    way.motion(a, 3, 4)
+    way.scroll(a, 10, 0)
+    way.button(a, "left", false)
+    expect(client.receive(first, 13, 2) >= 0 && client.receive(first, 13, 4) >= 0)
+    expect(client.receive(first, 13, 3) > 0)
+    way.focus(b)
+    way.motion(b, 1, 1)
+    expect(client.receive(second, 13, 0) > 0 && client.receive(second, 13, 2) >= 0)
+    os_close(first)
+    os_close(second)
 }
 
 // Complete only the visible client's pending callback at explicit virtual time.

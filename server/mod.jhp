@@ -83,7 +83,7 @@ struct Client {
     text_serial: i64, enabled: bool, next_enabled: bool, pong: i64
     last_input: i64, serials: [32]u32, cursor: i64
     presses: [32]u32
-    pointer_x: i64, pointer_y: i64, press: i64, moving: bool, origin_x: i64, origin_y: i64
+    pointer_x: i64, pointer_y: i64, buttons: i64, press: i64, moving: bool, origin_x: i64, origin_y: i64
     move_id: i64, anchor_x: i64, anchor_y: i64
 }
 
@@ -633,8 +633,7 @@ pub fn clear_pointer(s: *Server) {
         event(c, c.pointer, 1, [next_serial(s), w.surface])
         pointer_frame(c)
     }
-    c.press = 0
-    c.moving = false
+    release_buttons(c)
     c.pointer_x = 0
     c.pointer_y = 0
 }
@@ -759,6 +758,11 @@ pub fn button(s: *Server, code: i64, down: bool) -> bool {
     let c = s.pointer.client
     if c.pointer == 0 { return false }
     remember(c, down)
+    // All sixteen supported buttons keep the pointer grab alive. The
+    // serial for a window move still belongs to the left button alone.
+    let bit = 1 << (code - 0x110)
+    if down { c.buttons = c.buttons | bit }
+    else { c.buttons = c.buttons & (0xffff ^ bit) }
     if code == 0x110 {
         c.press = if down { c.last_input } else { 0 }
         c.moving = false
