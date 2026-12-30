@@ -10,7 +10,7 @@ hand move while you search or rearrange windows.
 
 Use a Linux Wayland session with a Vulkan driver and `libxkbcommon.so.0`.
 Mesa lavapipe works without a GPU. If you downloaded the
-[jway-overview archive](https://github.com/jihoop-lang/jway/releases/tag/v1.0.0),
+[jway-overview archive](https://github.com/jihoop-lang/jway/releases/tag/v1.1.0),
 keep `assets` next to `bin` and run `bin/jway-overview`.
 
 To build from a jway checkout, use Git and
@@ -25,7 +25,7 @@ out/overview/bin/jway-overview --version
 out/overview/bin/jway-overview
 ```
 
-The version command prints `jway-overview 1.0.0`. With no arguments the
+The version command prints `jway-overview 1.1.0`. With no arguments the
 desktop opens in Overview. Click **World clock** to work in workspace 1.
 Click the dial to switch between UTC and Seoul time. In **Palette**, choose
 a swatch and press **Enter** to copy its color. Open **Quick note** and

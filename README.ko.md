@@ -1,4 +1,4 @@
-# jway 1.0.0
+# jway 1.1.0
 
 [사용 설명서](https://jihoop-lang.github.io/jway/ko/) · [English](README.md) · [Jihoop API](mod.jhp) · [Automation API](automation.jhp) · [Apache-2.0](LICENSE)
 

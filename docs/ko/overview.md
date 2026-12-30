@@ -10,7 +10,7 @@
 
 Vulkan 드라이버와 `libxkbcommon.so.0`이 있는 Linux Wayland 세션이 필요합니다.
 GPU가 없어도 Mesa lavapipe로 실행할 수 있습니다.
-[jway-overview 압축 파일](https://github.com/jihoop-lang/jway/releases/tag/v1.0.0)을
+[jway-overview 압축 파일](https://github.com/jihoop-lang/jway/releases/tag/v1.1.0)을
 받았다면 `assets`와 `bin`을 같은 디렉터리에 둔 채 `bin/jway-overview`를 실행하세요.
 
 소스에서 빌드하려면 Git과
@@ -25,7 +25,7 @@ out/overview/bin/jway-overview --version
 out/overview/bin/jway-overview
 ```
 
-버전 명령은 `jway-overview 1.0.0`을 출력합니다. 인자 없이 실행하면
+버전 명령은 `jway-overview 1.1.0`을 출력합니다. 인자 없이 실행하면
 Overview가 먼저 열립니다. **World clock**을 클릭해 작업 공간 1로 들어가세요.
 시계판을 클릭하면 UTC와 서울 시간을 오갈 수 있습니다. **Palette**에서 색을
 고르고 **Enter**를 누르면 색상 코드가 복사됩니다. **Quick note**에서

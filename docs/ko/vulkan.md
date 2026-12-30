@@ -8,7 +8,7 @@ jway는 클라이언트 소켓, 창 상태, 커밋한 픽셀을 관리합니다.
 ## 릴리스에서 받아 실행하기
 
 실행 환경에는 Linux, glibc 2.34 이상, `libvulkan.so.1`, Vulkan 1.1 드라이버가
-필요합니다. [v1.0.0](https://github.com/jihoop-lang/jway/releases/tag/v1.0.0)에서
+필요합니다. [v1.1.0](https://github.com/jihoop-lang/jway/releases/tag/v1.1.0)에서
 CPU에 맞는 `jway-vulkan` 압축 파일(`x86_64` 또는 `aarch64`)과
 짝이 맞는 `.sha256` 파일을 받으세요. 빈 디렉터리에 두 파일만 놓고 다음 명령을 실행하세요.
 

@@ -2,17 +2,17 @@ import std.package *
 
 pub fn project() = Package {
     name: "jway-overview",
-    version: "1.0.0",
+    version: "1.1.0",
     entry: "main.jhp",
 }
 
 pub fn dependencies() = [
-    git("canvas", "https://github.com/jihoop-lang/canvas.git", rev("1916d65d6842db7780b772b4157a8be8bc85c821")),
-    git("compress", "https://github.com/jihoop-lang/compress.git", rev("34a294a027458eeb2aaab16fde5c87b7211af7ef")),
-    git("image", "https://github.com/jihoop-lang/image.git", rev("c2a7a57444fba0f385d9d7320ce38cd7cec1a52a")),
-    git("tui", "https://github.com/jihoop-lang/tui.git", rev("543ae8f6e6e882c3575177ca2ccd31cb524708a6")),
+    git("canvas", "https://github.com/jihoop-lang/canvas.git", rev("73a88fd06b97b0017452bdbc18bc7a2989d91b19")),
+    git("compress", "https://github.com/jihoop-lang/compress.git", rev("ec50e31976e82a3496e6beae97fe9f7f038c6802")),
+    git("image", "https://github.com/jihoop-lang/image.git", rev("be5d78a422f36efd44f16228c0df3f472a2fdd87")),
+    git("tui", "https://github.com/jihoop-lang/tui.git", rev("c703a86cdd14aee9e907b9ade3395851d4513d1e")),
     path("jway", "../.."),
-    git("gui", "https://github.com/jihoop-lang/gui.git", rev("cc0a16dfebd1cb0ac7c6d0600d51275f6b05475b")),
+    git("gui", "https://github.com/jihoop-lang/gui.git", rev("87c5b9d53bd8b2fb2e9f2a6a2d1167fb39e870d5")),
 ]
 
 pub fn resources() = [file("@jway/LICENSE", "LICENSE"), tree("@gui/assets", "assets")]
