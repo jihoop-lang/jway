@@ -224,14 +224,20 @@ Use `options.dma = true` and `options.vulkan = true` to combine EGL import with 
 levels. Choose optional hardware groups by ID. Use a dedicated virtual card
 in an isolated guest for modeset tests.
 
+The `receiver` checks use a socket pair. They exercise an initial configure
+event that arrives in pieces while the compositor is drawing another frame.
+The Overview test client waits up to four seconds for the requested event,
+including any unrelated messages it reads along the way.
+
 ```sh
 jihoop -C jway test --groups
 jihoop -C jway test cli/version control/launch package/linux
 jihoop -C jway test --show protocol/drag
 jihoop -C jway test protocol/pixels protocol/isolation protocol/scale
 jihoop -C jway test control/stream control/isolation package/library
+jihoop -C jway test receiver/configure receiver/deadline
 jihoop -C jway test control/clock control/difference scene/repaint outputs/hotplug
-jihoop -C jway test vulkan/damage vulkan/clock vulkan/replay overview/desktop
+jihoop -C jway test vulkan/damage vulkan/clock vulkan/replay overview/desktop overview/delayed
 jihoop -C jway test vulkan/scene vulkan/hello vulkan/nested
 jihoop -C jway test kms/layout evdev/keyboard direct/release vulkan/kms_cli
 jihoop -C jway test vulkan_dma/direct vulkan_dma/scanout vulkan_dma/repair

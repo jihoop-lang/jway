@@ -60,9 +60,15 @@ EGL로 가져올 때는 `options.dma`를, Vulkan으로 직접 가져올 때는
 
 ## 창과 입력 API
 
+드래그 도중 새 창이 키보드 포커스를 받더라도 이동, 스크롤, 버튼을 놓는
+이벤트는 원래 창에 보내세요. 동작을 마친 뒤 `way.focus`로 두 입력 대상을
+함께 바꿀 수 있습니다.
+
 | 동작 | 설명 |
 | --- | --- |
 | `window(d, title, app)`, `try_window(d, title, app, timeout)` | 정확한 제목이나 연결한 프로세스 ID로 화면에 나타난 최상위 창을 기다립니다. 두 조건을 함께 써도 됩니다. |
+| `window_by_app_id(d, id, app)`, `try_window_by_app_id(d, id, app, timeout)` | 문서에 따라 제목이 바뀌더라도 앱 ID가 정확히 일치하는 창을 기다립니다. 빈 ID는 쓸 수 없습니다. 실행한 앱을 넘기면 그 프로세스에서만, `null`을 넘기면 이 디스플레이 전체에서 찾습니다. |
+| `app_id(w)`, `title(w)` | 새 프레임을 기다리지 않고 클라이언트가 설정한 현재 앱 ID와 창 제목을 읽습니다. 값이 비어 있을 수 있습니다. |
 | `info(w)`, `after(w, frame)`, `inspect(w, after, width, height, timeout)` | 지정한 번호보다 새로운 프레임을 기다립니다. 논리 크기를 조건으로 줄 수 있고 위치, 크기, 프레임 번호, PID, 포커스, 배율, 전체 화면과 DMA-BUF 상태를 확인할 수 있습니다. |
 | `sync(w)`, `wait_pixels(w, predicate)` | pong으로 이벤트 처리를 확인합니다. 비동기 그리기가 끝날 때까지 기다리려면 픽셀 조건을 지정하세요. 제한 시간 단위는 밀리초입니다. |
 | `focus(w)`, `blur(w)`, `move(w,x,y)`, `resize(w,width,height)`, `fullscreen(w,true)` | 창을 앞으로 가져오거나 포커스를 해제하고 위치와 크기를 바꿉니다. 전체 화면 크기가 반영될 때까지 `inspect`로 기다릴 수 있습니다. |
@@ -72,6 +78,11 @@ EGL로 가져올 때는 `options.dma`를, Vulkan으로 직접 가져올 때는
 | `motion(w,x,y)`, `click(w)`, `button(w,"left",true)`, `drag(w,x1,y1,x2,y2,8)`, `scroll(w,-10,0)` | 동작을 시작한 시점의 창을 기준으로 한 논리 좌표를 씁니다. 클라이언트는 현재 누른 버튼의 일련번호로 창 이동을 요청할 수 있습니다. |
 | `clipboard_set(d,value)`, `clipboard_get(d)`, `clipboard_clear(d)` | 포커스가 있는 클라이언트와 최대 256 KiB의 UTF-8 선택 내용을 교환합니다. |
 | `pixels(w)`, `output(d)`, `screenshot(d,path)` | 위에서 아래 순서로 행 사이 빈칸 없이 저장한 BGRA 버퍼, 합성한 화면 또는 32비트 BMP를 얻습니다. |
+
+Shift를 누른 채 창을 바꾸려면 `way.key_down(a, "Shift")`, `way.focus(b)`,
+`way.key(b, "a")`, `way.key_up(b, "Shift")`를 순서대로 호출하세요.
+미국식 키맵에서는 두 번째 창에 대문자 A가 입력됩니다. 포커스를 바꾸기 전에
+`way.blur(a)`를 호출하면 눌린 키 상태를 초기화합니다.
 
 ## 다시 그리기 기다리기
 

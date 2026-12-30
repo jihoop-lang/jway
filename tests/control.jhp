@@ -1,6 +1,9 @@
 import "../automation/stats.jhp" { difference }
 import "../automation.jhp" as way
+import "../automation/display.jhp" { request }
+import "../testing/client.jhp" as client
 import "../testing/clock.jhp" as clock
+import "../testing/client.jhp" as wire
 import "../launch.jhp" as client_launch
 import "../testing/fixture.jhp" { server, exists }
 import std.build { executable }
@@ -116,6 +119,57 @@ pub fn test_lifecycle(ctx: *Context) {
     expect(way.environment(d, original) == null)
 }
 
+fn map_document(d: *way.Display, app_id: i64) -> i64 {
+    let fd = connect_local(to_c(d.ctx.mem, d.socket), d.socket.len)
+    let file = wire.backing(1)
+    expect(fd >= 0 && file >= 0 && wire.prepare(null, fd, file, 12))
+    os_close(file)
+    // Both clients use the title "doc" and share the test runner's PID.
+    expect(wire.send(fd, [8, 2, 4, 0x00636f64], -1) && wire.send(fd, [8, 3, 4, app_id], -1))
+    expect(wire.submit(null, fd) && wire.receive(fd, 10, 0) == 0)
+    fd
+}
+
+// Distinguish two same-title clients, then wait for an ID change without a new frame.
+pub fn test_app_id(ctx: *Context) {
+    let probe = launch_probe(ctx)
+    let d = way.session(ctx, 80, 40)
+    let a = map_document(d, 0x00656e6f) // one
+    let b = map_document(d, 0x006f7774) // two
+    let first = way.window_by_app_id(d, "one", null)
+    let second = way.window_by_app_id(d, "two", null)
+    expect(first.id != second.id && way.info(first).pid == way.info(second).pid)
+    expect_equal(way.title(first), "doc")
+    expect_equal(way.title(second), "doc")
+    expect_equal(way.app_id(first), "one")
+    expect_equal(way.app_id(second), "two")
+    let other = way.launch(d, [probe, "--sleep"])
+    match way.try_window_by_app_id(d, "one", other, 10) {
+        Ok(_) => fail("matched another process")
+        Err(message) => expect(contains(message, "deadline"))
+    }
+    for id in ["", "one\0two", "doc", "on", "One"] {
+        match way.try_window_by_app_id(d, id, null, 5) {
+            Ok(_) => fail("matched an invalid or inexact application ID")
+            Err(_) => {}
+        }
+    }
+    let frame = way.info(second).frame
+    expect(wire.send(b, [8, 2, 4, 0x0077656e], -1) && wire.send(b, [8, 3, 4, 0x00646572], -1))
+    expect_equal(way.window_by_app_id(d, "red", null).id, second.id)
+    expect_equal(way.window(d, "new", null).id, second.id)
+    expect_equal(way.app_id(second), "red")
+    expect_equal(way.info(second).frame, frame)
+    match way.try_window_by_app_id(d, "two", null, 5) {
+        Ok(_) => fail("matched a stale application ID")
+        Err(message) => expect(contains(message, "deadline"))
+    }
+    expect_equal(way.window(d, "doc", null).id, first.id)
+    os_close(a)
+    os_close(b)
+    way.close(d)
+}
+
 // Accept a fragmented sync with an empty PATH and no inherited display.
 pub fn test_stream(ctx: *Context) {
     server(ctx)
@@ -139,6 +193,49 @@ pub fn test_stream(ctx: *Context) {
     expect_equal(str(reply), "\x02\0\0\0\0\0\x0c\0")
     os_close(fd)
     way.close(d)
+}
+
+// Give the two private clients distinct one-byte titles on their shared display.
+fn input_client(d: *way.Display, title: u8) -> i64 {
+    let fd = connect_local(to_c(d.ctx.mem, d.socket), d.socket.len)
+    let file = client.backing(0x010203)
+    expect(fd >= 0 && file >= 0 && client.prepare(null, fd, file, 12))
+    expect(client.bind(fd, "wl_seat", 5, 12))
+    expect(client.send(fd, [12, 0, 13], -1) && client.send(fd, [12, 1, 14], -1))
+    expect(client.send(fd, [8, 2, 2, title as i64], -1) && client.submit(null, fd))
+    os_close(file)
+    expect_equal(client.receive(fd, 10, 0), 0)
+    fd
+}
+
+// Route a drag to its original client after a second app takes keyboard focus.
+pub fn test_drag_focus(ctx: *Context) {
+    server(ctx)
+    let d = way.session(ctx, 40, 30)
+    defer way.close(d)
+    let first = input_client(d, 'A')
+    let a = way.window(d, "A", null)
+    way.button(a, "left", true)
+    expect(client.receive(first, 13, 3) > 0)
+    let second = input_client(d, 'B')
+    let b = way.window(d, "B", null)
+    expect(!way.info(a).focused && way.info(b).focused)
+    way.key(b, "a")
+    expect(client.receive(second, 14, 3) > 0 && client.receive(second, 14, 3) > 0)
+    match request(d, "motion", b.id, 2, 3, 0, "", 1000, ctx.mem) {
+        Err(message) => expect(contains(message, "focus"))
+        Ok(_) => fail("motion addressed to B reached A's pointer grab")
+    }
+    way.motion(a, 3, 4)
+    way.scroll(a, 10, 0)
+    way.button(a, "left", false)
+    expect(client.receive(first, 13, 2) >= 0 && client.receive(first, 13, 4) >= 0)
+    expect(client.receive(first, 13, 3) > 0)
+    way.focus(b)
+    way.motion(b, 1, 1)
+    expect(client.receive(second, 13, 0) > 0 && client.receive(second, 13, 2) >= 0)
+    os_close(first)
+    os_close(second)
 }
 
 // Complete only the visible client's pending callback at explicit virtual time.

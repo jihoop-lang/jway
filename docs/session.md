@@ -61,9 +61,15 @@ parent closes first. Only the parent delivers input in this mode.
 
 ## Window and input API
 
+If a new window takes keyboard focus during a drag, send motion, scrolling
+and button releases to the original window. Call `way.focus` afterward to
+switch both targets.
+
 | Operation | What to expect |
 | --- | --- |
 | `window(d, title, app)`, `try_window(d, title, app, timeout)` | Wait for a mapped top-level by exact title and/or the connecting process ID. |
+| `window_by_app_id(d, id, app)`, `try_window_by_app_id(d, id, app, timeout)` | Match a nonempty application ID exactly, even if the title changes with the open document. Pass the launched app to restrict the match to its PID, or `null` for any process on this display. |
+| `app_id(w)`, `title(w)` | Read the current client-supplied ID and title without waiting for a new frame. Either value can be empty. |
 | `info(w)`, `after(w, frame)`, `inspect(w, after, width, height, timeout)` | Wait for a newer frame, optionally with matching logical dimensions. Inspect position, size, frame number, PID, focus, scale, fullscreen and DMA-BUF state. |
 | `sync(w)`, `wait_pixels(w, predicate)` | A pong confirms dispatch. Use a pixel predicate for asynchronous drawing. Deadlines are in milliseconds. |
 | `focus(w)`, `blur(w)`, `move(w,x,y)`, `resize(w,width,height)`, `fullscreen(w,true)` | Raise, unfocus or configure a window. Use `inspect` to wait for fullscreen dimensions. |
@@ -73,6 +79,11 @@ parent closes first. Only the parent delivers input in this mode.
 | `motion(w,x,y)`, `click(w)`, `button(w,"left",true)`, `drag(w,x1,y1,x2,y2,8)`, `scroll(w,-10,0)` | Coordinates are logical and relative to the window at gesture start. A client can request a move using the current press serial. |
 | `clipboard_set(d,value)`, `clipboard_get(d)`, `clipboard_clear(d)` | Exchange UTF-8 selections with the focused client, up to 256 KiB. |
 | `pixels(w)`, `output(d)`, `screenshot(d,path)` | Read tightly packed top-down BGRA buffer pixels, the composed output, or a 32-bit BMP. |
+
+To hold Shift across a window switch, call `way.key_down(a, "Shift")`,
+`way.focus(b)`, `way.key(b, "a")` and `way.key_up(b, "Shift")`. The second
+window receives an uppercase A with the US keymap. Calling `way.blur(a)`
+before changing focus clears the held keys.
 
 ## Wait for a redraw
 

@@ -7,6 +7,7 @@ pub import "automation/stats.jhp" { FrameStats }
 pub import "automation/window.jhp" {
     advance, try_advance, compare, try_compare, after, blur, clipboard_clear, clipboard_get, clipboard_set, focus, fullscreen, info, frame_stats,
     inspect, move, output, pixels, request_close, resize, screenshot, sync, sync_for,
-    title, try_clipboard_get, try_window, wait_pixels, wait_pixels_after, window,
+    app_id, title, try_clipboard_get, try_window, try_window_by_app_id,
+    wait_pixels, wait_pixels_after, window, window_by_app_id,
 }
 pub import "automation/input.jhp" *

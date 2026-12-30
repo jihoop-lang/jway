@@ -83,7 +83,7 @@ struct Client {
     text_serial: i64, enabled: bool, next_enabled: bool, pong: i64
     last_input: i64, serials: [32]u32, cursor: i64
     presses: [32]u32
-    pointer_x: i64, pointer_y: i64, press: i64, moving: bool, origin_x: i64, origin_y: i64
+    pointer_x: i64, pointer_y: i64, buttons: i64, press: i64, moving: bool, origin_x: i64, origin_y: i64
     move_id: i64, anchor_x: i64, anchor_y: i64
 }
 
@@ -230,15 +230,26 @@ pub fn damage_since(w: *Window, previous: i64, out: *Region) -> bool {
 // built. A renderer can drive this with either a display or a test clock.
 pub fn frame_done(w: *Window, through: i64, now: i64) -> bool {
     if !mapped(w) || through < 0 || through > w.commits || now < 0 { return false }
-    w.waiting == 0 || send_callbacks(w, through, now, false)
+    // A client can exit while the compositor presents the output. Its
+    // failed stream already schedules disconnect on the next poll. Keep
+    // borrowed images alive until then and finish the other callbacks.
+    if w.waiting == 0 || w.client.link.failed { return true }
+    send_callbacks(w, through, now, false) || w.client.link.failed
 }
 
 pub fn find(s: *Server, title: *u8, pid: i64) -> *Window {
+    find_toplevel(s, title, null, pid)
+}
+
+// Match all supplied fields on the same mapped top-level. Null skips a
+// string field. An empty string matches only an unset or empty value.
+pub fn find_toplevel(s: *Server, title: *u8, app_id: *u8, pid: i64) -> *Window {
     if s == null || s.arena == null { return null }
     var i = 0
     while i < MAX_WINDOWS {
         let w = s.windows + i
-        if w.top != 0 && mapped(w) && (pid == 0 || pid == w.pid) && (title == null || equal(title, w.title)) { return w }
+        if w.top != 0 && mapped(w) && (pid == 0 || pid == w.pid) &&
+           (title == null || equal(title, w.title)) && (app_id == null || equal(app_id, w.app_id)) { return w }
         i += 1
     }
     null
@@ -607,8 +618,9 @@ pub fn dismiss_grab(s: *Server) -> bool {
     dismiss_popup(w)
 }
 
-pub fn clear_keyboard(s: *Server) {
-    if s == null { return }
+// End this client's input transactions. Held keys belong to the seat
+// and accompany a direct transfer in the next wl_keyboard.enter.
+fn leave_keyboard(s: *Server) {
     let w = s.focused
     if w == null { return }
     let c = w.client
@@ -621,6 +633,11 @@ pub fn clear_keyboard(s: *Server) {
     c.last_input = 0
     c.serials = zeroed([32]u32)
     c.presses = zeroed([32]u32)
+}
+
+pub fn clear_keyboard(s: *Server) {
+    if s == null { return }
+    leave_keyboard(s)
     s.keys = zeroed([256]bool)
 }
 
@@ -633,8 +650,7 @@ pub fn clear_pointer(s: *Server) {
         event(c, c.pointer, 1, [next_serial(s), w.surface])
         pointer_frame(c)
     }
-    c.press = 0
-    c.moving = false
+    release_buttons(c)
     c.pointer_x = 0
     c.pointer_y = 0
 }
@@ -650,7 +666,7 @@ pub fn keyboard_focus(w: *Window) -> bool {
     let s = c.server
     if s.popup_grab != 0 && s.popup_grab != w.id { return false }
     if s.focused == w { return true }
-    clear_keyboard(s)
+    leave_keyboard(s)
     s.focused = w
     if c.keyboard != 0 { keyboard_enter(c, w) }
     if c.text != 0 { event(c, c.text, 0, [w.surface]) }
@@ -698,7 +714,13 @@ pub fn focus(w: *Window) -> bool {
 pub fn key(s: *Server, code: i64, down: bool) -> bool {
     if s.focused == null || code < 1 || code > 255 || s.keys[code] == down { return false }
     let c = s.focused.client
-    if c.keyboard == 0 { return false }
+    // A held key can be released before the new target binds a keyboard.
+    // Retire the press so a later enter reports the current state.
+    if c.keyboard == 0 {
+        if down { return false }
+        s.keys[code] = false
+        return true
+    }
     let old = mods(s)
     s.keys[code] = down
     remember(c, down)
@@ -759,6 +781,11 @@ pub fn button(s: *Server, code: i64, down: bool) -> bool {
     let c = s.pointer.client
     if c.pointer == 0 { return false }
     remember(c, down)
+    // All sixteen supported buttons keep the pointer grab alive. The
+    // serial for a window move still belongs to the left button alone.
+    let bit = 1 << (code - 0x110)
+    if down { c.buttons = c.buttons | bit }
+    else { c.buttons = c.buttons & (0xffff ^ bit) }
     if code == 0x110 {
         c.press = if down { c.last_input } else { 0 }
         c.moving = false

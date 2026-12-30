@@ -8,15 +8,14 @@ import std.string { append, view }
 import std.task { replace_file }
 import std.text { contains }
 
-// PID matching avoids selecting another client's window with the same title.
-pub fn try_window(d: *Display, title: str, app: *App, timeout: i64) -> Result(*Window, str) {
-    if contains(title, "\0") { return Err("invalid window title") }
+// PID matching avoids selecting another client's window with the same title or ID.
+fn lookup(d: *Display, command: str, name: str, app: *App, timeout: i64) -> Result(*Window, str) {
     if app != null && app.display != d { return Err("client belongs to another display") }
     let pid = if app == null { 0 } else { app.pid }
-    match request(d, "find", 0, pid, 0, 0, title, timeout, d.ctx.mem) {
+    match request(d, command, 0, pid, 0, 0, name, timeout, d.ctx.mem) {
         Err(message) => {
             if app != null && poll(app, 0) {
-                return Err(format(d.ctx.mem, f"client {pid} exited with status {app.status} before mapping {title}"))
+                return Err(format(d.ctx.mem, f"client {pid} exited with status {app.status} before mapping {name}"))
             }
             Err(message)
         }
@@ -31,11 +30,30 @@ pub fn try_window(d: *Display, title: str, app: *App, timeout: i64) -> Result(*W
     }
 }
 
-pub fn window(d: *Display, title: str, app: *App) -> *Window {
-    match try_window(d, title, app, 5000) {
+pub fn try_window(d: *Display, title: str, app: *App, timeout: i64) -> Result(*Window, str) {
+    if contains(title, "\0") { return Err("invalid window title") }
+    lookup(d, "find", title, app, timeout)
+}
+
+// Require an exact ID. A missing ID must never select an unrelated window.
+pub fn try_window_by_app_id(d: *Display, id: str, app: *App, timeout: i64) -> Result(*Window, str) {
+    if id.len == 0 || id.len > 4095 || contains(id, "\0") { return Err("invalid application ID") }
+    lookup(d, "find_app", id, app, timeout)
+}
+
+fn require_window(d: *Display, result: Result(*Window, str)) -> *Window {
+    match result {
         Ok(w) => w
         Err(message) => { abort_display(d, message); null }
     }
+}
+
+pub fn window(d: *Display, title: str, app: *App) -> *Window {
+    require_window(d, try_window(d, title, app, 5000))
+}
+
+pub fn window_by_app_id(d: *Display, id: str, app: *App) -> *Window {
+    require_window(d, try_window_by_app_id(d, id, app, 5000))
 }
 
 pub fn inspect(w: *Window, frame: i64, width: i64, height: i64, timeout: i64) -> Info {
@@ -73,6 +91,7 @@ pub fn frame_stats(d: *Display) -> FrameStats {
 pub fn info(w: *Window) -> Info { inspect(w, 0, 0, 0, TIMEOUT) }
 pub fn after(w: *Window, frame: i64) -> Info { inspect(w, frame, 0, 0, TIMEOUT) }
 pub fn title(w: *Window) -> str { call(w.display, "title", w.id, 0, 0, "") }
+pub fn app_id(w: *Window) -> str { call(w.display, "app_id", w.id, 0, 0, "") }
 pub fn sync_for(w: *Window, timeout: i64) {
     let d = w.display
     required(d, request(d, "sync", w.id, 0, 0, 0, "", timeout, d.ctx.mem));
