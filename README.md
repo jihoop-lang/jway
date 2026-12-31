@@ -37,7 +37,7 @@ The [overview guide](docs/overview.md) covers running your own programs.
   passing without a graphics dependency, libwayland or wlroots.
 - The optional [Vulkan compositor](docs/vulkan.md) runs headless, inside a
   Wayland window or on a [DRM/KMS monitor](docs/kms.md). For projects
-  upgrading from 0.4, add [canvas](https://github.com/jihoop-lang/canvas/tree/ae25242a2c19faa094c6b74af4f53a5b1bbb7e63)
+  upgrading from 0.4, add [canvas](https://github.com/jihoop-lang/canvas/tree/4633dd92366d762c12155fddafc2771f33a87beb)
   and replace `import jway.canvas as ui` with `import canvas as ui`.
   Instantiate `module output = scanout.Scanout(ui)` for KMS.
 
