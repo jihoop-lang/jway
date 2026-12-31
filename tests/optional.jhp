@@ -8,3 +8,6 @@ pub import "virtual.jhp" as kms_virtual
 pub import "display.jhp" as kms_display
 pub import "dmabuf.jhp" as kms_dmabuf
 pub import "overview.jhp" as overview
+
+// Host-side window tests require the Jihoox SDK in JIHOOP_LIB.
+pub import "jihoox.jhp" as jihoox

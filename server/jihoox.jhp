@@ -1,0 +1,279 @@
+// A native Jihoox surface belongs to one direct child. It has no global
+// name or socket. The compositor owns position, focus, sizing and lifetime.
+import jihoox.graphics as gfx
+import jihoox.link
+import jihoox.window_protocol as wire
+import libjihoop.platform { os_map, os_unmap }
+import std.bytes { copy_into }
+pub import jihoox.window_protocol { Rect as Damage }
+
+pub const FRAME = 1
+pub const TITLE = 2
+pub const PROGRESS = 4
+pub const PROTOCOL = -71
+const QUEUE = 128
+
+struct Storage { data: [var]u32, bytes: i64 }
+
+// The public view is the last complete frame, tightly packed. The staging
+// store never aliases it. An incomplete resize leaves that frame usable.
+pub struct Surface {
+    pid: i64
+    width: i64, height: i64
+    pixels: []u32
+    ready: bool
+    requested_width: i64, requested_height: i64
+    private serial: i64
+    private published: i64
+    private changed: Damage
+    private front: Storage
+    private back: Storage
+    private area: Damage
+    private row: i64
+    private packet: wire.Packet
+    private name: [wire.TITLE_LIMIT]u8
+    private size: i64
+    private notices: [QUEUE]wire.Notice
+    private head: i64
+    private count: i64
+    private buttons: i64
+    private motion: bool
+}
+
+pub fn title(s: *Surface) -> str {
+    let n = s.size
+    if n <= 0 || n > s.name.len { return "" }
+    str(s.name[..n])
+}
+
+pub fn damage(s: *Surface) -> Damage { s.changed }
+
+fn release(b: *Storage) {
+    if b.bytes > 0 && b.data.len > 0 { os_unmap(&b.data[0] as *u8, b.bytes) }
+    *b = zeroed(Storage)
+}
+
+fn reserve(b: *Storage, n: i64) -> bool {
+    if n <= 0 || n > 4096 * 2160 { return false }
+    if b.data.len >= n { return true }
+    release(b)
+    let bytes = n * 4
+    let addr = os_map(bytes)
+    if addr <= 0 { return false }
+    let words = addr as *u32
+    if words == null { return false }
+    b.data = slice_from(words, n)
+    b.bytes = bytes
+    true
+}
+
+// The caller retains the process handle and must still wait for its exit.
+pub fn detach(s: *Surface) {
+    release(&s.front)
+    release(&s.back)
+    *s = zeroed(Surface)
+}
+
+// Consecutive motion and repeated configure requests can replace one
+// another. Never coalesce across a key, wheel tick or button edge.
+fn replace(a: *wire.Notice, b: *wire.Notice, motion: bool) -> bool {
+    if a.event.kind != b.event.kind { return false }
+    if b.event.kind == wire.RESIZE { return true }
+    motion && b.event.kind == gfx.POINTER && a.event.buttons == b.event.buttons &&
+        a.event.wheel == 0 && b.event.wheel == 0 && a.event.mods == b.event.mods
+}
+
+fn queue(s: *Surface, event: gfx.Event, serial: i64) -> i64 {
+    if s.pid <= 0 { return -22 }
+    var n = wire.Notice { magic: wire.MAGIC, serial, event }
+    if !wire.valid(&n) { return -22 }
+    if s.count > 0 {
+        let i = (s.head + s.count - 1) % QUEUE
+        if i < 0 || i >= s.notices.len { return -22 }
+        if replace(&s.notices[i], &n, s.motion) { s.notices[i] = n; return 0 }
+    }
+    if s.count >= s.notices.len { return link.AGAIN }
+    let at = (s.head + s.count) % QUEUE
+    if at < 0 || at >= s.notices.len { return -22 }
+    s.notices[at] = n
+    s.motion = event.kind == gfx.POINTER && event.buttons == s.buttons && event.wheel == 0
+    if event.kind == gfx.POINTER { s.buttons = event.buttons }
+    s.count += 1
+    0
+}
+
+pub fn configure(s: *Surface, width: i64, height: i64) -> i64 {
+    if !wire.dimensions(width, height) || s.pid <= 0 { return -22 }
+    if width == s.requested_width && height == s.requested_height { return 0 }
+    if s.serial == 0x7fffffffffffffff { return -75 }
+    var e = zeroed(gfx.Event)
+    e.kind = wire.RESIZE
+    e.x = width
+    e.y = height
+    let status = queue(s, e, s.serial + 1)
+    if status != 0 { return status }
+    s.serial += 1
+    s.requested_width = width
+    s.requested_height = height
+    s.row = 0
+    0
+}
+
+pub fn focus(s: *Surface, active: bool) -> i64 {
+    var e = zeroed(gfx.Event)
+    e.kind = wire.FOCUS
+    e.key = active as i64
+    queue(s, e, s.serial)
+}
+
+// Pointer coordinates are relative to this surface's content origin.
+pub fn input(s: *Surface, event: gfx.Event) -> i64 {
+    if event.kind != gfx.KEY && event.kind != gfx.POINTER { return -22 }
+    queue(s, event, s.serial)
+}
+
+pub fn close(s: *Surface) -> i64 {
+    var e = zeroed(gfx.Event)
+    e.kind = wire.CLOSE
+    queue(s, e, s.serial)
+}
+
+pub fn pending(s: *Surface) -> *wire.Notice {
+    let i = s.head
+    if s.count <= 0 || i < 0 || i >= s.notices.len { return null }
+    &s.notices[i]
+}
+
+pub fn consume(s: *Surface) {
+    if s.count <= 0 { return }
+    s.count -= 1
+    s.head = (s.head + 1) % QUEUE
+}
+
+fn flush(s: *Surface) -> i64 {
+    let event = pending(s)
+    if event == null { return 0 }
+    let data = event as *u8
+    if data == null { return -22 }
+    let sent = link.send(s.pid, slice_from(data, size_of(wire.Notice)))
+    if sent == link.AGAIN { return 0 }
+    if sent < 0 { return sent }
+    if sent != size_of(wire.Notice) { return PROTOCOL }
+    consume(s)
+    0
+}
+
+pub fn attach(s: *Surface, pid: i64, width: i64, height: i64) -> i64 {
+    if s.pid != 0 { return -16 }
+    if pid <= 1 || pid > 0x7fffffff { return -22 }
+    s.pid = pid
+    var status = configure(s, width, height)
+    if status == 0 { status = flush(s) }
+    if status != 0 { detach(s) }
+    status
+}
+
+fn equal(a: Damage, b: Damage) -> bool {
+    a.x == b.x && a.y == b.y && a.width == b.width && a.height == b.height
+}
+
+fn full(s: *Surface, r: Damage) -> bool {
+    r.x == 0 && r.y == 0 && r.width == s.requested_width && r.height == s.requested_height
+}
+
+fn patch(dst: [var]u32, src: []u32, stride: i64, r: Damage) -> bool {
+    let width = r.width
+    if width <= 0 || width > stride || r.height <= 0 { return false }
+    for y in 0..r.height {
+        let start = (r.y + y) * stride + r.x
+        let offset = y * width
+        if start < 0 || start > dst.len - width || offset < 0 || offset > src.len - width { return false }
+        for x in 0..width { dst[start + x] = src[offset + x] }
+    }
+    true
+}
+
+fn publish(s: *Surface, r: Damage) -> i64 {
+    if full(s, r) {
+        let n = r.width * r.height
+        let next = s.back.data
+        if n <= 0 || n > next.len { return PROTOCOL }
+        let previous = s.front
+        s.front = s.back
+        s.back = previous
+        s.width = r.width
+        s.height = r.height
+        s.pixels = next[..n]
+        s.ready = true
+        s.published = s.serial
+    } else if !patch(s.front.data, s.back.data, s.width, r) { return PROTOCOL }
+    s.changed = r
+    s.row = 0
+    FRAME
+}
+
+fn rename(s: *Surface, packet: *wire.Packet, size: i64) -> i64 {
+    let n = size - size_of(wire.Header)
+    if n < 0 || n > s.name.len { return PROTOCOL }
+    let data = &packet.pixels[0] as *u8
+    if data == null { return PROTOCOL }
+    let name = slice_from(data, n)
+    if wire.title_size(name) != n || !copy_into(s.name[..], name) { return PROTOCOL }
+    s.size = n
+    TITLE
+}
+
+fn store(dest: [var]u32, offset: i64, src: []u32, n: i64) -> bool {
+    if n <= 0 || n > src.len || offset < 0 || offset > dest.len - n { return false }
+    for i in 0..n { dest[offset + i] = src[i] }
+    true
+}
+
+// Validate a complete packet before copying a single word. An obsolete
+// strip can arrive while the client is still receiving a new configure.
+pub fn accept(s: *Surface, packet: *wire.Packet, size: i64) -> i64 {
+    if size < size_of(wire.Header) || size > size_of(wire.Packet) { return PROTOCOL }
+    let h = packet.header
+    if h.magic != wire.MAGIC || h.serial < 1 || h.serial > s.serial { return PROTOCOL }
+    if h.kind == wire.TITLE { return rename(s, packet, size) }
+    if h.kind != wire.PIXELS { return PROTOCOL }
+    if h.serial < s.serial { return PROGRESS }
+    let r = h.rect
+    if !wire.inside(r, s.requested_width, s.requested_height) || h.row != s.row { return PROTOCOL }
+    let rows = wire.rows(r, h.row)
+    let words = rows * r.width
+    if rows <= 0 || words < 1 || words > packet.pixels.len || size != size_of(wire.Header) + words * 4 {
+        return PROTOCOL
+    }
+    if h.row == 0 {
+        if s.published != s.serial && !full(s, r) { return PROTOCOL }
+        if !reserve(&s.back, r.width * r.height) { return -12 }
+        s.area = r
+    } else if !equal(r, s.area) { return PROTOCOL }
+    let offset = h.row * r.width
+    if !store(s.back.data, offset, packet.pixels[..], words) { return PROTOCOL }
+    s.row += rows
+    if s.row == r.height { return publish(s, r) }
+    PROGRESS
+}
+
+// Nonblocking. Handle at most one packet per dispatch for fairness.
+// An occupied outgoing slot never prevents the compositor reading a frame.
+pub fn dispatch(s: *Surface) -> i64 {
+    if s.pid <= 0 { return -22 }
+    let result = flush(s)
+    if result < 0 && result != link.GONE { return result }
+    let packet = &s.packet as *u8
+    if packet == null { return -22 }
+    let n = link.receive(s.pid, slice_from(packet, size_of(wire.Packet)))
+    if n == link.AGAIN { return result }
+    if n < 0 { return n }
+    accept(s, &s.packet, n)
+}
+
+// Optional short wait for the next strip after PROGRESS. Do not hold up
+// other clients indefinitely while an unresponsive application renders.
+pub fn wait(s: *Surface, timeout_ms: i64) -> i64 {
+    if s.pid <= 0 || timeout_ms < 0 { return -22 }
+    link.readable(s.pid, timeout_ms)
+}
