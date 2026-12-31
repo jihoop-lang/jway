@@ -3,7 +3,7 @@
 Git과 [Jihoop 0.26.0 이상](https://jihoop-lang.github.io/jihoop/#install)을 준비하세요. `jihoop install jway`로 헤드리스 컴포지터를 설치할 수 있습니다.
 
 아래 예제를 실행하려면 Jihoop, gui와 jway 저장소를 나란히 두고 작업 공간 루트에서
-`./jihoop/bootstrap/stage1`로 Jihoop을 빌드하세요. 예제 클라이언트에는 Vulkan이 필요합니다.
+`./jihoop/bootstrap/stage1`로 Jihoop을 빌드하세요. GUI 클라이언트에는 Vulkan과 Canvas의 픽셀 계산을 검증하는 Jihoop 0.30.0 이상이 필요합니다.
 
 ## 출력 확인
 

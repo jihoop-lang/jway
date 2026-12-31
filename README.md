@@ -10,7 +10,7 @@ a private Linux display, with or without a GPU.
 
 ![Live windows in the three workspaces](site/overview.png)
 
-On a Wayland desktop with Vulkan, Git and Jihoop 0.26.0 or later,
+On a Wayland desktop with Vulkan, Git and Jihoop 0.30.0 or later,
 run these commands from the workspace root.
 
 ```sh
@@ -37,7 +37,7 @@ The [overview guide](docs/overview.md) covers running your own programs.
   passing without a graphics dependency, libwayland or wlroots.
 - The optional [Vulkan compositor](docs/vulkan.md) runs headless, inside a
   Wayland window or on a [DRM/KMS monitor](docs/kms.md). For projects
-  upgrading from 0.4, add [canvas](https://github.com/jihoop-lang/canvas/tree/2aeddbeee79c62e71a3ebf1e102bfc8d5fe56114)
+  upgrading from 0.4, add [canvas](https://github.com/jihoop-lang/canvas/tree/ae25242a2c19faa094c6b74af4f53a5b1bbb7e63)
   and replace `import jway.canvas as ui` with `import canvas as ui`.
   Instantiate `module output = scanout.Scanout(ui)` for KMS.
 

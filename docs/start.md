@@ -5,7 +5,7 @@ The command `jihoop install jway` installs the headless compositor.
 
 For the full example below, place the Jihoop, gui and jway checkouts side
 by side and run `./jihoop/bootstrap/stage1` from the workspace root.
-The sample client needs Vulkan.
+The GUI client needs Vulkan and Jihoop 0.30.0 or later for the checked pixel routines in Canvas.
 
 ## Inspect the output
 
