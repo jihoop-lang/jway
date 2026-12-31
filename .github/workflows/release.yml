@@ -19,7 +19,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: jihoop-lang/jihoop@9b08cdcd74abe0e99cdd5ce4e2e584d19945d576 # Jihoop 0.30.0
+      - uses: jihoop-lang/jihoop@ba2766ae1adf53070763cc4ebb652bb5c2ea662c # Jihoop 0.30.0
       - name: Build and verify the server and compositors
         run: |
           jihoop -C examples/vulkan fetch --locked
