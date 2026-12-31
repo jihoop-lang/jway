@@ -58,6 +58,7 @@ way.screenshot(d, args[1])
 
 ## 참고 자료
 
+- [Jihoox 앱 합성](jihoox.md) 자식 프로세스의 픽셀을 받아 창 크기와 포커스를 바꿉니다.
 - [Vulkan 컴포지터](vulkan.md) 경량 canvas로 창을 합성하고 다른 Wayland 화면 안에서 실행합니다.
 - [DRM/KMS 출력](kms.md) 모니터 한 대를 제어하고 Vulkan으로 DMA-BUF 이미지를 직접 합성합니다.
 - [문제 해결](troubleshooting.md) 서버 실행 경로와 첫 프레임이 표시되지 않는 원인을 확인합니다.

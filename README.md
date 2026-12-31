@@ -6,6 +6,8 @@ Write a Wayland compositor in Jihoop. Keep focus, placement and input
 policy in your own event loop. Use the same server to run applications on
 a private Linux display, with or without a GPU.
 
+[Compose Jihoox applications](docs/jihoox.md) using two native child processes, then resize and focus their windows.
+
 ## Try the workspace overview
 
 ![Live windows in the three workspaces](site/overview.png)

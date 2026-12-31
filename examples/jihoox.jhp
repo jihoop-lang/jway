@@ -1,0 +1,116 @@
+// A compositor and two child windows in one executable. Run this JX64
+// program even on a Jihoox machine without a display. The parent checks
+// the client snapshots instead of presenting them on a physical output.
+import "../jihoox.jhp" as way
+import jihoox.window as win
+import jihoox.graphics as gfx
+import std.arena { alloc_one, alloc_slice, arena, release }
+import std.process
+import std.string { from_c }
+import std.task
+import std.time
+
+fn color(x: i64, y: i64, tag: i64) -> u32 {
+    ((x + tag) * 65536 + (y + tag) * 256 + tag) as u32 & 0xffffff
+}
+
+fn client(name: str) -> i64 {
+    let memory = arena()
+    defer release(memory)
+    let w = alloc_one(win.Window, memory)
+    if win.open(w, name) != 0 { return 1 }
+    defer win.close(w)
+    let tag = if name == "바다" { 7 } else { 23 }
+    let data = alloc_slice(u32, memory, 1024 * 768)
+    var resized = true
+    var focused = false
+    var event = zeroed(gfx.Event)
+    while true {
+        if resized {
+            let width = w.width
+            let height = w.height
+            if width < 5 || height < 5 || width > 1024 || height > 768 { return 2 }
+            for i in 0..data.len { data[i] = color(i % width, i / width, tag) }
+            if win.present(w, data) != 0 { return 3 }
+            resized = false
+        }
+        if win.next(w, &event, 5000) != 1 { return 4 }
+        if event.kind == win.CLOSE { break }
+        if event.kind == win.RESIZE { resized = true }
+        if event.kind == win.FOCUS { focused = event.key != 0 }
+        if event.kind == gfx.KEY && event.text == 'a' as i64 && focused {
+            let i = 3 * w.width + 4
+            if i < 0 || i >= data.len { return 5 }
+            data[i] = 0xabcdef
+            if win.damage(w, data, w.width, 4, 3, 1, 1) != 0 { return 6 }
+        }
+    }
+    0
+}
+
+fn frame(s: *way.Surface, tag: i64, changed: bool) -> bool {
+    let deadline = time.millis() + 5000
+    while time.millis() < deadline {
+        let state = way.dispatch(s)
+        if state < 0 { return false }
+        if (state & way.FRAME) != 0 {
+            if !s.ready || s.width != s.requested_width || s.height != s.requested_height ||
+                s.width <= 0 || s.pixels.len != s.width * s.height { return false }
+            let width = s.width
+            if width <= 0 { return false }
+            for i, pixel in s.pixels {
+                let expected = if changed && i == 3 * width + 4 { 0xabcdef as u32 }
+                    else { color(i % width, i / width, tag) }
+                if pixel != expected { return false }
+            }
+            return true
+        }
+        if way.wait(s, 20) < 0 { return false }
+    }
+    false
+}
+
+fn finish(s: *way.Surface, child: *process.Child) -> bool {
+    if way.close(s) != 0 || way.dispatch(s) < 0 { return false }
+    var exit = zeroed(process.Exit)
+    process.wait(child, 5000, &exit) == 1 && exit.code == 0 && exit.signal == 0
+}
+
+fn cleanup(s: *way.Surface, child: *process.Child) {
+    way.detach(s)
+    if child.pid > 0 {
+        process.terminate(child, true)
+        var exit = zeroed(process.Exit)
+        process.wait(child, -1, &exit)
+    }
+}
+
+fn main(argc: i64, argv: **u8) -> i64 {
+    let ctx = task.context(argc, argv)
+    defer release(ctx.mem)
+    if ctx.args.len == 1 { return client(ctx.args[0]) }
+    let path = str(from_c(argv[0]))
+    let a = alloc_one(way.Surface, ctx.mem)
+    let b = alloc_one(way.Surface, ctx.mem)
+    var left = zeroed(process.Child)
+    var right = zeroed(process.Child)
+    if way.start(ctx, a, &left, [path, "바다"], 512, 200) != 0 { return 10 }
+    defer cleanup(a, &left)
+    if way.start(ctx, b, &right, [path, "Sky"], 480, 320) != 0 { return 11 }
+    defer cleanup(b, &right)
+    if !frame(a, 7, false) || way.title(a) != "바다" { return 12 }
+    if !frame(b, 23, false) || way.title(b) != "Sky" { return 13 }
+    println("Two Jihoox surfaces verified")
+    if way.configure(b, 1024, 768) != 0 || !frame(b, 23, false) { return 14 }
+    if way.focus(a, true) != 0 || way.dispatch(a) < 0 { return 15 }
+    var key = zeroed(gfx.Event)
+    key.kind = gfx.KEY
+    key.key = 'a' as i64
+    key.text = 'a' as i64
+    if way.input(a, key) != 0 || !frame(a, 7, true) { return 16 }
+    let r = way.damage(a)
+    if r.x != 4 || r.y != 3 || r.width != 1 || r.height != 1 { return 17 }
+    if !finish(a, &left) || !finish(b, &right) { return 18 }
+    println("Checked resize, focus, one-pixel damage and both exits")
+    0
+}
