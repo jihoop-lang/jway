@@ -1,4 +1,5 @@
 // Native Jihoox output. Supply the SDK through JIHOOP_LIB when building.
+pub import "limits.jhp" { MAX_WINDOWS }
 pub import "server/jihoox.jhp" {
     Surface, Damage, FRAME, TITLE, PROGRESS, PROTOCOL, attach, detach,
     configure, title, damage, focus, input, close, dispatch, wait
