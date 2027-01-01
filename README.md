@@ -6,13 +6,11 @@ Write a Wayland compositor in Jihoop. Keep focus, placement and input
 policy in your own event loop. Use the same server to run applications on
 a private Linux display, with or without a GPU.
 
-[Compose Jihoox applications](docs/jihoox.md) using two native child processes, then resize and focus their windows.
-
 ## Try the workspace overview
 
 ![Live windows in the three workspaces](site/overview.png)
 
-On a Wayland desktop with Vulkan, Git and Jihoop 0.30.0 or later,
+On a Wayland desktop with Vulkan, Git and Jihoop 0.26.0 or later,
 run these commands from the workspace root.
 
 ```sh
@@ -39,7 +37,7 @@ The [overview guide](docs/overview.md) covers running your own programs.
   passing without a graphics dependency, libwayland or wlroots.
 - The optional [Vulkan compositor](docs/vulkan.md) runs headless, inside a
   Wayland window or on a [DRM/KMS monitor](docs/kms.md). For projects
-  upgrading from 0.4, add [canvas](https://github.com/jihoop-lang/canvas/tree/4633dd92366d762c12155fddafc2771f33a87beb)
+  upgrading from 0.4, add [canvas](https://github.com/jihoop-lang/canvas/tree/2aeddbeee79c62e71a3ebf1e102bfc8d5fe56114)
   and replace `import jway.canvas as ui` with `import canvas as ui`.
   Instantiate `module output = scanout.Scanout(ui)` for KMS.
 

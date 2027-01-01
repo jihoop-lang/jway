@@ -1,3 +1,0 @@
-// Shared capacity for window layout and compositor policy. Importing this
-// module brings in neither a display backend nor a native SDK.
-pub const MAX_WINDOWS = 32

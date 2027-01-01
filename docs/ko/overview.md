@@ -14,7 +14,7 @@ GPU가 없어도 Mesa lavapipe로 실행할 수 있습니다.
 받았다면 `assets`와 `bin`을 같은 디렉터리에 둔 채 `bin/jway-overview`를 실행하세요.
 
 소스에서 빌드하려면 Git과
-[Jihoop 0.30.0 이상](https://jihoop-lang.github.io/jihoop/#install)을 준비하고
+[Jihoop 0.26.0 이상](https://jihoop-lang.github.io/jihoop/#install)을 준비하고
 jway 저장소에서 다음 명령을 실행하세요. 빌드하면 잠금 파일에 고정한 GUI의
 Jihoop Gori 글꼴과 라이선스가 `out/overview/assets`에 함께 들어갑니다.
 

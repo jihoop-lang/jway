@@ -6,13 +6,11 @@ Jihoop으로 Wayland 컴포지터를 만듭니다. 창 배치와 포커스, 입�
 앱의 이벤트 루프에서 결정합니다. 같은 서버로 GPU 없이도 Linux 전용
 화면에서 앱을 실행하고 검사할 수 있습니다.
 
-[Jihoox 앱 합성](docs/ko/jihoox.md)에서는 자식 프로세스 둘의 화면을 받고 크기와 포커스를 바꿔 봅니다.
-
 ## 작업 공간 한눈에 보기
 
 ![작업 공간 세 곳에 열린 창을 실시간으로 보여 주는 화면](site/overview.png)
 
-Vulkan을 사용할 수 있는 Wayland 데스크톱에서 Git과 Jihoop 0.30.0 이상을
+Vulkan을 사용할 수 있는 Wayland 데스크톱에서 Git과 Jihoop 0.26.0 이상을
 준비하고 작업 공간 루트에서 다음 명령을 실행하세요.
 
 ```sh
@@ -41,7 +39,7 @@ jway/out/overview/bin/jway-overview --demo
   사용합니다. 그래픽 패키지, libwayland, wlroots가 필요 없습니다.
 - [Vulkan 컴포지터](docs/ko/vulkan.md)는 헤드리스, 다른 Wayland 창 안,
   [DRM/KMS 모니터](docs/ko/kms.md)에서 실행됩니다. 0.4에서 올릴 때는
-  [canvas](https://github.com/jihoop-lang/canvas/tree/4633dd92366d762c12155fddafc2771f33a87beb)을 추가하고
+  [canvas](https://github.com/jihoop-lang/canvas/tree/2aeddbeee79c62e71a3ebf1e102bfc8d5fe56114)을 추가하고
   `import jway.canvas as ui`를 `import canvas as ui`로 바꾸세요.
   KMS에는 `module output = scanout.Scanout(ui)`를 선언합니다.
 

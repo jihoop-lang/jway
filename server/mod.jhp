@@ -13,7 +13,7 @@ pub import "../output/mod.jhp" { Plane, Importer, XR24, AR24 }
 pub import "region.jhp" *
 
 const CLIENTS = 16
-pub import "../limits.jhp" { MAX_WINDOWS }
+pub const MAX_WINDOWS = 32
 pub const MAX_OUTPUTS = 4
 const OBJECTS = 4096
 const SERVER_IDS = 128
