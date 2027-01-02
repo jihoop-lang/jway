@@ -21,12 +21,12 @@ export JWAY_VULKAN="$PWD/bin/jway-vulkan"
 
 ## Build from source
 
-Build from the workspace root with Jihoop 0.26.0 or later. The compositor uses
-[canvas](https://github.com/jihoop-lang/canvas/tree/2aeddbeee79c62e71a3ebf1e102bfc8d5fe56114) and needs no gui checkout.
+Build from the workspace root with Jihoop main. The compositor uses
+[canvas](https://github.com/jihoop-lang/canvas/tree/main) and needs no gui checkout.
 
 ```sh
 export PATH="$PWD/jihoop/out:$PATH"
-jihoop -C jway/examples/vulkan fetch --locked
+jihoop -C jway/examples/vulkan fetch
 jihoop -C jway build vulkan --offline
 export JWAY_VULKAN="$PWD/jway/out/jway-vulkan"
 "$JWAY_VULKAN" --device

@@ -10,11 +10,11 @@ Jihoop으로 Wayland 컴포지터를 만듭니다. 창 배치와 포커스, 입�
 
 ![작업 공간 세 곳에 열린 창을 실시간으로 보여 주는 화면](site/overview.png)
 
-Vulkan을 사용할 수 있는 Wayland 데스크톱에서 Git과 Jihoop 0.26.0 이상을
+Vulkan을 사용할 수 있는 Wayland 데스크톱에서 Git과 Jihoop main을
 준비하고 작업 공간 루트에서 다음 명령을 실행하세요.
 
 ```sh
-jihoop -C jway/examples/overview fetch --locked
+jihoop -C jway/examples/overview fetch
 jihoop -C jway build overview --offline
 jway/out/overview/bin/jway-overview --demo
 ```
@@ -39,13 +39,13 @@ jway/out/overview/bin/jway-overview --demo
   사용합니다. 그래픽 패키지, libwayland, wlroots가 필요 없습니다.
 - [Vulkan 컴포지터](docs/ko/vulkan.md)는 헤드리스, 다른 Wayland 창 안,
   [DRM/KMS 모니터](docs/ko/kms.md)에서 실행됩니다. 0.4에서 올릴 때는
-  [canvas](https://github.com/jihoop-lang/canvas/tree/2aeddbeee79c62e71a3ebf1e102bfc8d5fe56114)을 추가하고
+  [canvas](https://github.com/jihoop-lang/canvas/tree/main)을 추가하고
   `import jway.canvas as ui`를 `import canvas as ui`로 바꾸세요.
   KMS에는 `module output = scanout.Scanout(ui)`를 선언합니다.
 
 ## 헤드리스 서버 실행
 
-Git과 [Jihoop 0.26.0 이상](https://jihoop-lang.github.io/jihoop/#install)을 준비하세요.
+Git과 [Jihoop main](https://github.com/jihoop-lang/jihoop/tree/main)을 준비하세요.
 다음 명령으로 헤드리스 컴포지터를 설치하고 버전을 확인하세요.
 
 ```sh
@@ -63,8 +63,8 @@ jterm 같은 프로그램은 화면 테스트에서만 jway를 사용합니다.
 
 ```sh
 export PATH="$PWD/jihoop/out:$PATH"
-jihoop -C gui fetch --locked
-jihoop -C jway/examples/vulkan fetch --locked
+jihoop -C gui fetch
+jihoop -C jway/examples/vulkan fetch
 jihoop -C jway build
 jihoop -C gui build
 export JWAY="$PWD/jway/out/jway"
@@ -117,7 +117,7 @@ CPU용 픽셀도 있는지 확인할 수 있습니다.
 ## 전용 화면 제어
 
 프로젝트에서 `jihoop add jway`를 실행하면 Jihoop 자동화 모듈이 있는
-`main` 브랜치의 커밋을 고정합니다. 이웃 저장소를 쓰려면 대신
+`main` 브랜치를 사용합니다. 이웃 저장소를 쓰려면 대신
 `jihoop add jway path ../jway`를 실행하세요.
 `jway`를 `PATH`에 넣거나 `JWAY`에 실행 파일의 절대 경로를 지정합니다.
 아래 코드를 `main.jhp`로 저장하고 `jihoop run main.jhp -- /path/to/client`로 실행하세요.

@@ -19,11 +19,11 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: jihoop-lang/jihoop@2a8749a2f046dd403a37131623d5e861101fc21a # Jihoop 0.26.0 with the std.release fix
+      - uses: jihoop-lang/jihoop@main
       - name: Build and verify the server and compositors
         run: |
-          jihoop -C examples/vulkan fetch --locked
-          jihoop -C examples/overview fetch --locked
+          jihoop -C examples/vulkan fetch
+          jihoop -C examples/overview fetch
           jihoop ci release --offline -- "$GITHUB_REF_NAME" "$GITHUB_SHA"
           test -s "out/release/jway-$GITHUB_SHA-x86_64-linux.tar.gz"
           test -s "examples/vulkan/out/release/jway-vulkan-$GITHUB_SHA-x86_64-linux.tar.gz"

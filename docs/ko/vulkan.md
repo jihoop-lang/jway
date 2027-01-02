@@ -21,12 +21,12 @@ export JWAY_VULKAN="$PWD/bin/jway-vulkan"
 
 ## 소스에서 빌드하기
 
-Jihoop 0.26.0 이상으로 작업 공간 루트에서 빌드하세요. 컴포지터는 별도 패키지인
-[canvas](https://github.com/jihoop-lang/canvas/tree/2aeddbeee79c62e71a3ebf1e102bfc8d5fe56114)을 사용하므로 gui 저장소가 필요 없습니다.
+Jihoop main으로 작업 공간 루트에서 빌드하세요. 컴포지터는 별도 패키지인
+[canvas](https://github.com/jihoop-lang/canvas/tree/main)을 사용하므로 gui 저장소가 필요 없습니다.
 
 ```sh
 export PATH="$PWD/jihoop/out:$PATH"
-jihoop -C jway/examples/vulkan fetch --locked
+jihoop -C jway/examples/vulkan fetch
 jihoop -C jway build vulkan --offline
 export JWAY_VULKAN="$PWD/jway/out/jway-vulkan"
 "$JWAY_VULKAN" --device

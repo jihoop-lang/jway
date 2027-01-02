@@ -10,11 +10,11 @@ a private Linux display, with or without a GPU.
 
 ![Live windows in the three workspaces](site/overview.png)
 
-On a Wayland desktop with Vulkan, Git and Jihoop 0.26.0 or later,
+On a Wayland desktop with Vulkan, Git and Jihoop main,
 run these commands from the workspace root.
 
 ```sh
-jihoop -C jway/examples/overview fetch --locked
+jihoop -C jway/examples/overview fetch
 jihoop -C jway build overview --offline
 jway/out/overview/bin/jway-overview --demo
 ```
@@ -37,13 +37,13 @@ The [overview guide](docs/overview.md) covers running your own programs.
   passing without a graphics dependency, libwayland or wlroots.
 - The optional [Vulkan compositor](docs/vulkan.md) runs headless, inside a
   Wayland window or on a [DRM/KMS monitor](docs/kms.md). For projects
-  upgrading from 0.4, add [canvas](https://github.com/jihoop-lang/canvas/tree/2aeddbeee79c62e71a3ebf1e102bfc8d5fe56114)
+  upgrading from 0.4, add [canvas](https://github.com/jihoop-lang/canvas/tree/main)
   and replace `import jway.canvas as ui` with `import canvas as ui`.
   Instantiate `module output = scanout.Scanout(ui)` for KMS.
 
 ## Try the headless server
 
-Use Git and [Jihoop 0.26.0 or later](https://jihoop-lang.github.io/jihoop/#install).
+Use Git and [Jihoop main](https://github.com/jihoop-lang/jihoop/tree/main).
 Install the headless compositor and check its version with
 
 ```sh
@@ -63,8 +63,8 @@ The last three commands try the optional [Vulkan compositor](docs/vulkan.md).
 
 ```sh
 export PATH="$PWD/jihoop/out:$PATH"
-jihoop -C gui fetch --locked
-jihoop -C jway/examples/vulkan fetch --locked
+jihoop -C gui fetch
+jihoop -C jway/examples/vulkan fetch
 jihoop -C jway build
 jihoop -C gui build
 export JWAY="$PWD/jway/out/jway"
@@ -115,7 +115,7 @@ whether the server also holds CPU pixels.
 
 ## Private sessions
 
-Run `jihoop add jway` in your project to lock a commit from `main`
+Run `jihoop add jway` in your project to follow `main`
 with the Jihoop automation module. To use a sibling checkout, run
 `jihoop add jway path ../jway` instead. Put `jway` on `PATH` or set
 `JWAY` to the executable's absolute path. Save this program as `main.jhp`

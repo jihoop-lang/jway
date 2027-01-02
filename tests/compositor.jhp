@@ -8,8 +8,8 @@ import libjihoop.linux { os_symlink }
 import std.result { Ok, Err }
 import std.string { to_c }
 import std.testing { expect, expect_equal, fail }
-import std.text { contains, replace, trim }
-import std.build { Context, capture, executable, jihoop, output, read, set_env, write }
+import std.text { contains, trim }
+import std.build { Context, capture, executable, jihoop, output, read, set_env }
 
 fn rejected(ctx: *Context, options: way.Options, diagnostic: str) {
     match way.try_open(ctx, 48, 32, options) {
@@ -84,14 +84,12 @@ pub fn test_scene(ctx: *Context) {
     fixture.consumer(ctx, read(ctx, "tests/vulkan.jhp"), canvas, ctx.opt, "")
 }
 
-// Use the same compositor source with the full gui and its locked dependencies.
+// Use the same compositor source with the full gui and its cached Git refs.
 pub fn test_desktop(ctx: *Context) {
     let gui = format(ctx.mem, f"{ctx.root}/../gui")
     let shared = to_c(ctx.mem, format(ctx.mem, f"{gui}/.jihoop"))
     let local = to_c(ctx.mem, format(ctx.mem, f"{ctx.tmp}/.jihoop"))
     expect_equal(os_symlink(shared, local), 0)
-    let pins = replace(ctx.mem, read(ctx, "../gui/jihoop.lock"), "pin \"", "pin \"canvas/")
-    write(ctx, format(ctx.mem, f"{ctx.tmp}/jihoop.lock"), pins)
     fixture.consumer(ctx, read(ctx, "tests/vulkan.jhp"), gui, "-O3", "")
 }
 

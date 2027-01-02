@@ -1,7 +1,7 @@
 # Jihoop으로 전용 화면 제어하기
 
 프로젝트에서 `jihoop add jway`를 실행하면 Jihoop 자동화 모듈이 있는
-`main` 브랜치의 커밋을 고정합니다. 이웃 저장소를 쓰려면 대신
+`main` 브랜치를 사용합니다. 이웃 저장소를 쓰려면 대신
 `jihoop add jway path ../jway`를 실행하세요.
 `jway`를 `PATH`에 넣거나 `JWAY`에 실행 파일의 절대 경로를 지정합니다.
 아래 코드를 `main.jhp`로 저장하고 `jihoop run main.jhp -- /path/to/client`로 실행하세요.

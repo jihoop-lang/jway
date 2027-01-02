@@ -1,6 +1,6 @@
 # Control a private display with Jihoop
 
-Run `jihoop add jway` in your project to lock a commit from `main`
+Run `jihoop add jway` in your project to follow `main`
 with the Jihoop automation module. To use a sibling checkout, run
 `jihoop add jway path ../jway` instead. Put `jway` on `PATH` or set
 `JWAY` to the executable's absolute path. Save this program as `main.jhp`
